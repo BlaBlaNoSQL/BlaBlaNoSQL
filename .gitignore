@@ -28,3 +28,7 @@ CLAUDE.local.md
 .DS_Store
 .idea/
 .vscode/
+
+# Comptes rendus de session (locaux, publiés sur le dépôt privé comptes-rendus)
+.compte-rendu/
+comptes-rendus-export/

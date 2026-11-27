@@ -2,7 +2,10 @@
   "permissions": {
     "allow": [
       "Bash(node .claude/skills/saga-projet/scripts/saga.mjs *)",
-      "PowerShell(node .claude/skills/saga-projet/scripts/saga.mjs *)"
+      "PowerShell(node .claude/skills/saga-projet/scripts/saga.mjs *)",
+      "Bash(node .claude/skills/compte-rendu/scripts/cr.mjs *)",
+      "PowerShell(node .claude/skills/compte-rendu/scripts/cr.mjs *)",
+      "Edit(/.compte-rendu/**)"
     ]
   },
   "hooks": {
@@ -36,6 +39,20 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/compte-rendu/scripts/cr.mjs",
+              "hook",
+              "stop"
+            ],
+            "timeout": 45
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -48,6 +65,36 @@
               "${CLAUDE_PROJECT_DIR}/.claude/skills/saga-projet/scripts/saga.mjs",
               "hook",
               "session"
+            ],
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/compte-rendu/scripts/cr.mjs",
+              "hook",
+              "debut"
+            ],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/compte-rendu/scripts/cr.mjs",
+              "hook",
+              "fin"
             ],
             "timeout": 30
           }

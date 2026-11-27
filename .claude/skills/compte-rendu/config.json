@@ -1,0 +1,8 @@
+{
+  "depot": "comptes-rendus",
+  "branche": "main",
+  "intervalle_min": 15,
+  "taille_max_ko": 40,
+  "session_abandonnee_h": 6,
+  "garde_locale_jours": 7
+}
