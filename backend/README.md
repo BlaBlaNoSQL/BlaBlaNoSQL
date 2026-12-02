@@ -47,7 +47,7 @@ libre (`app.listen(0)`). Le serveur ne démarre que si le fichier est lancé dir
 ## Gestion des erreurs
 
 Toutes les réponses d'erreur ont la forme `{ "error": { "code": "...", "message": "..." } }` et sont produites à un seul
-endroit : le middleware [middlewares/errorHandler.js](middlewares/errorHandler.js), monté en dernier dans `app.js`.
+endroit : le middleware `errorHandler` de [middlewares/error.middleware.js](middlewares/error.middleware.js), monté en dernier dans `app.js`.
 
 Pour renvoyer une erreur attendue, une couche lève une `AppError` (statut HTTP, code machine, message montrable au client)
 au lieu de répondre elle-même. Express 5 transmet aussi les rejets de promesse au gestionnaire, sans `try/catch` :
@@ -62,8 +62,8 @@ throw new AppError(404, "TRIP_NOT_FOUND", "Trip not found");
 | ------------------------------------------------------- | ------ | ---------------- |
 | `AppError` levée par le code                            | celui de l'erreur | celui de l'erreur |
 | Route inconnue                                          | 404    | `NOT_FOUND`      |
-| Erreur 4xx d'Express (JSON mal formé, corps trop lourd) | 4xx    | `BAD_REQUEST`    |
-| Toute autre erreur (bug, base indisponible…)            | 500    | `INTERNAL_ERROR` |
+| Erreur 4xx d'Express (JSON mal formé, corps trop lourd) | 4xx    | tiré du statut : `BAD_REQUEST` (400), `PAYLOAD_TOO_LARGE` (413)… |
+| Toute autre erreur (bug, base indisponible, valeur non-`Error` levée…) | 500 | `INTERNAL_ERROR` |
 
 Une erreur 500 est journalisée côté serveur ; le client ne reçoit qu'un message générique, jamais le détail.
 
