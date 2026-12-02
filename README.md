@@ -75,7 +75,7 @@ cp .env.example .env        # puis renseigner les valeurs
 cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
 
 # 6. Frontend
-cd frontend && <COMMANDE_INSTALL> && <COMMANDE_START>
+cd frontend && npm ci && npm run dev    # http://localhost:5173
 ```
 
 ## Documentation
