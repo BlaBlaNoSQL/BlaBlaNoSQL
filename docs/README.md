@@ -12,7 +12,7 @@ Les règles de travail, elles, sont dans [AGENTS.md](../AGENTS.md) et dans le `A
 | [api/](api/)                    | [api-rest.md](api/api-rest.md) : le contrat entre le back et le front              | Pôle API                              |
 | [securite/](securite/)          | [jwt.md](securite/jwt.md) : rôles, jeton, middlewares, cas à tester                | Pôle Sécurité JWT                     |
 | [front/](front/)                | [accessibilite.md](front/accessibilite.md) : règles d'accessibilité et vérifications | Pôle React                          |
-| [equipe/](equipe/)              | [organisation-git.md](equipe/organisation-git.md) : branches, commits, PR, CI · [issues-a-creer.md](equipe/issues-a-creer.md) | Pôle Qualité et documentation |
+| [equipe/](equipe/)              | [organisation-git.md](equipe/organisation-git.md) : branches, commits, PR, CI · [versions.md](equipe/versions.md) : feuille de route, versions et releases · [issues-a-creer.md](equipe/issues-a-creer.md) | Pôle Qualité et documentation |
 | [assets/](assets/)              | Logo et bannière                                                                   | Pôle Qualité et documentation         |
 
 [decisions.md](decisions.md) : le journal des décisions de l'équipe, une ligne par décision, la plus récente en haut.
