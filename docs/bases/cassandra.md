@@ -39,7 +39,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 | Table | Clé de partition | Clustering | Colonnes principales |
 |---|---|---|---|
-| users | user_id | | email, role, name, created_at |
+| users | user_id | | email, pending_email, role, name, created_at |
 | users_by_email | email | | user_id, password_hash, role |
 | trips | trip_id | | driver_id, origin, destination, departure_time, price, seats_total, seats_left, status |
 | trips_by_route_date | (origin_city, destination_city, day) | departure_time ASC, trip_id | driver_id, price, seats_left, driver_rating |
@@ -59,6 +59,7 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
 |---|---|---|---|
 | users | user_id | uuid | Clé de partition |
 | users | email | text | |
+| users | pending_email | text | Nouvel email pendant un changement d'email, vide sinon |
 | users | role | text | Copie d'affichage du rôle |
 | users | name | text | |
 | users | created_at | timestamp | |
@@ -93,22 +94,38 @@ réinscription faite au même moment.
 > dans un `BATCH` qui touche plusieurs partitions. Les écritures se suivent donc, dans un ordre choisi pour qu'un échec
 > au milieu ne laisse rien de bloquant. La règle de `database/AGENTS.md` reste à compléter par le responsable du pôle.
 
+**Toute opération sur un compte existant commence par lire `users`** (par `user_id`, en `LOCAL_QUORUM`) : c'est là
+qu'on trouve l'email du compte, y compris pour un admin qui ne connaît que le `user_id`. Si `pending_email` n'est pas
+vide, un changement d'email a été interrompu : l'opération **le termine d'abord** (elle reprend le changement d'email à
+l'étape 2), puis fait son propre travail. Personne d'autre n'est chargé de la reprise, et aucune tâche de fond n'est
+nécessaire.
+
 | Opération | Ordre des écritures | Si la suite échoue |
 |---|---|---|
-| Inscription | 1. `INSERT INTO users` avec un `user_id` neuf. 2. `INSERT INTO users_by_email … IF NOT EXISTS` | Étape 2 refusée (email pris) ou en erreur : supprimer la ligne de `users`. Si l'API plante entre les deux, il reste une ligne `users` que personne ne peut atteindre (la connexion passe par l'email) : l'email reste libre, l'utilisateur se réinscrit. |
+| Inscription | 1. `INSERT INTO users` avec un `user_id` neuf. 2. `INSERT INTO users_by_email … IF NOT EXISTS` | Voir « Issue de la transaction légère » ci-dessous. Si l'API plante entre les deux, il reste une ligne `users` que personne ne peut atteindre (la connexion passe par l'email) : l'email reste libre, l'utilisateur se réinscrit. |
 | Changement de mot de passe | `UPDATE users_by_email SET password_hash = ? WHERE email = ? IF user_id = ?` | Une seule écriture : rien à reprendre. |
-| Changement de rôle | 1. `UPDATE users_by_email SET role = ? … IF user_id = ?`. 2. `UPDATE users SET role = ?` | Rejouer l'étape 2 (idempotente). En attendant, seul l'affichage du profil est en retard : le JWT suit déjà le nouveau rôle. |
-| Changement d'email | 1. `INSERT` du nouvel email `IF NOT EXISTS`. 2. `UPDATE users SET email = ?`. 3. `DELETE` de l'ancien email `IF user_id = ?` | Rejouer les étapes 2 et 3 (idempotentes). En attendant, les deux emails ouvrent le même compte. |
-| Suppression du compte | 1. `DELETE FROM users_by_email … IF user_id = ?`. 2. `DELETE FROM users` | Rejouer l'étape 2 (idempotente). La connexion est déjà impossible. |
+| Changement de rôle | 1. `UPDATE users_by_email SET role = ? … IF user_id = ?`. 2. `UPDATE users SET role = ?` | Relancer le changement de rôle (idempotent). En attendant, seul l'affichage du profil est en retard : le JWT suit déjà le nouveau rôle. |
+| Changement d'email | 1. `UPDATE users SET pending_email = ?` (le nouvel email). 2. `INSERT` du nouvel email dans `users_by_email` `IF NOT EXISTS`, avec `password_hash` et `role` recopiés de l'ancienne ligne. 3. `DELETE` de l'ancien email `IF user_id = ? AND password_hash = ? AND role = ?` (les valeurs recopiées). 4. `UPDATE users SET email = ?, pending_email = null` | `users` connaît les deux emails du début à la fin : la prochaine opération sur le compte reprend à l'étape 2. Étape 2 refusée : si la ligne porte notre `user_id`, c'est une reprise, on continue ; sinon l'email est pris, on vide `pending_email` et on s'arrête. Étape 3 refusée : si l'ancienne ligne n'existe plus, c'est une reprise, on continue ; si le mot de passe ou le rôle a changé entre-temps, on recopie les nouvelles valeurs sur la nouvelle ligne (`UPDATE … IF user_id = ?`) et on refait l'étape 3. En attendant, les deux emails ouvrent le même compte. |
+| Suppression du compte | 1. `DELETE FROM users_by_email … IF user_id = ?` pour `email` **et** pour `pending_email` s'il n'est pas vide. 2. `DELETE FROM users` | Relancer la suppression (idempotente) : tant que la ligne `users` existe, elle dit quels emails nettoyer. La connexion est déjà impossible. |
 
-L'inscription écrit `users` **avant** la transaction légère : ainsi, c'est la dernière écriture qui valide le compte,
-et un échec ne peut jamais laisser un email réservé sans profil.
+`users` est toujours écrit **avant** la ligne de `users_by_email` qu'il annonce, et supprimé **après** : il n'existe
+donc jamais de ligne `users_by_email` que `users` ne connaît pas, ni d'email réservé sans profil.
+
+**Issue de la transaction légère.** Une transaction légère a trois issues, à ne pas confondre :
+
+- **appliquée** (`[applied] = true`) : l'écriture est faite ;
+- **refusée** (`[applied] = false`) : la condition n'est pas remplie. À l'inscription, l'email est pris : supprimer la
+  ligne de `users` ;
+- **en erreur ou en timeout** : l'issue est **inconnue**, l'écriture a pu être appliquée quand même. Relire la ligne de
+  `users_by_email` en `SERIAL` (ce qui termine aussi une transaction restée en suspens). À l'inscription : si la ligne
+  porte notre `user_id`, le compte est créé ; sinon, supprimer la ligne de `users`. Ne jamais supprimer `users` sur un
+  simple timeout.
 
 #### Cohérence
 
 - **Lectures et écritures simples** : `LOCAL_QUORUM` (authentification).
 - **Transactions légères** : niveau sériel **`SERIAL`** (la valeur par défaut du driver, à ne pas passer en
-  `LOCAL_SERIAL`). Avec `LOCAL_SERIAL` et deux datacenters, deux inscriptions simultanées du même email dans deux DC
+  `LOCAL_SERIAL`), y compris pour la relecture après un timeout. Avec `LOCAL_SERIAL` et deux datacenters, deux inscriptions simultanées du même email dans deux DC
   pourraient réussir toutes les deux. Contrepartie assumée : avec deux DC, une inscription a besoin d'une majorité de
   réplicas tous DC confondus, donc elle est refusée si le lien entre DC est coupé. L'unicité de l'email prime, et les
   inscriptions sont rares. Sur un seul DC, les deux niveaux sont équivalents.

@@ -11,9 +11,12 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 -- Q2: profile by id. No password here: credentials live in users_by_email only.
 -- role is a display copy; users_by_email holds the authoritative one.
+-- pending_email is set only while an email change is in progress, so that users always
+-- knows every users_by_email row of the account.
 CREATE TABLE IF NOT EXISTS blablanosql.users (
   user_id uuid,
   email text,
+  pending_email text,
   role text,
   name text,
   created_at timestamp,
