@@ -1,0 +1,51 @@
+# Labels de pôle posés automatiquement sur chaque PR selon les dossiers touchés
+# (workflow labels.yml). Ils rangent les notes de version (release.yml).
+# Un label posé à tort se retire à la main sur la PR.
+
+bdd:
+  - changed-files:
+      - any-glob-to-any-file:
+          - database/**
+          - scripts/**
+          - docs/bases/**
+          - docs/architecture/**
+
+securite:
+  - changed-files:
+      - any-glob-to-any-file:
+          - backend/middlewares/**
+          - backend/**/auth*
+          - docs/securite/**
+
+back:
+  - changed-files:
+      - any-glob-to-any-file:
+          - backend/**
+          - docs/api/**
+
+front:
+  - changed-files:
+      - any-glob-to-any-file:
+          - frontend/**
+          - docs/front/**
+
+doc:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "*.md"
+          - docs/README.md
+          - docs/decisions.md
+          - docs/equipe/**
+          - docs/assets/**
+
+infra:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - .nvmrc
+          - .gitignore
+          - .env.example
+
+# PR de version (develop vers main) : exclue des notes de version.
+release:
+  - base-branch: "^main$"
