@@ -5,7 +5,8 @@ Le contrat que tous les pôles suivent pour utiliser Redis : noms des clés, str
 `bdd-discussion`), dans une PR qui met ce fichier à jour.
 
 Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
-[architecture/analyse-bdd.md](../architecture/analyse-bdd.md). Comptes et droits d'accès : [securite.md](securite.md).
+[architecture/analyse-bdd.md](../architecture/analyse-bdd.md). Les requêtes qui utilisent ces clés : [requetes.md](requetes.md). Comptes et droits d'accès :
+[securite.md](securite.md).
 
 ## Règles
 
