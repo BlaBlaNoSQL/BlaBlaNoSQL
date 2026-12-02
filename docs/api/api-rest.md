@@ -6,7 +6,7 @@ Statut : seule `GET /health` est implémentée ; les autres routes sont à impl�
 
 ## Supervision
 
-Hors préfixe `/api` : la route sert aux sondes (Docker, hébergeur, CI) et ne dépend pas de la version de l'API.
+Servie pour l'instant hors préfixe `/api`, alors que [equipe/versions.md](../equipe/versions.md) prévoit `GET /api/health` : à trancher.
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|

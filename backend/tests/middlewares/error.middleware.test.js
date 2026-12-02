@@ -30,10 +30,28 @@ describe("errorHandler", () => {
 
     it("derives the code from the status of an exposed 4xx error", () => {
         const res = fakeResponse();
-        const err = Object.assign(new Error("request entity too large"), { status: 413, expose: true });
+        const err = Object.assign(new Error("request entity too large"), { status: 413, type: "entity.too.large" });
         errorHandler(err, {}, res, () => {});
         assert.equal(res.statusCode, 413);
-        assert.equal(res.body.error.code, "PAYLOAD_TOO_LARGE");
+        assert.deepEqual(res.body, { error: { code: "PAYLOAD_TOO_LARGE", message: "Request body too large" } });
+    });
+
+    it("does not leak the parser message of a malformed JSON body", () => {
+        const res = fakeResponse();
+        const err = Object.assign(new SyntaxError("Expected property name or '}' in JSON at position 1"), {
+            status: 400,
+            type: "entity.parse.failed",
+        });
+        errorHandler(err, {}, res, () => {});
+        assert.deepEqual(res.body, { error: { code: "BAD_REQUEST", message: "Malformed JSON body" } });
+    });
+
+    it("falls back to the standard status text for an unknown 4xx error", () => {
+        const res = fakeResponse();
+        errorHandler(Object.assign(new Error("internal detail"), { status: 415 }), {}, res, () => {});
+        assert.deepEqual(res.body, {
+            error: { code: "UNSUPPORTED_MEDIA_TYPE", message: "Unsupported Media Type" },
+        });
     });
 
     it("hides the details of an unexpected error behind a 500", (t) => {
