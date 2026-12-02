@@ -1,0 +1,24 @@
+{
+  "_lisez_moi": "Règles de nommage des branches, commits et titres de PR. Lu par .github/scripts/nommage.mjs, donc par le check « Règles PR » de la CI et par le hook Claude Code. Détail : docs/equipe/organisation-git.md.",
+  "branches": {
+    "types": ["feature", "fix"],
+    "domaines": ["api", "front", "bdd", "jwt", "doc", "qualite", "infra"],
+    "sujet_max": 50,
+    "libres": ["main", "develop"],
+    "prefixes_libres": ["dependabot/"]
+  },
+  "commits": {
+    "types": ["feat", "fix", "docs", "refactor", "test", "chore"],
+    "resume_max": 72
+  },
+  "exceptions": {
+    "_lisez_moi": "Branches créées avant la mise en place du contrôle (02/12/2026) : ni leur nom ni leurs commits ne sont vérifiés. Retirer chaque ligne une fois la branche fusionnée ou supprimée. N'en ajouter aucune.",
+    "branches": [
+      "features/api",
+      "feature/get-health",
+      "feature/erreur-commun",
+      "feature/ci-relecteur-securite",
+      "feature/bdd-requetes"
+    ]
+  }
+}

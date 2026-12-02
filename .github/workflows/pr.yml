@@ -16,8 +16,15 @@ jobs:
   rules:
     name: Règles PR
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Vérifier le titre et la branche source
         shell: bash
         # Titre et nom de branche sont saisis par l'auteur : toujours passer
@@ -43,3 +50,14 @@ jobs:
           fi
 
           exit "$status"
+
+      # Règles dans .github/nommage.json, partagées avec le hook Claude Code.
+      - name: Vérifier le nom de la branche et les messages de commit
+        if: ${{ !cancelled() }}
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/nommage.mjs ci
