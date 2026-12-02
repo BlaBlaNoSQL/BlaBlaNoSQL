@@ -9,7 +9,7 @@ fin de tâche dans [DEFINITION_OF_DONE.md](DEFINITION_OF_DONE.md).
 | ----------- | ------------------------------------------------------ |
 | Git         | Récent, compte GitHub ajouté au dépôt                  |
 | Node.js     | Version de [`.nvmrc`](.nvmrc) (npm inclus)             |
-| Docker      | Pour lancer Cassandra (et la seconde base) en local    |
+| Docker      | Pour lancer Cassandra, Redis et MongoDB en local       |
 | Éditeur     | Extensions Prettier et ESLint, **format-on-save activé** |
 
 ## 2. Installation

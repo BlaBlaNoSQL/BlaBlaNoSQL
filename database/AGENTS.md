@@ -31,14 +31,25 @@ Références : [docs/bases/cassandra.md](../docs/bases/cassandra.md) (requêtes 
 - Une fois choisie : mêmes règles (accès dans les models du back uniquement, requêtes paramétrées, connexion dans la
   configuration), et la synchronisation avec Cassandra est documentée avant le code.
 
-## 3. Données de démo
+## 3. Sécurité
+
+Les règles complètes sont dans [docs/bases/securite.md](../docs/bases/securite.md). L'essentiel :
+
+- L'API se connecte avec les **comptes applicatifs** de `.env`, jamais avec les comptes d'administration.
+- Aucun `TRUNCATE`, `DROP` ni `ALTER` dans le code de l'API : le schéma ne change que par les scripts `.cql`.
+- MongoDB : jamais un objet reçu de la requête comme filtre ; refuser les clés qui commencent par `$` ou contiennent un `.`.
+- Redis : noms de clés construits seulement à partir d'identifiants validés, selon [docs/bases/redis.md](../docs/bases/redis.md).
+- Instantané Cassandra (`nodetool snapshot`) avant tout changement de schéma, import massif ou `docker compose down -v`
+  (dans ce dernier cas, copié hors du volume : `down -v` l'efface aussi).
+
+## 4. Données de démo
 
 - Jamais de donnée personnelle réelle. Jeux open data ou générés ; la source et la licence sont notées dans `database/`.
 - Les mots de passe du jeu de démo sont hachés comme en production.
 - Les scripts d'import et le simulateur de positions vivent dans `scripts/`. Ils sont rejouables et ne contiennent aucun
   secret : la connexion vient de `.env`.
 
-## 4. Ce qui compte pour la note
+## 5. Ce qui compte pour la note
 
 La modélisation NoSQL, le choix de la seconde base et les requêtes complexes pèsent 10 points sur 20. Chaque choix de
 modèle (clé de partition, dénormalisation, niveau de cohérence, TTL) est **écrit et justifié dans `docs/`**, pas seulement

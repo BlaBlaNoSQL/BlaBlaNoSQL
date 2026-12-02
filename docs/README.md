@@ -8,7 +8,7 @@ Les règles de travail, elles, sont dans [AGENTS.md](../AGENTS.md) et dans le `A
 | Tiroir                          | Ce qu'on y trouve                                                                  | Tenu par                              |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------- |
 | [architecture/](architecture/)  | [architecture.md](architecture/architecture.md) : schéma global, répartition des données, CAP, réplication · [analyse-bdd.md](architecture/analyse-bdd.md) : analyse et architecture des trois bases | Architecte NoSQL        |
-| [bases/](bases/)                | [cassandra.md](bases/cassandra.md) : requêtes et tables · [seconde-base.md](bases/seconde-base.md) : choix et justification | Pôles base principale et base secondaire |
+| [bases/](bases/)                | [cassandra.md](bases/cassandra.md) : requêtes et tables · [redis.md](bases/redis.md) : clés et événements · [seconde-base.md](bases/seconde-base.md) : choix et justification · [securite.md](bases/securite.md) : comptes, droits, sauvegardes | Pôles base principale et base secondaire |
 | [api/](api/)                    | [api-rest.md](api/api-rest.md) : le contrat entre le back et le front · [socle.md](api/socle.md) : démarrage, connexion aux bases, CORS, erreurs, model factice, tests | Pôle API |
 | [securite/](securite/)          | [jwt.md](securite/jwt.md) : rôles, jeton, middlewares, cas à tester                | Pôle Sécurité JWT                     |
 | [front/](front/)                | [accessibilite.md](front/accessibilite.md) : règles d'accessibilité et vérifications | Pôle React                          |
