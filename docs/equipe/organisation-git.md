@@ -41,7 +41,9 @@ Commits fréquents, petits, un sujet par commit.
 - Si la PR traite une issue, la citer (`Closes #n`, ou `Refs #n` si le travail n'est pas terminé). Une PR sans issue est acceptée.
 - Pas de conflit, application qui démarre, avant la fusion.
 - Fusion par le Chef de projet ou l'auteur après approbation, avec *Create a merge commit* (un squash mettrait le titre français dans l'historique des commits).
-- `main` : mise à jour uniquement aux jalons (backend opérationnel, front connecté, release candidate, livraison).
+- Chaque PR porte le milestone de la version qu'elle vise.
+- `main` : mise à jour uniquement à la sortie d'une version (v0.1.0 à v1.0.0), suivie d'une release GitHub. Feuille de
+  route et procédure : [versions.md](versions.md).
 
 ## Intégration continue
 
@@ -108,9 +110,13 @@ gh label create front    --color 5319e7 --description "Application React"
 gh label create bdd      --color 0e8a16 --description "Bases de données"
 gh label create securite --color b60205 --description "JWT et sécurité"
 gh label create doc      --color 0075ca --description "Documentation"
+gh label create infra    --color 6e7781 --description "CI, outillage et configuration"
+gh label create release  --color fbca04 --description "PR de version (develop vers main)"
 ```
 
-Les modèles d'issue demandent le domaine mais ne posent pas ces labels : les ajouter au moment du tri.
+Sur les PR, ces labels sont posés automatiquement selon les dossiers touchés ([`labeler.yml`](../../.github/labeler.yml)).
+Ils rangent les notes de version par pôle ([`release.yml`](../../.github/release.yml)). Les modèles d'issue ne les posent
+pas : les ajouter au moment du tri.
 
 ## Au quotidien
 
