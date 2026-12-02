@@ -5,7 +5,10 @@ Propositions de départ, à valider par l'Architecte NoSQL et le Responsable bas
 
 ## Keyspace
 
-Le schéma vit dans [database/schema.cql](../../database/schema.cql), rejouable (`IF NOT EXISTS` partout).
+Le keyspace est créé par le service `cassandra-init` de `docker-compose.yml`
+([database/docker/cassandra-init.sh](../../database/docker/cassandra-init.sh)), qui y rattache aussi les droits du
+compte de l'API. Les tables sont dans [database/schema.cql](../../database/schema.cql), rejouable (`IF NOT EXISTS`
+partout), à lancer avec le compte d'administration : le compte de l'API n'a pas le droit de créer de tables.
 
 ```cql
 CREATE KEYSPACE IF NOT EXISTS blablanosql

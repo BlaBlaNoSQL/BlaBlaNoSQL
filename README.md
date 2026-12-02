@@ -68,13 +68,8 @@ cp .env.example .env        # puis renseigner les valeurs
 # 3. Lancer les bases (Cassandra, Redis, MongoDB)
 <COMMANDE_LANCEMENT_BASES>
 
-# 4. Charger le schéma Cassandra (rejouable)
-#    <CONTENEUR_CASSANDRA> : nom du conteneur, affiché par `docker ps`
-#    Cassandra met jusqu'à une minute à démarrer : relancer cette commande jusqu'à ce qu'elle réponde
-docker exec <CONTENEUR_CASSANDRA> cqlsh -e "DESCRIBE KEYSPACES"
-#    Puis (docker cp plutôt que `cqlsh < fichier`, que PowerShell ne sait pas faire) :
-docker cp database/schema.cql <CONTENEUR_CASSANDRA>:/tmp/schema.cql
-docker exec <CONTENEUR_CASSANDRA> cqlsh -f /tmp/schema.cql
+# 4. Créer les tables Cassandra (rejouable), avec le compte d'administration
+docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/schema.cql'
 #    Jeu de données de démo : <COMMANDE_SEED>
 
 # 5. Backend

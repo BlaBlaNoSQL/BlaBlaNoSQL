@@ -1,13 +1,10 @@
--- BlaBlaNoSQL: Cassandra schema (main database).
+-- BlaBlaNoSQL: Cassandra schema (main database), tables only.
+-- The keyspace is created by the cassandra-init service of docker-compose.yml, which also
+-- grants the API account its rights on it: this script expects it to exist.
 -- Replayable: every statement is idempotent, so the file can be loaded on an empty
--- database or loaded again on an existing one.
+-- keyspace or loaded again on an existing one. Run it with the admin account (see README):
+-- the API account is not allowed to create tables.
 -- Each table serves one query of docs/bases/cassandra.md (Q1..Qn).
-
--- Local development runs a single node in the default datacenter ("datacenter1",
--- see CASSANDRA_LOCAL_DC in .env.example), hence a replication factor of 1.
--- Target for a real cluster: 3 replicas per datacenter (ALTER KEYSPACE, then repair).
-CREATE KEYSPACE IF NOT EXISTS blablanosql
-  WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': 1};
 
 -- Q2: profile by id. No password here: credentials live in users_by_email only.
 -- role is a display copy; users_by_email holds the authoritative one.
