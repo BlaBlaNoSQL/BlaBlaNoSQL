@@ -14,6 +14,19 @@ Statut : tous à implémenter.
 | POST | /auth/logout | connecté | Déconnexion : révoque le jeton |
 | GET | /auth/me | connecté | Profil de l'utilisateur courant |
 
+À préciser avec le pôle Sécurité JWT avant de coder ces routes (v0.2) :
+
+- **Décision** : le refresh token et son stockage en cookie sont encore « à décider » ([AGENTS.md](../../AGENTS.md) §7,
+  [securite/jwt.md](../securite/jwt.md)). Une fois tranchés : [securite/jwt.md](../securite/jwt.md) et
+  [decisions.md](../decisions.md) à mettre à jour.
+- **`/auth/logout`** : ce qu'il révoque (jeton d'accès, refresh token ou les deux, cookie effacé ou non) et son code de
+  réponse. Révoquer le jeton d'accès (clé Redis `jwt:revoked:<jti>`, contrat Redis de la PR #39) demande un claim `jti`,
+  absent de [securite/jwt.md](../securite/jwt.md).
+- **Cookie de refresh** : ses attributs (`HttpOnly`, `Secure`, `SameSite`, `Path`), où le serveur garde les refresh
+  tokens pour la rotation (pôle base de données), et l'envoi du cookie par le front (`credentials`, CORS avec
+  `Access-Control-Allow-Credentials`).
+- **Simulateur** : un trajet dure plus que le jeton d'accès (15 min) ; il doit donc lui aussi renouveler son jeton.
+
 ## Trajets
 
 | Méthode | Route | Accès | Description |
@@ -59,6 +72,8 @@ Statut : tous à implémenter.
 ## Conventions
 
 - Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places), 429 (trop de tentatives de connexion), 503 (Redis ne répond pas : la requête est refusée plutôt qu'acceptée sans vérification).
+  Le 503 est à concilier avec [bases/seconde-base.md](../bases/seconde-base.md), qui prévoit un mode dégradé quand Redis
+  est indisponible : préciser quelles routes refusent (vérification de révocation, limitation des tentatives).
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).
 - Erreurs : `{ "error": { "code": "...", "message": "..." } }`.
 - Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
