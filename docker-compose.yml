@@ -70,13 +70,14 @@ services:
   redis:
     image: redis:8.0-alpine
     # The default user (no password) is disabled; the application user may run every command except the dangerous
-    # ones (FLUSHALL, KEYS, CONFIG, SHUTDOWN…). Every key can be rebuilt from Cassandra: when memory is full, evict the
-    # keys that have a TTL first.
+    # ones (FLUSHALL, KEYS, CONFIG, SHUTDOWN…). No eviction: an evicted jwt:revoked key would make a revoked token valid
+    # again. Every ephemeral key has a TTL, so memory stays far below the limit; if it is ever reached, writes fail
+    # loudly instead of security keys disappearing silently.
     command:
       - sh
       - -c
       - >-
-        exec redis-server --maxmemory 256mb --maxmemory-policy volatile-lru
+        exec redis-server --maxmemory 256mb --maxmemory-policy noeviction
         --user default off
         --user "$$REDIS_USER" on ">$$REDIS_PASSWORD" "~*" "&*" "+@all" "-@dangerous"
     environment:

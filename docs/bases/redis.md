@@ -10,10 +10,12 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 
 ## Règles
 
-- **Redis ne contient rien d'unique.** Tout se reconstruit depuis Cassandra : une clé perdue n'est jamais une donnée
-  perdue. Une donnée métier ne s'écrit donc jamais d'abord dans Redis.
-- **Toute clé éphémère a une durée de vie** (`EX` ou `EXPIRE`) : quand la mémoire est pleine, Redis efface d'abord ces
-  clés-là (`volatile-lru`, dans `docker-compose.yml`).
+- **Redis ne contient aucune donnée métier unique.** Tout se reconstruit depuis Cassandra : une donnée métier ne s'écrit
+  jamais d'abord dans Redis. Seules exceptions, les clés de sécurité `jwt:*` : les perdre déconnecte tout le monde
+  (`jwt:refresh`) ou rend valides, jusqu'à leur expiration, des jetons révoqués (`jwt:revoked`).
+- **Toute clé éphémère a une durée de vie** (`EX` ou `EXPIRE`), et c'est elle seule qui libère la mémoire : Redis
+  n'efface jamais une clé pour faire de la place (`noeviction`, dans `docker-compose.yml`), sinon une révocation de jeton
+  pourrait disparaître. Mémoire pleine : les écritures échouent avec une erreur, à traiter comme une panne de Redis.
 - **Noms** : `objet:identifiant:attribut`, en minuscules, séparés par `:`. Les accolades `{trip:<id>}` sont un *hash tag* :
   en Redis Cluster, toutes les clés d'un même trajet tombent sur le même nœud.
 - **Un seul client par instance de l'API**, créé au démarrage dans `backend/config/`, plus une connexion à part pour les
@@ -24,12 +26,15 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 
 ## Les clés
 
-`<id>` est un identifiant de la base principale (`trip_id`), `<ip>` l'adresse du client, `<jti>` l'identifiant du jeton.
+`<id>` est un identifiant de la base principale (`trip_id`), `<user_id>` celui d'un compte, `<ip>` l'adresse du client,
+`<jti>` l'identifiant du jeton.
 
 | Clé                      | Structure        | Contenu                                              | Durée de vie                    | Écrit par                      | Lu par                       | Version |
 | ------------------------ | ---------------- | ---------------------------------------------------- | ------------------------------- | ------------------------------ | ---------------------------- | ------- |
 | `login:attempts:<ip>`    | `STRING` (entier)| Nombre de tentatives de connexion                    | 15 min après la première        | Connexion (`INCR`, `EXPIRE NX`)| Connexion                    | v0.2    |
+| `login:attempts:user:<user_id>` | `STRING` (entier)| Tentatives sur un même compte, toutes IP confondues | 15 min après la première | Connexion (`INCR`, `EXPIRE NX`)| Connexion              | v0.2    |
 | `jwt:revoked:<jti>`      | `STRING`         | `1`                                                  | Jusqu'à l'expiration du jeton   | Déconnexion, modération        | Middleware `authenticate`    | v0.2    |
+| `jwt:refresh:<jti>`      | `STRING`         | `user_id` du propriétaire                            | 7 jours                         | Connexion, renouvellement      | Renouvellement, déconnexion  | v0.2 (si retenu) |
 | `events:trips`           | `STREAM`         | Événements métier (format plus bas)                  | Bornée : `MAXLEN ~ 100000`      | API, après l'écriture Cassandra| Consommateur `trip-indexer`  | v0.3    |
 | `search:<hash>`          | `STRING` (JSON)  | Résultat d'une recherche multicritère                | 60 s                            | Recherche                      | Recherche                    | v0.3    |
 | `{trip:<id>}:pos`        | `HASH`           | `lat`, `lon`, `speed`, `ts`, `progress`              | 10 min après la dernière position | Enregistrement d'une position | Position actuelle, progression | v0.4  |
@@ -37,6 +42,13 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 | `trip:<id>` (canal)      | Pub/Sub          | La position, à chaque point reçu                     | —                               | Enregistrement d'une position  | Suivi en direct              | v0.4    |
 | `drivers:rating`         | `ZSET`           | Conducteurs classés par note moyenne                 | Aucune (reconstruite)           | Consommateur, sur `review.created` | Classement (si retenu)   | v0.4    |
 
+- `login:attempts:<ip>` seul ne suffit pas : derrière un proxy, tous les clients partagent une IP, et une attaque répartie
+  sur plusieurs IP n'est jamais comptée. Le compteur par compte n'existe que si l'e-mail correspond à un compte (lecture
+  Q2 de [requetes.md](requetes.md)) ; il utilise `user_id` et non l'e-mail, qui ne doit pas apparaître dans un nom de clé.
+  Pour que `<ip>` soit la vraie adresse du client, Express doit avoir `trust proxy` réglé sur le proxy de déploiement.
+- `jwt:refresh:<jti>` n'existe que si le refresh token est retenu (« Stockage du jeton, refresh token »,
+  [AGENTS.md](../../AGENTS.md) §7). Rotation à chaque usage : le renouvellement supprime l'ancienne clé (`GETDEL`) et en
+  crée une nouvelle ; une clé absente veut dire jeton inconnu, expiré ou déjà utilisé : réponse 401.
 - `<hash>` : empreinte SHA-256 des critères de recherche normalisés (clés triées, valeurs vides retirées), pour que deux
   recherches identiques partagent la même entrée.
 - `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture.
@@ -55,11 +67,21 @@ GEOADD trips:live 1.2611 45.8336 trip:42
 PUBLISH trip:42 {"lat":45.8336,"lon":1.2611,"speed":87,"ts":"2026-12-18T17:42:05Z","progress":0.37}
 ```
 
-Une tentative de connexion (le compteur démarre à la première, la durée de vie n'est posée qu'une fois) :
+Une tentative de connexion (le compteur démarre à la première, la durée de vie n'est posée qu'une fois), par IP puis par
+compte :
 
 ```text
 INCR login:attempts:203.0.113.7
 EXPIRE login:attempts:203.0.113.7 900 NX
+INCR login:attempts:user:3b9e6f1a-5c2d-4e8f-a1b7-9d0c2e4f6a8b
+EXPIRE login:attempts:user:3b9e6f1a-5c2d-4e8f-a1b7-9d0c2e4f6a8b 900 NX
+```
+
+Un renouvellement de jeton (l'ancien refresh token ne sert qu'une fois) :
+
+```text
+GETDEL jwt:refresh:<ancien jti>
+SET jwt:refresh:<nouveau jti> <user_id> EX 604800
 ```
 
 ## Événements : le Stream `events:trips`

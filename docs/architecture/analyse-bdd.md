@@ -333,7 +333,8 @@ front.
 - **Streams d'événements** bornés (`XADD … MAXLEN ~ 100000`) et lus en groupe de consommateurs (`XREADGROUP`), pour
   pouvoir lancer plusieurs consommateurs en parallèle.
 - **Données reconstructibles :** persistance minimale (`appendfsync everysec` ou aucune) et politique
-  `maxmemory-policy volatile-lru` ; toutes les clés éphémères ont un TTL.
+  `maxmemory-policy noeviction` (une révocation de jeton ne doit jamais être effacée pour faire de la place) ; toutes les
+  clés éphémères ont un TTL.
 - **Hash tags** (`{trip:42}:pos`, `{trip:42}:events`) pour garder les clés d'un même trajet sur le même nœud en cluster.
 
 ### MongoDB

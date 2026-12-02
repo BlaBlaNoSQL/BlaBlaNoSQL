@@ -32,8 +32,9 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q1  | Inscription, e-mail unique          | `POST /auth/register`    | Cassandra `users_by_email`, puis `users` | `INSERT … IF NOT EXISTS` sur `email`, puis `INSERT` par `user_id` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q2  | Connexion par e-mail                | `POST /auth/login`       | Cassandra `users_by_email`               | Partition `email`                             | `LOCAL_QUORUM`       |
 | Q3  | Profil par identifiant              | `GET /auth/me`           | Cassandra `users`                        | Partition `user_id`                           | `LOCAL_QUORUM`       |
-| Q4  | Tentatives de connexion par IP      | `POST /auth/login`       | Redis `login:attempts:<ip>`              | `INCR` + `EXPIRE` à la première tentative     | —                    |
-| Q5  | Jeton révoqué avant expiration      | toute route protégée     | Redis `jwt:revoked:<jti>`                | `EXISTS`                                      | —                    |
+| Q4  | Tentatives de connexion par IP et par compte | `POST /auth/login` | Redis `login:attempts:<ip>`, `login:attempts:user:<user_id>` | `INCR` + `EXPIRE … NX` sur chaque compteur | —      |
+| Q5  | Jeton révoqué avant expiration      | toute route protégée     | Redis `jwt:revoked:<jti>`                | `EXISTS` ; Redis injoignable : refus 503      | —                    |
+| Q5b | Renouvellement du jeton (si retenu) | à décider (AGENTS.md §7) | Redis `jwt:refresh:<jti>`                | `GETDEL`, puis `SET … EX 604800`              | —                    |
 
 ## Trajets et réservations (v0.3)
 
