@@ -7,6 +7,7 @@ Pour ajouter une décision : la date, ce qui est décidé, où elle a été pris
 
 | Date       | Décision                                                                                              | Prise en                    | Détail                                                    |
 | ---------- | ----------------------------------------------------------------------------------------------------- | --------------------------- | --------------------------------------------------------- |
+| 02/12/2026 | Messages de commit en anglais                                                                         | Pôle Qualité                | [equipe/organisation-git.md](equipe/organisation-git.md)  |
 | 27/11/2026 | Bases secondaires : Redis (temps réel, cache, événements) et MongoDB (recherche, statistiques) ; Cassandra reste la seule référence | Validation par l'enseignant | [bases/seconde-base.md](bases/seconde-base.md), [architecture/analyse-bdd.md](architecture/analyse-bdd.md) |
 | 27/11/2026 | Deux relectures par PR : le responsable du pôle de l'auteur et une personne du pôle Qualité           | Réunion des responsables, précisé ensuite par le pilotage | [equipe/organisation-git.md](equipe/organisation-git.md) |
 | 27/11/2026 | Code en anglais ; texte affiché sur le site en français ; PR rédigées en français                     | Réunion des responsables    | [AGENTS.md](../AGENTS.md) §2                              |
