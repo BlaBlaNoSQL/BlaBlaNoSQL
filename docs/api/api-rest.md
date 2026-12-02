@@ -2,7 +2,15 @@
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
-Statut : tous à implémenter.
+Statut : seule `GET /health` est implémentée ; les autres routes sont à implémenter.
+
+## Supervision
+
+Hors préfixe `/api` : la route sert aux sondes (Docker, hébergeur, CI) et ne dépend pas de la version de l'API.
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /health | public | Indique que l'API répond : `200` et `{ "status": "ok" }`. Ne vérifie pas encore l'accès aux bases |
 
 ## Authentification
 
@@ -57,5 +65,7 @@ Statut : tous à implémenter.
 ## Conventions
 
 - Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places).
-- Erreurs : `{ "error": { "code": "...", "message": "..." } }`.
+- Erreurs : `{ "error": { "code": "...", "message": "..." } }`. Codes génériques déjà renvoyés : `NOT_FOUND` (route
+  inconnue, 404), `BAD_REQUEST` (JSON mal formé ou corps trop lourd, 4xx), `INTERNAL_ERROR` (500, message générique). Les
+  codes métier (`TRIP_NOT_FOUND`…) sont propres à chaque route.
 - Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
