@@ -17,13 +17,18 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 - **Une même donnée écrite dans plusieurs tables** : `BATCH` logué. Puis, si une copie en dépend, un événement dans le
   Stream `events:trips` ([redis.md](redis.md)).
 - Cohérence : `LOCAL_QUORUM` pour les comptes, les trajets et les réservations ; `ONE` pour les positions
-  ([architecture.md](../architecture/architecture.md)).
+  ([architecture.md](../architecture/architecture.md)). Exceptions voulues, en `LOCAL_ONE` : les lectures publiques où une
+  donnée en retard de quelques secondes ne trompe personne (Q10 recherche de repli, Q18 avis, Q19 note moyenne).
+- **Une colonne modifiée par une transaction légère (`IF …`) l'est toujours par une transaction légère.** Cassandra ne
+  garantit rien quand une écriture simple et une transaction légère touchent la même ligne en même temps.
+- **Transaction légère puis `BATCH` ne forment pas une seule opération.** Si le `BATCH` échoue, l'API défait la première
+  étape (compensation) avant de répondre une erreur ; Q13 et Q17 le précisent.
 
 ## Socle (v0.1)
 
 | #   | Besoin                         | Route                | Base et structure                          | Accès                                      | Cohérence |
 | --- | ------------------------------ | -------------------- | ------------------------------------------ | ------------------------------------------ | --------- |
-| Q0  | État des bases                 | `GET /health`        | Cassandra, Redis, MongoDB                  | `SELECT release_version FROM system.local`, `PING`, `db.runCommand({ ping: 1 })` | `ONE`     |
+| Q0  | État des bases                 | `GET /health`        | Cassandra, Redis, MongoDB                  | `SELECT release_version FROM system.local`, `PING`, `db.runCommand({ ping: 1 })` ; résultat gardé quelques secondes | `ONE`     |
 
 ## Comptes (v0.2)
 
@@ -32,7 +37,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q1  | Inscription, e-mail unique          | `POST /auth/register`    | Cassandra `users_by_email`, puis `users` | `INSERT … IF NOT EXISTS` sur `email`, puis `INSERT` par `user_id` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q2  | Connexion par e-mail                | `POST /auth/login`       | Cassandra `users_by_email`               | Partition `email`                             | `LOCAL_QUORUM`       |
 | Q3  | Profil par identifiant              | `GET /auth/me`           | Cassandra `users`                        | Partition `user_id`                           | `LOCAL_QUORUM`       |
-| Q4  | Tentatives de connexion par IP et par compte | `POST /auth/login` | Redis `login:attempts:<ip>`, `login:attempts:user:<user_id>` | `INCR` + `EXPIRE … NX` sur chaque compteur | —      |
+| Q4  | Tentatives de connexion par IP et par e-mail | `POST /auth/login` | Redis `login:attempts:<ip>`, `login:attempts:email:<email_hmac>` | `INCR` + `EXPIRE … NX` sur chaque compteur, **avant** Q2, que le compte existe ou non | — |
 | Q5  | Jeton révoqué avant expiration      | toute route protégée     | Redis `jwt:revoked:<jti>`                | `EXISTS` ; Redis injoignable : refus 503      | —                    |
 | Q5b | Renouvellement du jeton (si retenu) | à décider (AGENTS.md §7) | Redis `jwt:refresh:<jti>`                | `GETDEL`, puis `SET … EX 604800`              | —                    |
 
@@ -47,8 +52,8 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_city, destination_city, day)`, tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
 | Q12 | Départs autour d'un point               | `GET /trips/nearby`            | MongoDB `trips_search`                                               | `$geoNear` sur l'index `2dsphere` de `origin.location`        | lecture sur le primaire |
-| Q13 | Réserver une place                      | `POST /trips/:id/bookings`     | Cassandra `trips`, puis `bookings` + `bookings_by_trip` + `bookings_by_user` | `UPDATE … IF seats_left >= ?` (transaction légère), puis `BATCH` logué, événement `booking.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
-| Q14 | Annuler une réservation                 | `DELETE /bookings/:id`         | Cassandra `bookings`, puis les tables de Q13                         | Partition `booking_id` (propriétaire, trajet), place rendue, événement `booking.cancelled` | `LOCAL_QUORUM` |
+| Q13 | Réserver une place                      | `POST /trips/:id/bookings`     | Cassandra `trips`, puis `bookings` + `bookings_by_trip` + `bookings_by_user` | `UPDATE … SET seats_left = ? IF seats_left = ?` (transaction légère, nouvel essai si la valeur a changé), puis `BATCH` logué ; si le `BATCH` échoue, place rendue comme en Q14 ; événement `booking.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q14 | Annuler une réservation                 | `DELETE /bookings/:id`         | Cassandra `bookings`, puis les tables de Q13                         | Partition `booking_id` (propriétaire, trajet) ; place rendue par la **même** transaction légère que Q13 (`IF seats_left = ?`), jamais par une écriture simple ; événement `booking.cancelled` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q15 | Mes réservations                        | `GET /users/me/bookings`       | Cassandra `bookings_by_user`                                         | Partition `user_id`, tri `created_at DESC`, paginé            | `LOCAL_QUORUM` |
 | Q16 | Passagers d'un trajet                   | `GET /trips/:id/bookings`      | Cassandra `bookings_by_trip`                                         | Partition `trip_id`                                           | `LOCAL_QUORUM` |
 
@@ -56,7 +61,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 
 | #   | Besoin                                       | Route                              | Base et structure                                         | Accès                                                         | Cohérence      |
 | --- | -------------------------------------------- | ---------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
-| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Q16 pour la participation ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` ; puis avis et compteurs ; événement `review.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Q16 pour la participation ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** ; événement `review.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q18 | Avis reçus par un utilisateur                | `GET /users/:id/reviews`           | Cassandra `reviews_by_user`                               | Partition `target_user_id`, tri `created_at DESC`, paginé     | `LOCAL_ONE`    |
 | Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id` ; moyenne = somme / nombre, à la lecture   | `LOCAL_ONE`    |
 | Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; puis `HSET`, `GEOADD`, `PUBLISH` en un aller-retour ([redis.md](redis.md)) | `ONE`          |
@@ -76,6 +81,11 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | `bookings`         | `booking_id`     |                            | Q14 : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il faudrait parcourir les partitions |
 | `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
 | `user_rating`      | `user_id`        |                            | Q19 : compteurs `rating_sum` et `rating_count`, incrémentés sans lecture préalable                    |
+
+Limite des compteurs de `user_rating` : un incrément rejoué (nouvel essai après un délai dépassé) compte deux fois, et
+Cassandra ne permet pas de le détecter. D'où la règle de Q17 : pas de nouvel essai automatique. Si la note s'écarte des
+avis, on la recalcule depuis `reviews_by_user` (une partition par utilisateur). Autre option à trancher avec les
+responsables : ne pas avoir de compteurs et calculer la moyenne depuis `reviews_by_user` à la lecture, mise en cache.
 
 À noter aussi pour [cassandra.md](cassandra.md) : le keyspace donné en exemple (`'dc1': 3`) ne fonctionne pas en local. Le
 datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc créé par le service `cassandra-init` de
