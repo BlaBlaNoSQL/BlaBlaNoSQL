@@ -61,7 +61,7 @@ Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. I
 - Scripts lancés s'ils existent : `lint`, `format:check`, `typecheck`, `test`, `build`. Un avertissement signale l'absence de `lint` ou `test` (et de `build` côté front).
 - `test` doit se terminer seul (pas de mode watch).
 
-Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm test`.
+Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check && npm test`.
 
 ## Issues et tableau du projet
 
