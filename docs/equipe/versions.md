@@ -100,13 +100,14 @@ place (voir [docs/README.md](../README.md), « Ce qui est attendu au rendu »).
 
 ## Publier une version
 
-Le **responsable des releases** (l'Assistant chef de projet, sauf autre choix du Chef de projet) la publie à l'échéance.
+Le **Chef de projet et l'Assistant chef de projet**, ensemble, publient chaque version à l'échéance.
 
 1. **Gel** : au début de la séance d'échéance, `develop` ne reçoit plus que les PR `fix` du milestone de la version.
 2. **Recette** : sur un clone neuf de `develop`, on déroule le scénario de la version. Le pôle Qualité coche chaque étape.
    Ce qui ne passe pas est corrigé dans la séance, ou retiré de la version et reporté.
 3. **PR de version** `develop` → `main`, titre `chore(release): v0.2.0`, avec dans la description le scénario de recette
-   coché et ce qui est reporté. Approbations : le Chef de projet et une personne du pôle Qualité.
+   coché et ce qui est reporté. Le Chef de projet ou l'Assistant l'ouvre, l'autre l'approuve. Le dépôt exige une seconde
+   approbation (l'auteur ne peut pas approuver sa propre PR) : un responsable de pôle la donne.
 4. **Fusion** avec *Create a merge commit*.
 5. **Release** : sur GitHub, *Releases* → *Draft a new release* → tag `v0.2.0` créé sur `main`, titre `v0.2.0 · Comptes`,
    puis *Generate release notes*. Ou en ligne de commande :
