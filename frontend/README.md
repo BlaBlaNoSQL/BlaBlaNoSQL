@@ -38,7 +38,8 @@ arrivent dans le bundle, qui est public : ne jamais y mettre de secret.
 
 ## État de l'API sur la page d'accueil
 
-La page d'accueil appelle `GET /health` et affiche le résultat dans le bloc « État du service ».
+La page d'accueil appelle `GET /health` (soit `GET /api/health` : `VITE_API_URL` porte le préfixe) et affiche le
+résultat dans le bloc « État du service ».
 
 | Réponse de l'API                          | Ce que la page affiche                                             |
 | ----------------------------------------- | ------------------------------------------------------------------ |
@@ -58,20 +59,41 @@ page affiche seulement que l'API est disponible. Ce format n'est connu que de `s
 
 L'API doit aussi autoriser l'origine du front (CORS) : `http://localhost:5173` en développement.
 
-## Structure prévue
+## Structure
 
 ```
-frontend/
-├── public/
-└── src/
-    ├── pages/        Écrans (Accueil, Connexion, Recherche, Détail trajet, Mes réservations, Suivi...)
-    ├── components/   Composants réutilisables (carte, formulaire de recherche, étoiles d'avis...)
-    ├── services/     Appels à l'API REST
-    ├── hooks/        Hooks personnalisés (useAuth, useTrips, useTracking...)
-    ├── contexts/     Contexte d'authentification (JWT, rôle)
-    ├── layouts/      Mises en page (publique, connectée)
-    └── assets/       Images, styles
+frontend/src/
+├── main.jsx          Point d'entrée : polices, styles globaux, routeur
+├── App.jsx           Les routes, rangées par mise en page
+├── routes.js         Chemins des écrans (en français : on les lit dans la barre d'adresse)
+├── config.js         Nom affiché de l'application (APP_NAME)
+├── pages/            Un écran par fichier (HomePage)
+├── components/       Composants réutilisables (Navbar, Footer, PageTitle, ApiStatus…)
+├── layouts/          Mises en page : PublicLayout (lien d'évitement, navigation, pied de page) ; connectée à venir
+├── services/         Seul endroit qui parle HTTP : apiClient.js, puis un fichier par domaine (health.service.js)
+├── hooks/            Hooks personnalisés (useHealth, useFocusOnNavigation)
+├── contexts/         À venir : contexte d'authentification (jeton, rôle)
+└── assets/           Logo, icônes, illustrations ; styles/tokens.css (couleurs, espacements) et styles/global.css
 ```
+
+Chaque composant a son style à côté de lui, en module CSS (`Navbar.module.css`). Les couleurs ne s'écrivent que dans
+`assets/styles/tokens.css`, qui liste les contrastes vérifiés : vérifier toute nouvelle paire avant de l'utiliser.
+
+## Ajouter un écran
+
+1. Son chemin dans `src/routes.js`.
+2. Sa page dans `src/pages/`, qui commence par `<PageTitle title="…" />` : ce titre nomme l'onglet du navigateur et
+   reçoit le focus après une navigation (`useFocusOnNavigation`, appelé par la mise en page).
+3. Sa `<Route>` dans `src/App.jsx`, sous la bonne mise en page.
+4. Son lien dans `src/components/Navbar.jsx`, s'il fait partie de la navigation.
+
+Pour un appel à l'API :
+
+1. Une fonction dans `src/services/<domaine>.service.js`, qui passe par `request()` de `apiClient.js` (adresse, délai
+   de 8 s, et plus tard le jeton). C'est le seul fichier qui connaît la forme de la réponse.
+2. Un hook dans `src/hooks/` qui expose les trois états (chargement, erreur, succès), sur le modèle de `useHealth`.
+3. Les erreurs arrivent en `ApiError`, avec un `code` (`NETWORK_ERROR`, `TIMEOUT`, `HTTP_ERROR` ou celui envoyé par
+   l'API) : c'est l'écran qui choisit le message en français à partir de ce code.
 
 ## Règles
 
