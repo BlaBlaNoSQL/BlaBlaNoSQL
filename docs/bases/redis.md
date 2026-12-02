@@ -42,6 +42,9 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 - Le canal `trip:<id>` ne sert que si le suivi par flux est retenu (« Suivi de position », [AGENTS.md](../../AGENTS.md) §7) ;
   avec une interrogation régulière, l'API lit seulement `{trip:<id>}:pos`.
 - `drivers:rating` est facultatif : il n'existe que si un classement des conducteurs est ajouté au contrat d'API.
+- `jwt:revoked:<jti>` suppose un claim `jti` dans le jeton, absent pour l'instant de [securite/jwt.md](../securite/jwt.md)
+  (`sub`, `role`, `iat`, `exp`) : **à valider avec le pôle Sécurité JWT**, avec la révocation elle-même (liée au refresh
+  token, encore à décider).
 
 ## Commandes types
 
