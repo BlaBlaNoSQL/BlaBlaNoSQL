@@ -1,5 +1,6 @@
 import express from "express";
 import { errorHandler } from "./middlewares/errorHandler.js";
+import { healthRoutes } from "./routes/healthRoutes.js";
 import { AppError } from "./utils/AppError.js";
 
 export const app = express();
@@ -7,6 +8,7 @@ export const app = express();
 app.disable("x-powered-by");
 app.use(express.json());
 
+app.use("/health", healthRoutes);
 // Resource routers are mounted here: app.use("/api/trips", tripRoutes);
 
 app.use(() => {
