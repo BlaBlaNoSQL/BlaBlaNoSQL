@@ -1,0 +1,58 @@
+name: Relecture sécurité
+
+# Demande la relecture d'un responsable sécurité, tiré au sort, sur chaque PR qui touche du code.
+# pull_request_target : le workflow tourne avec la config de la branche cible
+# et ne récupère jamais le code de la PR, il ne fait que lire la PR et ses relectures.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize]
+    # Pas de tirage si la PR ne touche que de la doc (Markdown ou docs/).
+    # Si un commit ajoute du code plus tard, synchronize relance le tirage.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+permissions: {}
+
+concurrency:
+  group: securite-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  assign:
+    name: Responsable sécurité
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const securityLeads = ['hicarrox1', 'tsacristan', 'ProgrameurGentil'];
+
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+            const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+            const isLead = (login) => securityLeads.some((lead) => same(lead, login));
+
+            // Fresh state: the event payload may be stale when several events arrive close together.
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
+
+            // A lead already requested, or who has already reviewed (GitHub removes them
+            // from requested reviewers once they review): no second draw.
+            const requested = pr.requested_reviewers.map((user) => user.login);
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number });
+            const involved = [...requested, ...reviews.map((review) => review.user.login)].filter(isLead);
+            if (involved.length > 0) {
+              core.info(`Responsable sécurité déjà sur la PR : ${involved[0]}`);
+              return;
+            }
+
+            // The author cannot review their own PR.
+            const pool = securityLeads.filter((lead) => !same(lead, pr.user.login));
+            const pick = pool[Math.floor(Math.random() * pool.length)];
+
+            await github.rest.pulls.requestReviewers({ owner, repo, pull_number, reviewers: [pick] });
+            core.info(`Relecture sécurité demandée à ${pick}`);
