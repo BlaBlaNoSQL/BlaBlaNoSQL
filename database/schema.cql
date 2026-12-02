@@ -13,6 +13,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 -- role is a display copy; users_by_email holds the authoritative one.
 -- pending_email is set only while an email change is in progress, so that users always
 -- knows every users_by_email row of the account.
+-- Every write to this table is a lightweight transaction (see docs/bases/cassandra.md).
 CREATE TABLE IF NOT EXISTS blablanosql.users (
   user_id uuid,
   email text,
