@@ -14,6 +14,7 @@ npm install        # première fois, ou après un changement de package.json
 npm start          # lance l'API (port PORT du .env, 3000 par défaut)
 npm run dev        # idem, redémarre à chaque modification
 npm test           # lance les tests (node:test), se termine seul
+npm run lint       # vérifie le code avec ESLint (lancé aussi par la CI)
 ```
 
 Les scripts lisent `../.env` s'il existe (sinon Node affiche un avertissement et continue). Copier
