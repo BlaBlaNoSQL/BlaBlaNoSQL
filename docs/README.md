@@ -11,7 +11,7 @@ Les règles de travail, elles, sont dans [AGENTS.md](../AGENTS.md) et dans le `A
 | [bases/](bases/)                | [cassandra.md](bases/cassandra.md) : requêtes et tables · [seconde-base.md](bases/seconde-base.md) : choix et justification | Pôles base principale et base secondaire |
 | [api/](api/)                    | [api-rest.md](api/api-rest.md) : le contrat entre le back et le front              | Pôle API                              |
 | [securite/](securite/)          | [jwt.md](securite/jwt.md) : rôles, jeton, middlewares, cas à tester                | Pôle Sécurité JWT                     |
-| [front/](front/)                | [accessibilite.md](front/accessibilite.md) : règles d'accessibilité et vérifications | Pôle React                          |
+| [front/](front/)                | [accessibilite.md](front/accessibilite.md) : règles d'accessibilité et vérifications · [maquettes.md](front/maquettes.md) : écrans de v0.2 et v0.3, palette et contrastes | Pôle React |
 | [equipe/](equipe/)              | [organisation-git.md](equipe/organisation-git.md) : branches, commits, PR, CI · [versions.md](equipe/versions.md) : feuille de route, versions et releases · [issues-a-creer.md](equipe/issues-a-creer.md) | Pôle Qualité et documentation |
 | [assets/](assets/)              | Logo et bannière                                                                   | Pôle Qualité et documentation         |
 
