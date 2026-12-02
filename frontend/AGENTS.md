@@ -26,7 +26,8 @@ frontend/src/
 
 ## 2. Données et API
 
-- Un composant ne fait jamais de requête lui-même : il passe par un hook ou par `src/services/`.
+- **Les appels à l'API se font uniquement dans `src/services/`.** Ni un composant ni un hook n'appelle `fetch` lui-même :
+  il appelle une fonction de `src/services/`.
 - L'URL de l'API vient de `import.meta.env.VITE_API_URL`, jamais en dur.
 - Le jeton est ajouté à l'en-tête `Authorization: Bearer` par `src/services/` uniquement. Son stockage est à décider
   ([docs/securite/jwt.md](../docs/securite/jwt.md)).
