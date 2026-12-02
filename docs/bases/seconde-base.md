@@ -1,7 +1,7 @@
 # Bases secondaires NoSQL : justification
 
 Choix libre, justification obligatoire (2 points au barème). L'analyse complète (besoins, limites de Cassandra,
-modèles, flux, optimisations) est dans [analyse-bdd.md](analyse-bdd.md).
+modèles, flux, optimisations) est dans [architecture/analyse-bdd.md](../architecture/analyse-bdd.md).
 Responsables : Responsable base secondaire et Architecte NoSQL.
 
 ## Candidats

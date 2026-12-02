@@ -16,7 +16,7 @@ flowchart LR
     SIM[Simulateur GPS<br/>scripts/] -->|positions| API
 ```
 
-Principe : Cassandra porte toutes les données métier et en est la seule référence ; Redis porte le temps réel et le cache, MongoDB une copie des trajets pour la recherche et les statistiques (voir [analyse-bdd.md](analyse-bdd.md) et [bdd-secondaire.md](bdd-secondaire.md)).
+Principe : Cassandra porte toutes les données métier et en est la seule référence ; Redis porte le temps réel et le cache, MongoDB une copie des trajets pour la recherche et les statistiques (voir [analyse-bdd.md](analyse-bdd.md) et [bases/seconde-base.md](../bases/seconde-base.md)).
 
 ## Répartition des données
 
@@ -33,7 +33,7 @@ Principe : Cassandra porte toutes les données métier et en est la seule réfé
 - Réservations : lecture et écriture en `LOCAL_QUORUM` pour limiter le risque de surréservation (à compléter, éventuellement avec LWT `IF`).
 - Positions GPS : écriture en `ONE`, une position perdue est sans gravité.
 - Partitionnement par hachage de la clé de partition : répartition uniforme des données entre les nœuds, pas de point central.
-- Redis est AP, MongoDB CP : positions CAP détaillées dans [bdd-secondaire.md](bdd-secondaire.md).
+- Redis est AP, MongoDB CP : positions CAP détaillées dans [bases/seconde-base.md](../bases/seconde-base.md).
 
 ## Réplication et geo-partitioning
 

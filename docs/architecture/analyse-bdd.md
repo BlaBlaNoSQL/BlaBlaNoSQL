@@ -5,7 +5,7 @@ charges), le guide commun des projets, le TD Sujet 02 et les cours R5.10 (modél
 distribution, systèmes polyglottes, Redis).
 
 > **Statut : architecture validée par l'enseignant le 27/11/2026 : Cassandra + Redis + MongoDB** (section 6).
-> La décision et la grille sont reportées dans [bdd-secondaire.md](bdd-secondaire.md).
+> La décision et la grille sont reportées dans [bases/seconde-base.md](../bases/seconde-base.md).
 
 ---
 
@@ -253,7 +253,7 @@ Proposition faite dans l'équipe avant la décision :
 | Profils utilisateurs, véhicules, détails d'un trajet (étapes, options) | MongoDB |
 | Redis | En option, s'il reste du temps |
 
-**Points repris tels quels :** les quatre lignes Cassandra correspondent au modèle de [bdd-cassandra.md](bdd-cassandra.md),
+**Points repris tels quels :** les quatre lignes Cassandra correspondent au modèle de [bases/cassandra.md](../bases/cassandra.md),
 et la réservation par transaction légère `IF` est conservée.
 
 **Pourquoi elle n'a pas été retenue telle quelle, l'objectif étant la performance maximale :**
