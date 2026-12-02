@@ -68,8 +68,11 @@ cp .env.example .env        # puis renseigner les valeurs
 # 3. Lancer les bases (Cassandra, Redis, MongoDB)
 <COMMANDE_LANCEMENT_BASES>
 
-# 4. Initialiser le schéma et charger la démo
-<COMMANDE_SCHEMA_ET_SEED>
+# 4. Charger le schéma Cassandra (rejouable), une fois Cassandra démarré
+#    <CONTENEUR_CASSANDRA> : nom du conteneur, affiché par `docker ps`
+docker cp database/schema.cql <CONTENEUR_CASSANDRA>:/tmp/schema.cql
+docker exec <CONTENEUR_CASSANDRA> cqlsh -f /tmp/schema.cql
+#    Jeu de données de démo : <COMMANDE_SEED>
 
 # 5. Backend
 cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
