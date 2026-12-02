@@ -14,7 +14,7 @@ L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réserva
 | API | Node.js / Express.js (API REST) |
 | Sécurité | JWT avec rôles |
 | Base principale (imposée) | Apache Cassandra |
-| Seconde base NoSQL | À définir et à justifier (pistes : Redis, MongoDB, Neo4j), voir [docs/bases/seconde-base.md](docs/bases/seconde-base.md) |
+| Bases secondaires | Redis (temps réel, cache, événements) et MongoDB (recherche, statistiques), voir [docs/bases/seconde-base.md](docs/bases/seconde-base.md) |
 | Versioning | Git / GitHub |
 
 ## Fonctionnalités minimales
@@ -65,7 +65,7 @@ git clone <URL_DU_DEPOT> && cd BlaBlaNoSQL
 # 2. Configurer l'environnement
 cp .env.example .env        # puis renseigner les valeurs
 
-# 3. Lancer les bases (Cassandra + seconde base)
+# 3. Lancer les bases (Cassandra, Redis, MongoDB)
 <COMMANDE_LANCEMENT_BASES>
 
 # 4. Initialiser le schéma et charger la démo
@@ -84,8 +84,9 @@ cd frontend && <COMMANDE_INSTALL> && <COMMANDE_START>
 - [Sommaire de la documentation](docs/README.md) · [Journal des décisions](docs/decisions.md)
 - [Architecture](docs/architecture/architecture.md)
 - [API REST](docs/api/api-rest.md)
+- [Analyse des bases de données](docs/architecture/analyse-bdd.md)
 - [Base Cassandra](docs/bases/cassandra.md)
-- [Seconde base : justification](docs/bases/seconde-base.md)
+- [Bases secondaires : justification](docs/bases/seconde-base.md)
 - [JWT et sécurité](docs/securite/jwt.md)
 - [Accessibilité du front](docs/front/accessibilite.md)
 - [Organisation Git](docs/equipe/organisation-git.md)

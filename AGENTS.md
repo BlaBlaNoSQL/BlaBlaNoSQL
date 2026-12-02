@@ -50,7 +50,7 @@ Proposition de départ : chaque responsable de pôle la confirme ou l'ajuste ave
 | API             | Express (API REST, préfixe `/api`)                                         |
 | Front           | React + Vite                                                               |
 | Base principale | Apache Cassandra (imposée), driver `cassandra-driver`                      |
-| Seconde base    | À décider : [docs/bases/seconde-base.md](docs/bases/seconde-base.md)               |
+| Bases secondaires | Redis (temps réel, cache, événements) et MongoDB (recherche, statistiques) : [docs/bases/seconde-base.md](docs/bases/seconde-base.md) |
 | Sécurité        | JWT avec rôles, mots de passe hachés                                       |
 | Qualité         | ESLint, Prettier, tests back avec le runner natif `node:test`              |
 
@@ -102,7 +102,6 @@ Le détail est dans [docs/equipe/organisation-git.md](docs/equipe/organisation-g
 | ------------------------ | ------------------------------------------------------------------------------------------------------- |
 | Portée du `snake_case`   | Acquis : tables et colonnes Cassandra. Imposé par React : composants en `PascalCase`, hooks en `useXxx`. À décider : variables et fonctions JavaScript, noms de fichiers, champs JSON de l'API. En attendant : suivre le code voisin, ne pas renommer l'existant. |
 | Langue des commits       | Anglais, d'après [docs/equipe/organisation-git.md](docs/equipe/organisation-git.md). À confirmer par les responsables. |
-| Seconde base NoSQL       | [docs/bases/seconde-base.md](docs/bases/seconde-base.md). Ne rien coder qui en dépende avant la décision.       |
 | Stockage du jeton, refresh token | [docs/securite/jwt.md](docs/securite/jwt.md)                                                    |
 | Suivi de position        | Interrogation régulière de l'API ou WebSocket                                                           |
 | Pagination               | Par page ou par curseur : [docs/api/api-rest.md](docs/api/api-rest.md)                                          |
