@@ -37,7 +37,7 @@ Principe : Cassandra porte toutes les données métier et en est la seule réfé
 
 ## Réplication et geo-partitioning
 
-- Réplication asynchrone du datacenter principal vers le secondaire : `NetworkTopologyStrategy` avec un facteur de réplication par DC (ex. `{'dc1': 3, 'dc2': 2}`).
+- Réplication asynchrone du datacenter principal vers le secondaire : `NetworkTopologyStrategy` avec un facteur de réplication par DC (ex. `{'datacenter1': 3, '<second_dc>': 2}`). Les noms sont ceux des datacenters du cluster (`nodetool status`) : `datacenter1` en local, voir [bases/cassandra.md](../bases/cassandra.md) ; un nom inconnu fait échouer l'`ALTER KEYSPACE`.
 - Geo-partitioning : les données d'une région (ex. trajets d'un pays) sont servies par le DC le plus proche, d'où une faible latence ; `CASSANDRA_LOCAL_DC` fait préférer le DC local au driver.
 - Tolérance aux partitions réseau : chaque DC reste lisible et inscriptible seul ; la convergence se fait ensuite (hinted handoff, repair).
 - Périmètre réel du projet : à décider (cluster Docker à 2 DC simulés, ou un seul nœud documenté avec la cible théorique).

@@ -9,11 +9,11 @@
 CREATE KEYSPACE IF NOT EXISTS blablanosql
   WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': 1};
 
--- Q2: profile by id. Reference table for a user account.
+-- Q2: profile by id. No password here: credentials live in users_by_email only.
+-- role is a display copy; users_by_email holds the authoritative one.
 CREATE TABLE IF NOT EXISTS blablanosql.users (
   user_id uuid,
   email text,
-  password_hash text,
   role text,
   name text,
   created_at timestamp,
@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS blablanosql.users (
 
 -- Q1: login by email. Also guarantees email uniqueness (INSERT ... IF NOT EXISTS).
 -- Holds only what the login needs, so no second read on users.
+-- email is stored normalized (trimmed, lowercase): the API normalizes it before any read or write.
+-- Every write to this table is a lightweight transaction (see docs/bases/cassandra.md).
 CREATE TABLE IF NOT EXISTS blablanosql.users_by_email (
   email text,
   user_id uuid,
