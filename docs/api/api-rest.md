@@ -4,6 +4,12 @@ Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorizat
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
 Statut : tous à implémenter.
 
+## État du service
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /health | public | État de l'API et des trois bases (Cassandra, Redis, MongoDB), sans détail technique |
+
 ## Authentification
 
 | Méthode | Route | Accès | Description |
@@ -36,6 +42,7 @@ Statut : tous à implémenter.
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
+| GET | /trips/nearby | public | Trajets au départ d'un point : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
 
 ## Avis
 
@@ -53,22 +60,19 @@ Statut : tous à implémenter.
 | GET | /trips/:id/positions/current | participant | Position actuelle |
 | GET | /trips/:id/positions | participant | Historique (rejeu), filtre `from`, `to` |
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
+| GET | /trips/live | connecté | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
 
-## Routes proposées par le pôle Bases de données
+## Statistiques
 
-**À valider par le pôle API** : chaque route ci-dessous correspond à une requête de
-[bases/requetes.md](../bases/requetes.md). Une route acceptée rejoint sa section ci-dessus ; une route refusée est
-retirée ici et dans `requetes.md`.
-
-| Méthode | Route | Accès | Description | Requête | Version |
-|---|---|---|---|---|---|
-| GET | /health | public | État de l'API et des trois bases (Cassandra, Redis, MongoDB), sans détail technique | Q0 | v0.1 |
-| GET | /trips/nearby | public | Trajets au départ d'un point : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` | Q12 | v0.3 |
-| GET | /trips/live | connecté | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) | Q25 | v0.4 |
-| GET | /stats/routes | admin | Axes les plus demandés : nombre de trajets, prix moyen, taux de remplissage | Q26 | v0.4 |
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /stats/routes | admin | Axes les plus demandés : nombre de trajets, prix moyen, taux de remplissage |
 
 ## Conventions
 
 - Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places).
 - Erreurs : `{ "error": { "code": "...", "message": "..." } }`.
 - Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
+- Les routes fixes sous `/trips` (`/trips/search`, `/trips/nearby`, `/trips/live`) sont déclarées **avant**
+  `/trips/:id`, sinon Express les prend pour un identifiant.
+- Requête faite aux bases par chaque route : [bases/requetes.md](../bases/requetes.md).

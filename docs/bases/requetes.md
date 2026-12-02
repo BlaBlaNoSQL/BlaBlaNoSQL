@@ -23,7 +23,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 
 | #   | Besoin                         | Route                | Base et structure                          | Accès                                      | Cohérence |
 | --- | ------------------------------ | -------------------- | ------------------------------------------ | ------------------------------------------ | --------- |
-| Q0  | État des bases                 | `GET /api/health`    | Cassandra, Redis, MongoDB                  | `SELECT release_version FROM system.local`, `PING`, `db.runCommand({ ping: 1 })` | `ONE`     |
+| Q0  | État des bases                 | `GET /health`        | Cassandra, Redis, MongoDB                  | `SELECT release_version FROM system.local`, `PING`, `db.runCommand({ ping: 1 })` | `ONE`     |
 
 ## Comptes (v0.2)
 
@@ -45,7 +45,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q9  | Mes trajets publiés                     | `GET /users/me/trips`          | Cassandra `trips_by_driver`                                          | Partition `driver_id`, tri `departure_time DESC`, paginé      | `LOCAL_QUORUM` |
 | Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_city, destination_city, day)`, tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
-| Q12 | Départs autour d'un point               | à ajouter au contrat d'API     | MongoDB `trips_search`                                               | `$geoNear` sur l'index `2dsphere` de `origin.location`        | lecture sur le primaire |
+| Q12 | Départs autour d'un point               | `GET /trips/nearby`            | MongoDB `trips_search`                                               | `$geoNear` sur l'index `2dsphere` de `origin.location`        | lecture sur le primaire |
 | Q13 | Réserver une place                      | `POST /trips/:id/bookings`     | Cassandra `trips`, puis `bookings` + `bookings_by_trip` + `bookings_by_user` | `UPDATE … IF seats_left >= ?` (transaction légère), puis `BATCH` logué, événement `booking.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q14 | Annuler une réservation                 | `DELETE /bookings/:id`         | Cassandra `bookings`, puis les tables de Q13                         | Partition `booking_id` (propriétaire, trajet), place rendue, événement `booking.cancelled` | `LOCAL_QUORUM` |
 | Q15 | Mes réservations                        | `GET /users/me/bookings`       | Cassandra `bookings_by_user`                                         | Partition `user_id`, tri `created_at DESC`, paginé            | `LOCAL_QUORUM` |
@@ -63,8 +63,8 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q22 | Historique des positions (rejeu)             | `GET /trips/:id/positions`         | Cassandra `positions_by_trip`                             | Partition `(trip_id, day)`, plage sur `ts` (`from`, `to`) ; une requête par jour couvert | `ONE`          |
 | Q23 | Progression du trajet                        | `GET /trips/:id/progress`          | Redis `{trip:<id>}:pos`                                   | `HGET … progress`, calculée à l'écriture (Q20)                | —              |
 | Q24 | Suivi en direct                              | méthode à décider (AGENTS.md §7)   | Redis, canal `trip:<id>`                                  | `SUBSCRIBE` côté API, si le suivi par flux est retenu         | —              |
-| Q25 | Véhicules en circulation autour d'un point   | à ajouter au contrat d'API         | Redis `trips:live`                                        | `GEOSEARCH … BYRADIUS`                                        | —              |
-| Q26 | Statistiques : axes demandés, prix moyen, remplissage | à ajouter au contrat d'API | MongoDB `trips_search`                                    | Pipeline d'agrégation (`$match` indexé, `$group`)             | secondaire possible |
+| Q25 | Véhicules en circulation autour d'un point   | `GET /trips/live`                  | Redis `trips:live`                                        | `GEOSEARCH … BYRADIUS`                                        | —              |
+| Q26 | Statistiques : axes demandés, prix moyen, remplissage | `GET /stats/routes` | MongoDB `trips_search`                                    | Pipeline d'agrégation (`$match` indexé, `$group`)             | secondaire possible |
 
 ## Ce que cette liste change pour les tables
 
@@ -83,8 +83,8 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
 
 ## Pour le pôle API
 
-- Q0, Q12, Q25 et Q26 n'avaient pas de route dans le [contrat d'API](../api/api-rest.md) : elles y sont proposées dans la
-  section « Routes proposées par le pôle Bases de données », à valider ou retirer par le pôle API.
+- Q0, Q12, Q25 et Q26 ont ajouté quatre routes au [contrat d'API](../api/api-rest.md) : `GET /health`,
+  `GET /trips/nearby`, `GET /trips/live` et `GET /stats/routes`.
 - Toutes ces requêtes passent par les **comptes applicatifs** de `.env`, jamais par les comptes d'administration
   ([securite.md](securite.md)).
 - Q24 dépend du choix « Suivi de position » ([AGENTS.md](../../AGENTS.md) §7) : interrogation régulière (Q21 suffit) ou flux.
