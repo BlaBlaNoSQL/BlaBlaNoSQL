@@ -1,6 +1,6 @@
 import express from "express";
-import { errorHandler } from "./middlewares/errorHandler.js";
-import { healthRoutes } from "./routes/healthRoutes.js";
+import { errorHandler } from "./middlewares/error.middleware.js";
+import { healthRoutes } from "./routes/health.routes.js";
 import { AppError } from "./utils/AppError.js";
 
 export const app = express();

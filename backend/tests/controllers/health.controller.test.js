@@ -1,6 +1,6 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { app } from "../app.js";
+import { app } from "../../app.js";
 
 describe("GET /health", () => {
     let server;
