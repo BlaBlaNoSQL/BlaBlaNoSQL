@@ -6,7 +6,7 @@
 //   node .github/scripts/nommage.mjs branche|commit|titre <value>   manual check, exit 0 or 1
 // User-facing messages are in French, like the rest of the team's tooling.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -109,18 +109,22 @@ export function stripHeredocs(command) {
   return { text: kept.join('\n'), bodies };
 }
 
-/** Splits a shell command into simple commands (arrays of words), honouring quotes. */
+/** Splits a shell command into simple commands (arrays of words), honouring quotes and dropping redirections and comments. */
 export function tokenize(text) {
   const segments = [];
   let seg = [];
   let cur = null;
   let quote = null;
+  let redirect = false; // the next word is a redirection target, not an argument
   const pushWord = () => {
-    if (cur !== null) seg.push(cur);
+    if (cur === null) return;
+    if (!redirect) seg.push(cur);
+    redirect = false;
     cur = null;
   };
   const endSegment = () => {
     pushWord();
+    redirect = false;
     if (seg.length) segments.push(seg);
     seg = [];
   };
@@ -145,7 +149,17 @@ export function tokenize(text) {
       i++;
     } else if (ch === ' ' || ch === '\t') {
       pushWord();
-    } else if ('\n;|&()'.includes(ch)) {
+    } else if (ch === '#' && cur === null) {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+    } else if (ch === '>' || ch === '<') {
+      if (cur !== null && /^\d+$/.test(cur)) cur = null; // file descriptor, as in 2>&1
+      pushWord();
+      while ('<>'.includes(text[i + 1] ?? ' ')) i++;
+      if ('&|'.includes(text[i + 1] ?? ' ')) i++;
+      redirect = true;
+    } else if (ch === '&' && text[i + 1] === '>') {
+      pushWord(); // &> redirects both outputs, it does not end the command
+    } else if ('\n;|&()`'.includes(ch)) {
       endSegment();
     } else {
       cur = (cur ?? '') + ch;
@@ -175,14 +189,14 @@ function commitMessage(args, bodies, cwd) {
     else if (a.startsWith('--file=')) value = readMessageFile(a.slice('--file='.length), cwd);
     else continue;
     if (value === null) return null;
-    if (value.includes('<<')) {
+    if (/\$\(.*<</.test(value)) {
       const word = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)/.exec(value)?.[1];
       const doc = bodies.find((b) => !b.used && b.word === word);
       if (!doc) return null;
       doc.used = true;
       value = doc.body;
-    } else if (value.includes('$(') || value.includes('`')) {
-      return null; // built by a sub-command: cannot know it before it runs
+    } else if (isDynamic(firstLine(value))) {
+      return null; // cannot know it before the command runs
     }
     return value;
   }
@@ -202,21 +216,45 @@ function readMessageFile(file, cwd) {
   }
 }
 
+/** True when the shell fills in part of the value (variable or sub-command): it cannot be checked before it runs. */
+function isDynamic(value) {
+  return /`|\$(?:[A-Za-z_{(]|$)/.test(value);
+}
+
 function firstLine(message) {
   return (message.split('\n').find((l) => l.trim() !== '') ?? '').trimEnd();
 }
 
-/** Finds the git sub-command and its arguments, skipping git's global options. */
-function gitCall(words) {
-  const start = words.findIndex((w) => w === 'git' || w.endsWith('/git'));
-  if (start < 0) return null;
-  let j = start + 1;
+/** Words that may come before the command name itself. */
+const PREFIX_WORDS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', 'time', 'command', 'exec', 'env', 'nohup', 'sudo']);
+
+/** Drops variable assignments and shell keywords, so that the first word is the command that runs. */
+function stripPrefix(words) {
+  const start = words.findIndex((w) => !PREFIX_WORDS.has(w) && !/^[A-Za-z_]\w*=/.test(w));
+  return start < 0 ? [] : words.slice(start);
+}
+
+/** True when the directory belongs to a repository that carries these naming rules (clones and worktrees included). */
+function followsRules(dir) {
+  if (!existsSync(dir)) return false; // "~", a variable or a folder not created yet: unknown, so let through
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (existsSync(path.join(d, '.git'))) return existsSync(path.join(d, '.github', 'nommage.json'));
+    if (d === path.dirname(d)) return false;
+  }
+}
+
+/** Finds the git sub-command, its arguments and the directory it runs in, skipping git's global options. */
+function gitCall(words, cwd) {
+  if (words[0] !== 'git' && !words[0]?.endsWith('/git')) return null;
+  let dir = cwd;
+  let j = 1;
   while (j < words.length && words[j].startsWith('-')) {
     const w = words[j];
+    if (w === '-C' && words[j + 1]) dir = path.resolve(dir, words[j + 1]);
     j += ['-C', '-c', '--git-dir', '--work-tree', '--namespace'].includes(w) ? 2 : 1;
   }
   if (j >= words.length) return null;
-  return { sub: words[j], args: words.slice(j + 1) };
+  return { sub: words[j], args: words.slice(j + 1), dir };
 }
 
 /** Branch names created or pushed by a git command. */
@@ -246,6 +284,7 @@ function branchesOf(sub, args) {
       else if (!args[i].startsWith('-')) positional.push(args[i]);
     }
     for (const spec of positional.slice(1)) {
+      if (spec.startsWith(':')) continue; // deletes a remote branch
       const s = spec.replace(/^\+/, '');
       let dst = s.includes(':') ? s.slice(s.indexOf(':') + 1) : s;
       if (!dst || dst === 'HEAD' || /^v\d/.test(dst)) continue;
@@ -265,15 +304,23 @@ function branchesOf(sub, args) {
 export function checkCommand(rules, command, cwd = process.cwd()) {
   const problems = [];
   const { text, bodies } = stripHeredocs(command);
-  for (const words of tokenize(text)) {
-    const git = gitCall(words);
+  let dir = cwd;
+  for (const segment of tokenize(text)) {
+    const words = stripPrefix(segment);
+    if (words[0] === 'cd' && words[1]) {
+      dir = path.resolve(dir, words[1]);
+      continue;
+    }
+    const git = gitCall(words, dir);
+    if (!followsRules(git?.dir ?? dir)) continue;
     if (git) {
       for (const name of branchesOf(git.sub, git.args)) {
+        if (isDynamic(name)) continue;
         const p = checkBranch(rules, name);
         if (p) problems.push(p);
       }
       if (git.sub === 'commit') {
-        const message = commitMessage(git.args, bodies, cwd);
+        const message = commitMessage(git.args, bodies, git.dir);
         if (message !== null) {
           const p = checkCommitSubject(rules, firstLine(message));
           if (p) problems.push(p);
@@ -281,9 +328,8 @@ export function checkCommand(rules, command, cwd = process.cwd()) {
       }
       continue;
     }
-    const gh = words.findIndex((w) => w === 'gh' || w.endsWith('/gh'));
-    if (gh >= 0 && words[gh + 1] === 'pr' && words[gh + 2] === 'create') {
-      const args = words.slice(gh + 3);
+    if ((words[0] === 'gh' || words[0]?.endsWith('/gh')) && words[1] === 'pr' && words[2] === 'create') {
+      const args = words.slice(3);
       if (args.includes('--fill') || args.includes('-f')) continue;
       for (let i = 0; i < args.length; i++) {
         let title = null;
@@ -292,11 +338,11 @@ export function checkCommand(rules, command, cwd = process.cwd()) {
         else if (args[i].startsWith('--title=')) title = args[i].slice('--title='.length);
         else if (args[i] === '--head' || args[i] === '-H') head = args[i + 1];
         else if (args[i].startsWith('--head=')) head = args[i].slice('--head='.length);
-        if (title && !title.includes('$(')) {
+        if (title && !isDynamic(title)) {
           const p = checkPrTitle(rules, title);
           if (p) problems.push(p);
         }
-        if (head && !head.includes(':')) {
+        if (head && !head.includes(':') && !isDynamic(head)) {
           const p = checkBranch(rules, head);
           if (p) problems.push(p);
         }
