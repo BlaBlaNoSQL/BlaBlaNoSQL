@@ -14,18 +14,16 @@ Statut : tous à implémenter.
 | POST | /auth/logout | connecté | Déconnexion : révoque le jeton |
 | GET | /auth/me | connecté | Profil de l'utilisateur courant |
 
-À préciser avec le pôle Sécurité JWT avant de coder ces routes (v0.2) :
+Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 
-- **Décision** : le refresh token et son stockage en cookie sont encore « à décider » ([AGENTS.md](../../AGENTS.md) §7,
-  [securite/jwt.md](../securite/jwt.md)). Une fois tranchés : [securite/jwt.md](../securite/jwt.md) et
-  [decisions.md](../decisions.md) à mettre à jour.
-- **`/auth/logout`** : ce qu'il révoque (jeton d'accès, refresh token ou les deux, cookie effacé ou non) et son code de
-  réponse. Révoquer le jeton d'accès (clé Redis `jwt:revoked:<jti>`, contrat Redis de la PR #39) demande un claim `jti`,
-  absent de [securite/jwt.md](../securite/jwt.md).
-- **Cookie de refresh** : ses attributs (`HttpOnly`, `Secure`, `SameSite`, `Path`), où le serveur garde les refresh
-  tokens pour la rotation (pôle base de données), et l'envoi du cookie par le front (`credentials`, CORS avec
-  `Access-Control-Allow-Credentials`).
-- **Simulateur** : un trajet dure plus que le jeton d'accès (15 min) ; il doit donc lui aussi renouveler son jeton.
+- **Refresh token** : durée de 7 jours, rotation à chaque usage, stocké dans Redis (`jwt:refresh:<jti>`). Le cookie est
+  `HttpOnly`, `Secure`, `SameSite=Strict`, avec `Path=/api/auth`. Le front et l'API sont sous le même domaine.
+- **`POST /auth/logout`** : révoque le jeton d'accès (`jwt:revoked:<jti>`, claim `jti` présent), supprime le refresh
+  token, efface le cookie. Réponse 204.
+- **CORS et front** : `Access-Control-Allow-Credentials: true` avec une origine explicite côté API, `credentials: "include"`
+  côté front.
+- **Simulateur** : fonction du serveur lancée par le conducteur du trajet, ou script externe qui se reconnecte avec le
+  compte de démo quand son jeton d'accès (15 min) expire, sans refresh token.
 
 ## Trajets
 
@@ -41,9 +39,9 @@ Statut : tous à implémenter.
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
-| POST | /trips/:id/bookings | passager | Réserver une place |
-| DELETE | /bookings/:id | passager (propriétaire) | Annuler une réservation |
-| GET | /users/me/bookings | passager | Mes réservations |
+| POST | /trips/:id/bookings | passager, conducteur | Réserver une place |
+| DELETE | /bookings/:id | connecté (propriétaire) | Annuler une réservation |
+| GET | /users/me/bookings | connecté | Mes réservations |
 | GET | /trips/:id/bookings | conducteur (propriétaire) | Passagers d'un trajet |
 
 ## Recherche
@@ -68,6 +66,14 @@ Statut : tous à implémenter.
 | GET | /trips/:id/positions/current | participant | Position actuelle |
 | GET | /trips/:id/positions | participant | Historique (rejeu), filtre `from`, `to` |
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
+
+## Temps réel et statistiques
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /trips/nearby | public | Trajets autour d'un point (points de départ seulement) |
+| GET | /trips/live | admin | Véhicules en circulation autour d'un point |
+| GET | /stats/routes | connecté | Statistiques agrégées : axes demandés, prix moyen, remplissage (aucune donnée personnelle) |
 
 ## Conventions
 
