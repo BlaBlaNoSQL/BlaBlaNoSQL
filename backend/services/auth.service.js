@@ -4,6 +4,7 @@ import { requireEnv } from "../config/env.js";
 import { loginAttemptModel } from "../models/loginAttempt.model.js";
 import { userModel } from "../models/user.model.js";
 import { AppError } from "../utils/AppError.js";
+import { withCassandra } from "../utils/withCassandra.js";
 import { withRedis } from "../utils/withRedis.js";
 import { tokenService } from "./token.service.js";
 
@@ -48,7 +49,8 @@ export function createAuthService({
                 firstName: firstName.trim(),
                 lastName: lastName.trim(),
             };
-            await users.createUser({ ...user, passwordHash: await bcrypt.hash(password, BCRYPT_COST) });
+            const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+            await withCassandra(() => users.createUser({ ...user, passwordHash }));
             return toProfile(user);
         },
 
@@ -66,7 +68,7 @@ export function createAuthService({
                 throw AppError.tooManyRequests("Too many login attempts, try again later");
             }
 
-            const account = await users.findByEmail(normalized);
+            const account = await withCassandra(() => users.findByEmail(normalized));
             const matches = await bcrypt.compare(password, account?.passwordHash ?? DUMMY_HASH);
             if (!account || !matches) throw AppError.unauthorized(INVALID_CREDENTIALS);
             // Checked after the password only: a wrong password on a banned account stays a plain 401
@@ -82,7 +84,7 @@ export function createAuthService({
          * @throws {AppError} 404 when the account no longer exists
          */
         async getProfile(userId) {
-            const user = await users.findById(userId);
+            const user = await withCassandra(() => users.findById(userId));
             if (!user) throw AppError.notFound("User not found", "USER_NOT_FOUND");
             return toProfile(user);
         },

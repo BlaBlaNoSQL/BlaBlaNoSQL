@@ -1,6 +1,7 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
+import cassandra from "cassandra-driver";
 import { createAuthService, MAX_LOGIN_ATTEMPTS } from "../../services/auth.service.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -42,6 +43,7 @@ function setup(overrides = {}) {
 }
 
 const LOGIN = { email: " Lea@Example.com ", password: PASSWORD, ip: "203.0.113.7" };
+const REGISTRATION = { email: "lea@example.com", password: PASSWORD, firstName: "Léa", lastName: "Martin", role: "passager" };
 
 describe("authService", () => {
     describe("register", () => {
@@ -161,6 +163,20 @@ describe("authService", () => {
 
             await assert.rejects(service.login(LOGIN), (err) => err.status === 503);
             assert.equal(deps.users.findByEmail.mock.callCount(), 0);
+            mock.restoreAll();
+        });
+    });
+
+    describe("Cassandra outage", () => {
+        it("answers 503 on register, login and profile when no Cassandra host answers", async () => {
+            mock.method(console, "error", () => {});
+            const down = () => Promise.reject(new cassandra.errors.NoHostAvailableError({}));
+            const { deps, service } = setup();
+            for (const method of ["createUser", "findByEmail", "findById"]) deps.users[method].mock.mockImplementation(down);
+
+            await assert.rejects(service.register(REGISTRATION), (err) => err.status === 503);
+            await assert.rejects(service.login(LOGIN), (err) => err.status === 503);
+            await assert.rejects(service.getProfile(USER_ID), (err) => err.status === 503);
             mock.restoreAll();
         });
     });
