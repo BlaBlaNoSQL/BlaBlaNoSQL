@@ -22,7 +22,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 - **Une colonne modifiée par une transaction légère (`IF …`) l'est toujours par une transaction légère.** Cassandra ne
   garantit rien quand une écriture simple et une transaction légère touchent la même ligne en même temps.
 - **Transaction légère puis `BATCH` ne forment pas une seule opération.** Si le `BATCH` échoue, l'API défait la première
-  étape (compensation) avant de répondre une erreur ; Q13 et Q17 le précisent.
+  étape (compensation) avant de répondre une erreur ; Q13, Q14 et Q17 le précisent.
 
 ## Socle (v0.1)
 
@@ -52,10 +52,42 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_city, destination_city, day)`, tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
 | Q12 | Départs autour d'un point               | `GET /trips/nearby`            | MongoDB `trips_search`                                               | `$geoNear` sur l'index `2dsphere` de `origin.location`        | lecture sur le primaire |
-| Q13 | Réserver une place                      | `POST /trips/:id/bookings`     | Cassandra `trips`, puis `bookings` + `bookings_by_trip` + `bookings_by_user` | `UPDATE … SET seats_left = ? IF seats_left = ?` (transaction légère, nouvel essai si la valeur a changé), puis `BATCH` logué ; si le `BATCH` échoue, place rendue comme en Q14 ; événement `booking.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
-| Q14 | Annuler une réservation                 | `DELETE /bookings/:id`         | Cassandra `bookings`, puis les tables de Q13                         | Partition `booking_id` (propriétaire, trajet) ; place rendue par la **même** transaction légère que Q13 (`IF seats_left = ?`), jamais par une écriture simple ; événement `booking.cancelled` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q13 | Réserver une place, une seule fois par passager | `POST /trips/:id/bookings` | Cassandra `bookings_by_trip`, `trips`, puis `bookings` + `bookings_by_user` | Trois transactions légères puis un `BATCH` : détail sous ce tableau ; événement `booking.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q14 | Annuler une réservation, une seule fois | `DELETE /bookings/:id`         | Cassandra `bookings`, `trips`, `bookings_by_trip`, `bookings_by_user` | Annulation par transaction légère **avant** de rendre la place : détail sous ce tableau ; événement `booking.cancelled` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q15 | Mes réservations                        | `GET /users/me/bookings`       | Cassandra `bookings_by_user`                                         | Partition `user_id`, tri `created_at DESC`, paginé            | `LOCAL_QUORUM` |
-| Q16 | Passagers d'un trajet                   | `GET /trips/:id/bookings`      | Cassandra `bookings_by_trip`                                         | Partition `trip_id`                                           | `LOCAL_QUORUM` |
+| Q16 | Passagers d'un trajet                   | `GET /trips/:id/bookings`      | Cassandra `bookings_by_trip`                                         | Partition `trip_id`, lignes `confirmed` seulement             | `LOCAL_QUORUM` |
+
+### Réserver et annuler, étape par étape
+
+Deux demandes identiques peuvent arriver en même temps (double clic, nouvel essai du réseau). Chaque étape qui ne doit
+compter qu'une fois est donc une transaction légère ; une étape non appliquée arrête la requête.
+
+**Q13, réserver** :
+
+1. **Réclamer la ligne du passager** : `INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, status, …)
+   VALUES (…, 'pending', …) IF NOT EXISTS`. Non appliquée : si la ligne existante est `cancelled`, la reprendre avec
+   `UPDATE … SET status = 'pending', booking_id = ? IF status = 'cancelled'` ; sinon le passager a déjà réservé : 409.
+2. **Prendre la place** : `UPDATE trips SET seats_left = ? IF seats_left = ?`, nouvel essai si la valeur a changé.
+   Plus de place : défaire l'étape 1 (`UPDATE bookings_by_trip SET status = 'cancelled' … IF status = 'pending'`), puis
+   409.
+3. **Écrire la réservation** : `BATCH` logué sur `bookings` (`status = 'confirmed'`) et `bookings_by_user`.
+4. **Confirmer** : `UPDATE bookings_by_trip SET status = 'confirmed' … IF status = 'pending'`, puis événement
+   `booking.created`.
+
+Si l'étape 3 ou 4 échoue : rendre la place (transaction légère de l'étape 2) et repasser la ligne de l'étape 1 en
+`cancelled`, avant de répondre une erreur.
+
+**Q14, annuler** :
+
+1. Lire `bookings` par `booking_id` : la réservation appartient-elle à l'utilisateur ? Sinon 403 (404 si elle n'existe
+   pas).
+2. **Annuler** : `UPDATE bookings SET status = 'cancelled' WHERE booking_id = ? IF status = 'confirmed'`. Non
+   appliquée : déjà annulée, aucune place n'est rendue (réponse 204, l'annulation est idempotente).
+3. **Rendre la place** : `UPDATE trips SET seats_left = ? IF seats_left = ?`, nouvel essai si la valeur a changé.
+4. Passer `bookings_by_trip` en `cancelled` (`IF status = 'confirmed'`), mettre à jour `bookings_by_user`, puis
+   événement `booking.cancelled`.
+
+Seule l'étape 2 décide si une place est rendue : deux annulations simultanées ne rendent qu'une place.
 
 ## Évaluations et géolocalisation (v0.4)
 
@@ -78,7 +110,8 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 
 | Table proposée     | Clé de partition | Clustering                 | Pourquoi                                                                                              |
 | ------------------ | ---------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `bookings`         | `booking_id`     |                            | Q14 : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il faudrait parcourir les partitions |
+| `bookings`         | `booking_id`     |                            | Q14 : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il faudrait parcourir les partitions. Colonne `status` (`confirmed`, `cancelled`), changée seulement par transaction légère |
+| `bookings_by_trip` | `trip_id`        | `user_id`                  | Déjà dans `cassandra.md`, à compléter : `booking_id` et `status` (`pending`, `confirmed`, `cancelled`). Une ligne par passager et par trajet : Q13 empêche ainsi une double réservation avec `IF NOT EXISTS` |
 | `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
 | `user_rating`      | `user_id`        |                            | Q19 : compteurs `rating_sum` et `rating_count`, incrémentés sans lecture préalable                    |
 
