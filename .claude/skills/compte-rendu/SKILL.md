@@ -23,6 +23,14 @@ Chaque session sur ce dépôt a **son** fichier : `.compte-rendu/AAAA-MM-JJ-HHMM
 
 Le hook de fin de tour te bloque **une fois** au plus toutes les 15 minutes, seulement si des fichiers ou des commits ont changé : complète alors le fichier, puis termine ton tour ; la publication suit. À la fermeture de la session, l'outil publie la version finale avec l'heure de fin. Sans réseau, tout reste en local et part à la session suivante.
 
+## Sur toutes les branches et depuis n'importe quel dossier
+
+Les hooks du dépôt ne marchent que si Claude Code est ouvert dans le clone, sur une branche qui contient l'outil. Pour s'en affranchir, chacun lance **une fois** sur son ordinateur :
+
+`node .claude/skills/compte-rendu/scripts/partout.mjs installer`
+
+L'outil est copié dans `~/.claude` et ajouté aux réglages personnels (l'ancien fichier est gardé en `settings.json.avant-compte-rendu`). Il ne s'active que si la session touche un clone de `BlaBlaNoSQL/BlaBlaNoSQL`, et fait un compte rendu par clone ou worktree touché. Relancer la commande met l'outil à jour ; `partout.mjs retirer` l'enlève. Ne lance jamais l'installation sans l'accord de la personne.
+
 ## Commandes (une par appel Bash, depuis la racine du dépôt)
 
 Écris la ligne complète `node .claude/skills/compte-rendu/scripts/cr.mjs <commande>` (notée `cr` ici).
