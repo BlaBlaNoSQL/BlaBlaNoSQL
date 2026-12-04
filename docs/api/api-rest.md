@@ -26,6 +26,22 @@ Statut : tous à implémenter.
 | POST | /auth/logout | connecté | Déconnexion : révoque le jeton |
 | GET | /auth/me | connecté | Profil de l'utilisateur courant |
 
+Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à faire). Corps des requêtes et réponses :
+
+| Route | Corps envoyé | Réponse | Erreurs |
+|---|---|---|---|
+| POST /auth/register | `{ firstName, lastName, email, password, role }` | 201 : le profil (comme `/auth/me`) | 400 (champ invalide, détail par champ dans `error.details`), 409 `EMAIL_TAKEN` |
+| POST /auth/login | `{ email, password }` | 200 : `{ accessToken }` | 400, 401 (même réponse pour un e-mail inconnu et un mauvais mot de passe), 429, 503 |
+| GET /auth/me | — (en-tête `Authorization: Bearer <accessToken>`) | 200 : `{ id, firstName, lastName, email, role }` | 401, 404 `USER_NOT_FOUND` (compte supprimé), 503 |
+
+- Validation : e-mail au format `a@b.c` (254 caractères au plus, enregistré en minuscules sans espaces autour), mot de
+  passe de 8 caractères à 72 octets (limite de bcrypt), `firstName` et `lastName` de 1 à 50 caractères, `role` égal à
+  `passager` ou `conducteur`. Les champs inconnus sont ignorés.
+- `firstName` et `lastName` suivent la proposition du front (`frontend/src/services/auth.service.js`). Ils supposent les
+  colonnes `first_name` et `last_name` dans la table `users`, que le pôle base de données doit ajouter à
+  `database/schema.cql` (aujourd'hui une seule colonne `name`).
+- Le login ne pose pas encore de cookie de refresh : il arrivera avec `POST /auth/refresh`.
+
 Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 
 - **Refresh token** : durée de 7 jours, rotation à chaque usage, stocké dans Redis (`jwt:refresh:<jti>`). Le cookie est
