@@ -23,6 +23,20 @@
             "timeout": 20
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.github/scripts/nommage.mjs",
+              "hook"
+            ],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [

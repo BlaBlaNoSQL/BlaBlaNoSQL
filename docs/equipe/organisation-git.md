@@ -8,7 +8,13 @@
 | `develop` | Intégration | Protégée, fusion par PR depuis les `feature/*` |
 | `feature/*` | Une branche par fonctionnalité | Créée depuis `develop`, supprimée après fusion |
 
-Nommage : `feature/<domaine>-<sujet>`, par exemple `feature/api-reservations`, `feature/front-recherche`, `feature/bdd-schema-cassandra`.
+Nommage : `<type>/<domaine>-<sujet>`, par exemple `feature/api-reservations`, `feature/front-recherche`, `fix/bdd-schema-cassandra`.
+
+- Types : `feature` (nouveauté) ou `fix` (correction).
+- Domaines : `api`, `front`, `bdd`, `jwt`, `doc`, `qualite`, `infra` (CI, outillage, configuration).
+- Sujet : minuscules, chiffres, `-` ou `_`, 50 caractères au plus.
+
+Le nom est vérifié automatiquement : voir [Contrôle du nommage](#contrôle-du-nommage).
 
 ## Commits
 
@@ -52,7 +58,7 @@ GitHub Actions vérifie chaque PR, ainsi que chaque push sur `main` et `develop`
 | Check | Vérifie |
 |---|---|
 | `CI OK` | Résumé de la CI : aucun `.env` ni `node_modules` versionné, `backend/` et `frontend/` (seulement s'ils sont modifiés), syntaxe des workflows |
-| `Règles PR` | Titre au format `type(portée): résumé` (la langue n'est pas vérifiée) ; une PR vers `main` vient de `develop` |
+| `Règles PR` | Titre au format `type(portée): résumé` (la langue n'est pas vérifiée) ; une PR vers `main` vient de `develop` ; nom de la branche et message de chaque commit (voir [Contrôle du nommage](#contrôle-du-nommage)) |
 
 Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. Il doit alors respecter ces règles :
 
@@ -62,6 +68,53 @@ Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. I
 - `test` doit se terminer seul (pas de mode watch).
 
 Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check && npm test`.
+
+## Contrôle du nommage
+
+Les règles de nommage des branches, des commits et des titres de PR sont dans [`.github/nommage.json`](../../.github/nommage.json).
+Un seul script, [`.github/scripts/nommage.mjs`](../../.github/scripts/nommage.mjs), les applique à deux endroits :
+
+| Où | Pour qui | Ce qui se passe |
+|---|---|---|
+| Check `Règles PR` de chaque PR | Tout le monde (à la main, Copilot, Cursor, Claude) | Il vérifie le nom de la branche et la première ligne de chaque commit de la PR. En cas d'erreur, la PR ne peut pas être fusionnée. Les commits de fusion (`Merge …`) et d'annulation (`Revert "…"`) sont acceptés tels quels ; une PR `develop` → `main` ne revérifie pas les commits. |
+| Hook Claude Code (`.claude/settings.json`) | Ceux qui codent avec Claude Code | Avant chaque commande, il refuse une branche (`git switch -c`, `git checkout -b`, `git branch`, `git worktree add -b`, `git push`), un message de commit (`git commit -m`, `-F`) ou un titre de PR (`gh pr create --title`) hors convention, et dit à Claude comment corriger. |
+
+Pour vérifier un nom ou un message à la main :
+
+```bash
+node .github/scripts/nommage.mjs branche feature/api-reservations
+```
+
+```bash
+node .github/scripts/nommage.mjs commit "feat(api): add seat booking"
+```
+
+### Corriger
+
+- **Nom de branche** : une branche ne se renomme pas sur GitHub sans casser la PR. Créer une branche au bon nom depuis la
+  mauvaise, la pousser, ouvrir une nouvelle PR et fermer l'ancienne :
+
+  ```bash
+  git switch -c feature/<domaine>-<sujet>
+  ```
+
+  ```bash
+  git push -u origin feature/<domaine>-<sujet>
+  ```
+
+- **Dernier commit, pas encore poussé** : `git commit --amend -m "type(portée): summary"`.
+- **Commit déjà poussé** : sur **ta** branche uniquement (jamais `develop` ni `main`), `git rebase -i origin/develop`,
+  remplacer `pick` par `reword` devant les commits à corriger, puis `git push --force-with-lease`.
+
+### Exceptions
+
+Les branches créées avant la mise en place du contrôle (02/12/2026) sont listées dans `exceptions` de
+`.github/nommage.json` : ni leur nom ni leurs commits ne sont vérifiés. On retire chaque ligne quand la branche est fusionnée
+ou supprimée, et on n'en ajoute aucune.
+
+Changer une règle (nouveau domaine, nouveau type) se fait dans `.github/nommage.json`, par une PR validée par le Chef de
+projet et une personne du pôle Qualité, en mettant à jour cette page et la liste `domaines` de
+`.claude/skills/saga-projet/projet.json` dans la même PR.
 
 ## Issues et tableau du projet
 
