@@ -58,26 +58,27 @@ BlaBlaNoSQL/
 
 ## Démarrage rapide
 
-Les commandes du backend et du frontend sont encore des placeholders, à compléter quand le code existera.
+Il faut Docker et Node.js (version de [`.nvmrc`](.nvmrc)). Le backend et le frontend restent ouverts chacun dans leur terminal.
 
 ```bash
 # 1. Cloner le dépôt
-git clone <URL_DU_DEPOT> && cd BlaBlaNoSQL
+git clone https://github.com/BlaBlaNoSQL/BlaBlaNoSQL.git && cd BlaBlaNoSQL
 
 # 2. Configurer l'environnement
 cp .env.example .env        # puis renseigner les valeurs
 
 # 3. Lancer les bases (Cassandra, Redis, MongoDB) et attendre qu'elles soient prêtes
 docker compose up -d --wait   # Cassandra met environ une minute à démarrer
+docker compose wait cassandra-init   # attend la création des comptes Cassandra
 
 # 4. Créer les tables Cassandra (rejouable), avec le compte d'administration
 docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/schema.cql'
 #    Jeu de données de démo : <COMMANDE_SEED>
 
 # 5. Backend
-cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
+cd backend && npm ci && npm start    # http://localhost:3000/api/health
 
-# 6. Frontend
+# 6. Frontend, dans un second terminal, depuis la racine du dépôt
 cd frontend && npm ci && npm run dev    # http://localhost:5173
 ```
 
