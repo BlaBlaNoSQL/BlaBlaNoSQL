@@ -48,7 +48,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 | trips_by_route_date | (origin_key, destination_key, day) | departure_time ASC, trip_id | origin_city, destination_city, driver_id, price, seats_left |
 | trips_by_driver | driver_id | departure_time DESC, trip_id | origin_city, destination_city, price, seats_total, seats_left, status |
 | bookings | booking_id | | trip_id, user_id, seats, status, created_at |
-| bookings_by_trip | trip_id | user_id | booking_id, user_name, seats, status, created_at |
+| bookings_by_trip | trip_id | user_id | booking_id, first_name, last_name, seats, status, created_at |
 | bookings_by_user | user_id | created_at DESC, booking_id | trip_id, seats, status |
 | reviews_by_user | target_user_id | created_at DESC, review_id | author_id, trip_id, rating, comment, author_role |
 | positions_by_trip | (trip_id, day) | ts DESC | lat, lon, speed |
@@ -174,7 +174,7 @@ par sa clé complète.
 | trips | origin_key, destination_key | text | Nom normalisé, pour retrouver les lignes de `trips_by_route_date` |
 | trips | origin_lat, origin_lon, destination_lat, destination_lon | double | Coordonnées (WGS 84) : recherche autour d'un point (MongoDB), progression du trajet |
 | trips | departure_time | timestamp | Départ, en UTC |
-| trips | price | decimal | Prix par place, en euros |
+| trips | price | decimal | Prix par place, en euros. Le driver le renvoie en `BigDecimal` : l'API le convertit en nombre avant MongoDB (`trips_search`) et avant la réponse JSON |
 | trips | seats_total | int | Places proposées |
 | trips | seats_left | int | Places restantes, **modifié seulement par transaction légère** |
 | trips | status | text | `planned`, `in_progress`, `done` ou `cancelled` (valeurs proposées au pôle API) |
@@ -195,7 +195,7 @@ par sa clé complète.
 | bookings | created_at | timestamp | |
 | bookings_by_trip | trip_id, user_id | uuid | Partition et clustering : une ligne par passager et par trajet |
 | bookings_by_trip | booking_id | uuid | Réservation en cours de ce passager |
-| bookings_by_trip | user_name | text | Nom du passager, affiché au conducteur (Q16 ne renvoie pas l'e-mail) |
+| bookings_by_trip | first_name, last_name | text | Prénom et nom du passager, copiés de `users` (même format), affichés au conducteur (Q16 ne renvoie pas l'e-mail) |
 | bookings_by_trip | seats | int | |
 | bookings_by_trip | status | text | `pending`, `confirmed` ou `cancelled`, **modifié seulement par transaction légère** |
 | bookings_by_trip | created_at | timestamp | |
@@ -206,9 +206,9 @@ par sa clé complète.
 #### Choix du modèle
 
 - **Places restantes : transaction légère** sur `trips.seats_left` (décision du 04/12/2026). Une réservation de `n`
-  places fait `UPDATE trips SET seats_left = ? IF seats_left = ?` avec la valeur lue moins `n`, refusée (409) si la valeur
-  lue est inférieure à `n`, et un nouvel essai si une autre réservation est passée entre-temps. Un compteur Cassandra a
-  été écarté : il ne peut pas être conditionnel (pas de `IF seats_left >= ?`), donc deux réservations simultanées de la
+  places fait `UPDATE trips SET seats_left = ? IF seats_left = ? AND status = 'planned'` avec la valeur lue moins `n`,
+  refusée (409) si la valeur lue est inférieure à `n` ou si le trajet n'est plus `planned` (annulé, en cours, terminé),
+  et un nouvel essai si une autre réservation est passée entre-temps. Un compteur Cassandra a été écarté : il ne peut pas être conditionnel (pas de `IF seats_left >= ?`), donc deux réservations simultanées de la
   dernière place passeraient toutes les deux. La transaction légère ne verrouille que la ligne du trajet : la
   contention se limite aux passagers d'un même trajet.
 - **Plusieurs places par réservation** (`seats`, 1 par défaut), mais **une seule réservation active par passager et par
@@ -242,18 +242,24 @@ par sa clé complète.
 Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md](requetes.md). Ce qui s'y ajoute :
 
 - **Règle de [requetes.md](requetes.md)** : une colonne modifiée par transaction légère l'est toujours par transaction
-  légère. Ici : `trips.seats_left`, `bookings.status`, `bookings_by_trip.status`. Toute autre colonne de ces lignes peut
-  être écrite simplement, mais pas dans la même requête qu'une écriture simple sur ces colonnes.
-- **Q13 avec plusieurs places** : l'étape 2 retire `seats` places ; l'étape 1 écrit `seats` et `user_name` dans
-  `bookings_by_trip`.
+  légère. Ici : `bookings.status`, `bookings_by_trip.status`, et **toute écriture sur `trips` après sa création**
+  (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
+  supprimé, voir Q8).
+- **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
+  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`.
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
-  1. si `seats_total` change, d'abord `UPDATE trips SET seats_total = ?, seats_left = ? IF seats_left = ?` (le nombre de
-     places restantes bouge de la même différence ; refus si des places déjà réservées n'y tiennent plus) ;
-  2. puis un `BATCH` logué pour les autres colonnes de `trips` et les copies ; si la ville ou le jour changent, la ligne
-     de `trips_by_route_date` change de partition : supprimer l'ancienne et écrire la nouvelle dans le même `BATCH`.
+  1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
+     `UPDATE trips SET … IF EXISTS`, ou, si `seats_total` change, `UPDATE trips SET seats_total = ?, seats_left = ?, …
+     IF seats_left = ?` (le nombre de places restantes bouge de la même différence ; refus si des places déjà réservées
+     n'y tiennent plus). Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
+     et l'écriture ne peut donc pas être annulée par une modification ;
+  2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
+     `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
+     l'ancienne ligne et écrire la nouvelle dans le même `BATCH`, **pour les deux copies** (un `UPDATE` laisserait
+     l'ancienne ligne, et le trajet apparaîtrait deux fois).
 - **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF EXISTS` d'abord (une réservation qui arrive après est
   refusée par sa condition sur `seats_left`), puis un `BATCH` logué sur les deux copies. Les réservations du trajet
   restent pour l'historique ; leur statut est géré par l'API.

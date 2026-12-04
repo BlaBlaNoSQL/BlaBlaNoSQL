@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS blablanosql.users_by_email (
 ) WITH compaction = {'class': 'LeveledCompactionStrategy'};
 
 -- Q7: trip detail. Reference row of a trip, and of its remaining seats.
--- seats_left is only ever changed by a lightweight transaction (UPDATE ... IF seats_left = ?),
--- except when the trip is created (docs/bases/cassandra.md, "Trajets et réservations").
+-- After creation, every write to this table is a lightweight transaction (seats_left and status
+-- are read by the booking condition) (docs/bases/cassandra.md, "Trajets et réservations").
 -- origin_key / destination_key: normalized city names, to find the trips_by_route_date row.
 CREATE TABLE IF NOT EXISTS blablanosql.trips (
   trip_id uuid,
@@ -110,7 +110,8 @@ CREATE TABLE IF NOT EXISTS blablanosql.bookings_by_trip (
   trip_id uuid,
   user_id uuid,
   booking_id uuid,
-  user_name text,
+  first_name text,
+  last_name text,
   seats int,
   status text,
   created_at timestamp,
