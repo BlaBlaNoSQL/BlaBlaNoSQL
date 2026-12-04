@@ -37,6 +37,9 @@ describe("AppError", () => {
 
         assert.equal(AppError.tooManyRequests().status, 429);
         assert.equal(AppError.tooManyRequests().code, ErrorCodes.TOO_MANY_REQUESTS);
+
+        assert.equal(AppError.serviceUnavailable().status, 503);
+        assert.equal(AppError.serviceUnavailable().code, ErrorCodes.SERVICE_UNAVAILABLE);
     });
 });
 
