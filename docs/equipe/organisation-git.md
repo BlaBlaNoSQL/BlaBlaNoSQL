@@ -43,7 +43,8 @@ Commits fréquents, petits, un sujet par commit.
 - Obligatoires : aucune fusion dans `develop` ou `main` sans PR.
 - Titre et description rédigés **en français**. Titre au format `type(portée): résumé`, sans point final, par exemple `feat(api): ajoute la réservation d'une place`.
 - Au moins deux relectures approuvées : le responsable du pôle de l'auteur (voir [Relecture du pôle](#relecture-du-pôle)) et
-  une personne du pôle Qualité. GitHub bloque la fusion tant que l'une des deux manque.
+  une personne du pôle Qualité. GitHub exige deux approbations et, une fois le check rendu obligatoire, le statut
+  `Relecture du pôle` ; l'approbation du pôle Qualité, elle, n'est pas vérifiée automatiquement.
 - Description courte de ce qui change et comment le tester. Le [modèle de PR](../../.github/pull_request_template.md) donne la trame.
 - Si la PR traite une issue, la citer (`Closes #n`, ou `Refs #n` si le travail n'est pas terminé). Une PR sans issue est acceptée.
 - Pas de conflit, application qui démarre, avant la fusion.
@@ -86,6 +87,12 @@ PR automatiques et celles d'une personne sans pôle (Chef de projet) n'en ont pa
 
 Les pôles et leurs responsables sont dans [`.github/poles.json`](../../.github/poles.json). Un responsable change ou s'absente :
 modifier ce fichier par une PR.
+
+- Un identifiant GitHub absent de `poles.json` (oubli, faute de frappe, nouvelle personne) compte comme « sans
+  pôle » : sa PR passe le statut sans relecture de pôle. Vérifier le fichier à chaque arrivée dans l'équipe.
+- Seule l'approbation compte, la dernière de chaque personne : un commentaire ne la change pas, une demande de
+  modifications ou une approbation retirée l'annule.
+- Voir la décision pour une PR, sans rien modifier : `node .github/scripts/relecture-pole.mjs essai <numéro>`.
 
 ## Contrôle du nommage
 
