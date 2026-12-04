@@ -121,6 +121,7 @@ Règles de sécurité, comptes et sauvegardes : [docs/bases/securite.md](docs/ba
 - [Architecture](docs/architecture/architecture.md)
 - [API REST](docs/api/api-rest.md)
 - [Analyse des bases de données](docs/architecture/analyse-bdd.md)
+- [Requêtes de l'application](docs/bases/requetes.md)
 - [Base Cassandra](docs/bases/cassandra.md)
 - [Redis : clés et événements](docs/bases/redis.md)
 - [Sécurité des bases](docs/bases/securite.md)

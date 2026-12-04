@@ -51,7 +51,7 @@ l'ingestion continue et les historiques volumineux, ce que le sujet met en avant
 |---|---|---|
 | Historique des positions et rejeu | ✅ Excellent | `positions_by_trip`, partition `(trip_id, day)`, clustering `ts` : lecture par plage native |
 | Trajets, réservations, utilisateurs, avis | ✅ Bon | Une table par requête, dénormalisation assumée |
-| Places restantes sans surréservation | ✅ Possible | Transaction légère `IF seats_left >= ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
+| Places restantes sans surréservation | ✅ Possible | Transaction légère `SET seats_left = ? IF seats_left = ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
 | Recherche départ / arrivée / date | ✅ Bon | Partition `(origin_city, destination_city, day)` |
 | Filtres secondaires (prix max, note min, places) | ⚠️ Moyen | Pas de filtre hors clé sans `ALLOW FILTERING` (anti-pattern du cours) ; filtrage côté API sur une partition bornée, ou index SAI de Cassandra 5 à valider |
 | Recherche par proximité (« départs à moins de 10 km ») | ❌ Faible | Aucun index géospatial natif |
@@ -333,7 +333,8 @@ front.
 - **Streams d'événements** bornés (`XADD … MAXLEN ~ 100000`) et lus en groupe de consommateurs (`XREADGROUP`), pour
   pouvoir lancer plusieurs consommateurs en parallèle.
 - **Données reconstructibles :** persistance minimale (`appendfsync everysec` ou aucune) et politique
-  `maxmemory-policy volatile-lru` ; toutes les clés éphémères ont un TTL.
+  `maxmemory-policy noeviction` (une révocation de jeton ne doit jamais être effacée pour faire de la place) ; toutes les
+  clés éphémères ont un TTL.
 - **Hash tags** (`{trip:42}:pos`, `{trip:42}:events`) pour garder les clés d'un même trajet sur le même nœud en cluster.
 
 ### MongoDB

@@ -14,6 +14,7 @@ Les protections décrites ici sont en place dans [`docker-compose.yml`](../../do
 | Connexion sans mot de passe                   | Authentification obligatoire sur les trois bases ; comptes par défaut désactivés                   |
 | Mot de passe par défaut connu (`cassandra/cassandra`) | Désactivé au premier démarrage (`database/docker/cassandra-init.sh`)                      |
 | L'API compromise détruit ou détourne une base | Compte applicatif aux droits minimaux : pas de création ni de suppression de table, de base ou de compte |
+| Redis efface une révocation de jeton          | `noeviction` : Redis n'efface aucune clé pour libérer de la mémoire ; seules les durées de vie le font |
 | Commande destructrice dans Redis              | `FLUSHALL`, `KEYS`, `CONFIG`, `SHUTDOWN` et toute la catégorie `@dangerous` interdits au compte de l'API |
 | Injection (CQL, opérateurs MongoDB)           | Requêtes préparées et entrées validées : règles du §3                                              |
 | Secret publié sur GitHub                      | Mots de passe uniquement dans `.env`, ignoré par Git ; `.env.example` ne contient que des valeurs factices |
@@ -78,7 +79,7 @@ reconstructibles ([analyse-bdd.md](../architecture/analyse-bdd.md), section 6).
 | --------- | --------------------------------------- | ------------------------------------------------------------------------------------- |
 | Cassandra | Volume `blablanosql_cassandra-data`     | Restaurer un instantané (ci-dessous). Sans instantané : perte définitive               |
 | MongoDB   | Volume `blablanosql_mongodb-data`       | Reconstruire depuis Cassandra (`scripts/reindex-mongo`, issue #19)                     |
-| Redis     | Volume `blablanosql_redis-data`         | Rien à faire : les positions reviennent avec les points suivants, le cache se remplit seul, le Stream se rattrape par la reconstruction de MongoDB |
+| Redis     | Volume `blablanosql_redis-data`         | Rien à reconstruire : les positions reviennent avec les points suivants, le cache se remplit seul, le Stream se rattrape par la reconstruction de MongoDB. Les clés `jwt:*` sont perdues : tout le monde se reconnecte, et un jeton révoqué redevient valide jusqu'à son expiration (`JWT_EXPIRES_IN`) |
 
 **Ce qui efface les données :**
 

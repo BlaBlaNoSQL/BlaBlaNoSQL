@@ -4,6 +4,18 @@ Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorizat
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
 Statut : tous à implémenter.
 
+## État du service
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /health | public | État de l'API et des trois bases (Cassandra, Redis, MongoDB), sans détail technique |
+
+- Chemin complet `GET /api/health`, comme prévu dans [equipe/versions.md](../equipe/versions.md). La PR #43 sert pour
+  l'instant `/health` hors préfixe et sans interroger les bases : la première des deux PR fusionnée fixe le chemin, la
+  seconde s'aligne et garde une seule section pour cette route.
+- La route est publique et interroge les trois bases : son résultat est gardé en mémoire quelques secondes, pour qu'un
+  appel répété ne charge pas les bases.
+
 ## Authentification
 
 | Méthode | Route | Accès | Description |
@@ -49,6 +61,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
+| GET | /trips/nearby | public | Trajets au départ d'un point : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
 
 ## Avis
 
@@ -66,6 +79,13 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | GET | /trips/:id/positions/current | participant | Position actuelle |
 | GET | /trips/:id/positions | participant | Historique (rejeu), filtre `from`, `to` |
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
+| GET | /trips/live | connecté | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
+
+## Statistiques
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /stats/routes | admin | Axes les plus demandés : nombre de trajets, prix moyen, taux de remplissage |
 
 ## Temps réel et statistiques
 
@@ -83,3 +103,6 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).
 - Erreurs : `{ "error": { "code": "...", "message": "..." } }`.
 - Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
+- Les routes fixes sous `/trips` (`/trips/search`, `/trips/nearby`, `/trips/live`) sont déclarées **avant**
+  `/trips/:id`, sinon Express les prend pour un identifiant.
+- Requête faite aux bases par chaque route : [bases/requetes.md](../bases/requetes.md).
