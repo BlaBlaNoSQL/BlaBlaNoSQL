@@ -17,3 +17,31 @@ export async function connectRedis() {
     redisClient.on("error", (err) => console.error(`Redis: ${err.message}`));
     await redisClient.connect();
 }
+
+/** One subscriber per client, kept as a promise so that concurrent first calls share a single connection. */
+const subscribers = new WeakMap();
+
+/**
+ * Returns the connection reserved for Pub/Sub, opened on first use and then reused.
+ * A connection in subscribe mode can run no other command, hence a duplicate of the main client.
+ * @param {ReturnType<typeof createClient> | undefined} [client] Main client to duplicate (replaced in tests)
+ * @returns {Promise<ReturnType<typeof createClient>>}
+ */
+export function getRedisSubscriber(client = redisClient) {
+    if (!client) throw new Error("Redis is not connected: call connectRedis first");
+    if (!subscribers.has(client)) subscribers.set(client, openSubscriber(client));
+    return subscribers.get(client);
+}
+
+/** Opens the duplicate; a failed attempt is forgotten so that the next call tries again. */
+async function openSubscriber(client) {
+    const subscriber = client.duplicate();
+    subscriber.on("error", (err) => console.error(`Redis subscriber: ${err.message}`));
+    try {
+        await subscriber.connect();
+        return subscriber;
+    } catch (err) {
+        subscribers.delete(client);
+        throw err;
+    }
+}
