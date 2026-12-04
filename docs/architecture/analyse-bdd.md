@@ -175,7 +175,7 @@ flowchart LR
   MongoDB depuis Cassandra (lancé au démarrage et à la demande). Ce choix évite un mécanisme de type *outbox*, trop
   lourd pour 16 h ; il est documenté comme compromis.
 - Événements émis : `trip.created`, `trip.updated`, `trip.deleted`, `booking.created`, `booking.cancelled` (mise à
-  jour de `seats_left` dans la copie), `review.created` (mise à jour de la note du conducteur).
+  jour de `seatsLeft` dans la copie), `review.created` (mise à jour de la note du conducteur).
 
 ### Flux d'écriture d'une position
 
