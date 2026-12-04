@@ -1,8 +1,9 @@
 -- BlaBlaNoSQL: demo accounts, one per role, plus a banned account (docs/bases/cassandra.md, "Données de démo").
 -- Generated data: no real person, emails on the reserved example.test domain.
 -- Passwords are documented demo values, hashed with bcrypt (cost 12) as in production (docs/securite/jwt.md).
--- Replayable: every write is INSERT ... IF NOT EXISTS with a fixed id, so loading it again changes nothing.
--- Accounts created before first_name / last_name existed get them by UPDATE ... IF first_name = null.
+-- Replayable: every write is a lightweight transaction on a fixed id (IF NOT EXISTS, or IF first_name = null),
+-- so loading it again changes nothing.
+-- Demo accounts created before first_name / last_name existed get them by the UPDATE ... IF first_name = null.
 -- Follows the registration order of docs/bases/cassandra.md: users first, then users_by_email.
 -- Requires database/schema.cql to be loaded first.
 

@@ -183,6 +183,15 @@ describe("userModel", () => {
                 assert.equal(client.execute.mock.callCount(), 3);
             });
 
+            it("succeeds without deleting when the id was given in uppercase", async () => {
+                const owner = result({ row: { user_id: Uuid.fromString(USER_ID) } });
+                const client = fakeClient(result(), writeTimeout(), owner);
+                const user = { ...NEW_USER, userId: USER_ID.toUpperCase() };
+
+                assert.equal(await createUserModel(() => client).createUser(user), undefined);
+                assert.equal(client.execute.mock.callCount(), 3);
+            });
+
             it("removes its users row and throws 409 when another account owns the email", async () => {
                 const owner = result({ row: { user_id: Uuid.fromString(OTHER_ID) } });
                 const client = fakeClient(result(), writeTimeout(), owner, result());
