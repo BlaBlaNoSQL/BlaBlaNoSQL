@@ -99,9 +99,26 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 |---|---|---|---|
 | POST | /trips/:id/positions | conducteur (propriétaire) | Enregistrer une position ; le simulateur utilise le jeton du conducteur du trajet |
 | GET | /trips/:id/positions/current | participant | Position actuelle |
+| GET | /trips/:id/positions/stream | participant | Suivi en direct (Server-Sent Events) : un événement `position` à chaque point reçu |
 | GET | /trips/:id/positions | participant | Historique (rejeu), filtre `from`, `to` |
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
 | GET | /trips/live | connecté | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
+
+Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
+
+- Réponse `text/event-stream`, gardée ouverte. Chaque position arrive en événement `position`, sa donnée a les mêmes
+  champs que `/positions/current` :
+
+  ```text
+  event: position
+  data: {"lat":45.8336,"lon":1.2611,"speed":87,"ts":"2026-12-18T17:42:05Z","progress":0.37}
+  ```
+
+- Une ligne de commentaire (`: ping`) toutes les 25 s garde la connexion ouverte ; `retry: 5000` règle le délai de
+  reconnexion. Le flux ne renvoie pas la position courante à l'ouverture : la lire avec `/positions/current`.
+- Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
+- **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. À trancher avec le pôle
+  Sécurité JWT : lire le flux avec `fetch` (en-tête possible), ou autre moyen d'authentifier la connexion.
 
 ## Statistiques
 
