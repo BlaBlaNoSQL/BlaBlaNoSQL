@@ -2,7 +2,8 @@
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
-Statut : seul `GET /health` est implémenté.
+Statut : `GET /health`, `POST /auth/register`, `POST /auth/login` et `GET /auth/me` sont implémentés ; le reste est à
+implémenter.
 
 ## État du service
 
@@ -44,6 +45,8 @@ Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à f
 - `firstName` et `lastName` suivent la proposition du front (`frontend/src/services/auth.service.js`). Ils supposent les
   colonnes `first_name` et `last_name` dans la table `users`, que le pôle base de données doit ajouter à
   `database/schema.cql` (aujourd'hui une seule colonne `name`).
+- 429 (login) : plus de 10 tentatives en 15 minutes depuis la même adresse IP, connexions réussies comprises, ou pour
+  le même e-mail (compteur remis à zéro après une connexion réussie). 503 : Redis ne répond pas en 500 ms.
 - Le login ne pose pas encore de cookie de refresh : il arrivera avec `POST /auth/refresh`.
 
 Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
