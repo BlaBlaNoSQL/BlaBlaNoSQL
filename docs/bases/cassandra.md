@@ -162,7 +162,9 @@ Tables de la v0.3, prêtes pour l'API. Les numéros de requête sont ceux de [re
 | `bookings_by_user` | Q15 mes réservations | `user_id` | `created_at DESC, booking_id` |
 
 Aucune de ces requêtes n'a besoin d'`ALLOW FILTERING` ni d'index secondaire : chacune lit une seule partition, désignée
-par sa clé complète.
+par sa clé complète. Q16 ne renvoie que les réservations `confirmed`, mais `status` n'est pas dans la clé de
+`bookings_by_trip` : elle lit toute la partition du trajet et l'API filtre `status` (un `WHERE … AND status = ?` serait
+refusé sans `ALLOW FILTERING`).
 
 #### Colonnes
 
@@ -230,7 +232,7 @@ par sa clé complète.
   avis. La note et les filtres secondaires (prix, places, note) sont servis par la copie MongoDB `trips_search` ; la
   table Cassandra n'est que la recherche de repli.
 - **Coordonnées et options dans `trips`** : la copie MongoDB (recherche autour d'un point, filtres sur les options) doit
-  pouvoir se reconstruire entièrement depuis Cassandra (`scripts/reindex-mongo`).
+  pouvoir se reconstruire entièrement depuis Cassandra (script de réindexation à créer dans `scripts/`).
 - **`bookings_by_user` ne recopie pas le trajet** (villes, date) : la liste « Mes réservations » lit ensuite `trips` par
   `trip_id`, une lecture par partition, en parallèle, pour une page de résultats. Recopier le trajet obligerait à
   réécrire chaque réservation à chaque modification du trajet.
@@ -253,8 +255,10 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
      `UPDATE trips SET … IF EXISTS`, ou, si `seats_total` change, `UPDATE trips SET seats_total = ?, seats_left = ?, …
-     IF seats_left = ?` (le nombre de places restantes bouge de la même différence ; refus si des places déjà réservées
-     n'y tiennent plus). Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
+     IF seats_left = ? AND seats_total = ?` (le nombre de places restantes bouge de la même différence ; refus si des
+     places déjà réservées n'y tiennent plus). La condition porte sur les deux valeurs lues : avec `seats_left` seul,
+     deux modifications concurrentes appliqueraient chacune leur différence à partir du même `seats_total`, et une place
+     réservée entre les deux ne serait plus comptée. Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
      et l'écriture ne peut donc pas être annulée par une modification ;
   2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
      `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
@@ -263,10 +267,16 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 - **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF EXISTS` d'abord (une réservation qui arrive après est
   refusée par sa condition sur `seats_left`), puis un `BATCH` logué sur les deux copies. Les réservations du trajet
   restent pour l'historique ; leur statut est géré par l'API.
+- **Q14 sur un trajet supprimé** : l'annulation de la réservation est appliquée, puis l'étape qui rend les places
+  (`UPDATE trips … IF seats_left = ?`) ne l'est pas, car la ligne `trips` n'existe plus (aucune valeur à lire). L'API
+  passe alors cette étape **sans nouvel essai** et termine l'annulation : il n'y a plus de places à rendre.
 - **Copies de `seats_left`** (`trips_by_route_date`, `trips_by_driver`) : écrites simplement après chaque transaction
-  légère sur `trips`, avec la valeur qu'elle a fixée. Deux réservations simultanées peuvent écrire leurs copies dans le
-  désordre : la copie peut rester en retard d'une place jusqu'à la réservation suivante. C'est accepté : ces tables
-  servent l'affichage (Q10 est lue en `LOCAL_ONE`), et la réservation revérifie toujours `trips.seats_left`.
+  légère sur `trips`, avec la valeur qu'elle a fixée. Deux écritures simultanées (réservations de plusieurs places,
+  annulations, Q8) peuvent écrire leurs copies dans le désordre : l'écart avec `trips` peut alors dépasser une place, et
+  il reste jusqu'à la prochaine écriture sur ce trajet (par exemple 2 places affichées sur un trajet complet). C'est
+  accepté : ces tables servent l'affichage (Q10 est lue en `LOCAL_ONE`), la réservation revérifie toujours
+  `trips.seats_left` (409 si le trajet est complet), et le script de réindexation à créer peut recopier les valeurs de
+  `trips`.
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
