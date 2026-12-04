@@ -15,6 +15,13 @@ npm start
 Au démarrage, l'API se connecte à Cassandra, Redis et MongoDB et affiche l'état de chacune. Une base arrêtée est
 signalée (`cassandra: connection failed (...)`) sans empêcher l'API de démarrer.
 
+| Script                 | Rôle                                   |
+| ---------------------- | -------------------------------------- |
+| `npm test`             | Tests (`node:test`), sans vraie base   |
+| `npm run lint`         | ESLint                                 |
+| `npm run format:check` | Vérifie le formatage Prettier          |
+| `npm run format`       | Corrige le formatage                   |
+
 ### Connexion aux bases
 
 Chaque client est créé dans `config/` à partir de `.env`, avec les **comptes applicatifs**. Les comptes
@@ -29,12 +36,19 @@ Chaque client est créé dans `config/` à partir de `.env`, avec les **comptes 
 Une variable absente est signalée au démarrage comme une base arrêtée :
 `cassandra: connection failed (missing environment variable CASSANDRA_USER (see .env.example))`.
 
-| Script                 | Rôle                                   |
-| ---------------------- | -------------------------------------- |
-| `npm test`             | Tests (`node:test`), sans vraie base   |
-| `npm run lint`         | ESLint                                 |
-| `npm run format:check` | Vérifie le formatage Prettier          |
-| `npm run format`       | Corrige le formatage                   |
+### Authentification
+
+Routes `register`, `login` et `me` : contrat dans [../docs/api/api-rest.md](../docs/api/api-rest.md), règles dans
+[../docs/securite/jwt.md](../docs/securite/jwt.md). Variables de `.env` :
+
+- `JWT_SECRET` : 32 caractères au moins, sinon toute émission ou vérification de jeton échoue (500).
+- `JWT_EXPIRES_IN` : durée du jeton d'accès (`15m` par défaut).
+- `LOGIN_EMAIL_HMAC_SECRET` : clé du HMAC de l'e-mail dans les compteurs de connexion, distincte de `JWT_SECRET`.
+  Sans elle, `POST /api/auth/login` répond 500.
+
+En local, toutes les requêtes viennent de la même adresse : au-delà de 10 connexions en 15 minutes, **réussies
+comprises**, le login répond 429. Attendre la fin de la fenêtre, ou supprimer la clé `login:attempts:<ip>` dans Redis
+(`DEL`). Redis arrêté ou trop lent (plus de 500 ms) : login et routes protégées répondent 503.
 
 ## Structure
 
