@@ -68,6 +68,7 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
 | users | first_name | text | Prénom |
 | users | last_name | text | Nom |
 | users | created_at | timestamp | |
+| users | name | text | **Bases créées avant les colonnes `first_name` / `last_name` seulement** : ancien nom complet, plus lu ni écrit, à retirer à la main (voir « Prénom et nom ») |
 | users_by_email | email | text | Clé de partition, normalisée (trim + minuscules) |
 | users_by_email | user_id | uuid | |
 | users_by_email | password_hash | text | Mot de passe haché, jamais en clair |
@@ -91,8 +92,16 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
   le rôle. `users.role` est une copie pour l'affichage du profil.
 - **Prénom et nom en deux colonnes** (`first_name`, `last_name`, à la place de `name`) : le front les envoie et les
   affiche séparément. Ils ne servent qu'au profil, donc ils ne sont que dans `users`. Une base créée avant se met à jour
-  en rejouant `schema.cql` (`ALTER TABLE … ADD IF NOT EXISTS`, puis `DROP IF EXISTS name`) ; faire un instantané avant
-  (`nodetool snapshot`, [database/AGENTS.md](../../database/AGENTS.md) §3).
+  en rejouant `schema.cql` (`ALTER TABLE … ADD IF NOT EXISTS`), puis `seed-users.cql` pour les comptes de démo. La
+  colonne `name` n'est pas supprimée par le script, qui reste rejouable sans perte. **Seuls les 4 comptes de démo
+  reçoivent un prénom et un nom** ; les comptes inscrits avant gardent `first_name` et `last_name` vides. Pour retirer
+  `name` sans perdre de nom :
+  1. lister les comptes : `SELECT user_id, name, first_name, last_name FROM blablanosql.users;` (lecture de toute la
+     table, acceptable sur une base de développement) et relever ceux dont `first_name` est vide ;
+  2. pour chacun, découper `name` à la main :
+     `UPDATE blablanosql.users SET first_name = '…', last_name = '…' WHERE user_id = … IF first_name = null;` ;
+  3. quand la requête de l'étape 1 ne montre plus de `first_name` vide, faire un instantané (`nodetool snapshot`,
+     [database/AGENTS.md](../../database/AGENTS.md) §3), puis `ALTER TABLE blablanosql.users DROP name;`.
 - **Email normalisé** : l'API applique `trim` puis minuscules à l'email **avant toute écriture et toute lecture**.
   L'email est la clé de partition : sans cela, `Alice@x.fr` et `alice@x.fr` seraient deux comptes, et la connexion
   échouerait dès que la casse saisie change.

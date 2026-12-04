@@ -70,6 +70,8 @@ export function createUserModel(getClient) {
         try {
             await execute(DELETE_USER, [Uuid.fromString(userId)], LWT);
         } catch (err) {
+            // Deliberate exception to backend/AGENTS.md §3 (log and propagate): the caller already throws the
+            // registration's own error (409 or the timeout), which must not be replaced by this cleanup failure.
             console.error(`Cassandra: users row ${userId} left after a failed registration: ${err.message}`);
         }
     }
@@ -115,9 +117,11 @@ export function createUserModel(getClient) {
                 if (!isUnknownOutcome(err)) throw err;
                 // Never delete users on a timeout alone: read back who owns the email first
                 const owner = await ownerOfEmail(email);
-                if (owner === userId) return;
-                await forgetUser(userId);
-                if (owner === null) throw err;
+                if (owner === id.toString()) return;
+                if (owner === null) {
+                    await forgetUser(userId);
+                    throw err;
+                }
                 emailTaken = true;
             }
 
