@@ -27,7 +27,7 @@ temps de l'IUT, lu par BlaBlaBot) :
 - **PR** : la description contient la signature « Generated with Claude Code ».
 - **Relectures** : approbations et demandes de changement déposées sur GitHub.
 - **Comptes rendus de session** : un fichier par session Claude Code, sur le dépôt privé `BlaBlaNoSQL/comptes-rendus`.
-  Ils ne seront exploitables qu'après la fusion de la PR 42 (voir plus bas).
+  L'outil est en place depuis la fusion de la PR 42, le 03/12 : il servira à partir de la séance 3.
 - **Journal de pilotage** de l'assistant chef de projet, pour le travail hors dépôt (Discord, GitHub, BlaBlaBot).
 
 **Limite** : pas de trace ne veut pas dire pas d'IA. Une réponse copiée depuis ChatGPT, Copilot ou le chat claude.ai ne
@@ -40,6 +40,9 @@ git fetch --all
 git log --remotes --no-merges --since="2026-12-02 17:30" --until="2026-12-02 19:30" --format='%h|%an|%s|%(trailers:key=Co-authored-by,valueonly,separator=;)'
 ```
 
+Recompter **dès la fin de la séance** : le total baisse ensuite, car les commits d'une branche fusionnée puis supprimée ne
+sont plus visibles.
+
 ## Outils d'IA en place
 
 | Outil | Qui s'en sert | À quoi il sert |
@@ -48,7 +51,7 @@ git log --remotes --no-merges --since="2026-12-02 17:30" --until="2026-12-02 19:
 | **Règles partagées** : `AGENTS.md` et `CLAUDE.md` (racine, `backend/`, `frontend/`, `database/`) | Tous les agents | Les mêmes règles pour Claude Code, Copilot, Cursor et Codex : langue, nommage, architecture, Definition of Done |
 | **SAGA** (`/saga-projet`) | Utilisateurs de Claude Code | Réserve les fichiers qu'un agent modifie, pour que deux agents ne s'écrasent pas le travail |
 | **Contrôle du nommage** (`.github/scripts/nommage.mjs`) | CI et Claude Code | Bloque les noms de branche et de commit hors règles, avant le push (PR 51, en relecture) |
-| **Comptes rendus de session** | Utilisateurs de Claude Code | Un compte rendu horodaté par session : objectif, décisions, reste à faire (PR 42, en relecture) |
+| **Comptes rendus de session** | Utilisateurs de Claude Code | Un compte rendu horodaté par session : objectif, décisions, reste à faire (PR 42) |
 | **BlaBlaBot** (bot Discord, modèle Claude) | Toute l'équipe | `/demande` répond aux questions sur le projet ; récap de chaque pôle 10 min avant la séance |
 
 ---
@@ -144,11 +147,11 @@ le modèle Cassandra des utilisateurs, la doc des rôles et du jeton JWT.
   casse de l'email, niveau sériel des transactions légères…), toutes traitées en trois commits pendant la séance.
 - **Règle que l'IA ne suivait pas encore** : deux commits faits avec Claude dépassent 72 caractères. Le contrôle du nommage
   (PR 51) le vérifiera avant chaque push, pour les humains comme pour les agents.
-- **Trou dans la mesure** : l'outil des comptes rendus n'est pas encore fusionné (PR 42 sans relecture). Cette synthèse
-  repose donc sur Git et GitHub, et ne voit pas l'IA utilisée hors de Claude Code.
+- **Trou dans la mesure** : l'outil des comptes rendus n'était pas encore fusionné pendant la séance (PR 42, fusionnée le
+  03/12). Cette synthèse repose donc sur Git et GitHub, et ne voit pas l'IA utilisée hors de Claude Code.
 
 ### Pour la séance 3
 
-- Relire et fusionner la PR 42, pour que chaque session Claude Code laisse son compte rendu.
+- Mettre `develop` à jour dans chaque clone, pour que chaque session Claude Code laisse son compte rendu (PR 42).
 - Chaque utilisateur de Claude Code s'inscrit à SAGA (`/saga-projet`, sur `develop` à jour).
 - Livrer la v0.1 Socle : les trois bases, l'API (`/api/health`) et le site qui affiche leur état, CI verte.
