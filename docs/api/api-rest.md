@@ -1,8 +1,16 @@
 # API REST
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
-Rôles : `passager`, `conducteur`, `admin` (voir [jwt-securite.md](jwt-securite.md)).
-Statut : tous à implémenter.
+Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
+Statut : seule `GET /health` est implémentée ; les autres routes sont à implémenter.
+
+## Supervision
+
+Servie pour l'instant hors préfixe `/api`, alors que [equipe/versions.md](../equipe/versions.md) prévoit `GET /api/health` : à trancher.
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | /health | public | Indique que l'API répond : `200` et `{ "status": "ok" }`. Ne vérifie pas encore l'accès aux bases |
 
 ## Authentification
 
@@ -57,5 +65,7 @@ Statut : tous à implémenter.
 ## Conventions
 
 - Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places).
-- Erreurs : `{ "error": { "code": "...", "message": "..." } }`.
+- Erreurs : `{ "error": { "code": "...", "message": "..." } }`. Codes génériques déjà renvoyés : `NOT_FOUND` (route
+  inconnue, 404), `BAD_REQUEST` (JSON mal formé, 400), `PAYLOAD_TOO_LARGE` (corps trop lourd, 413), `INTERNAL_ERROR` (500, message générique). Les
+  codes métier (`TRIP_NOT_FOUND`…) sont propres à chaque route.
 - Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
