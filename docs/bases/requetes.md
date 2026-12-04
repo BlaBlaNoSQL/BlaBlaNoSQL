@@ -34,12 +34,12 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 
 | #   | Besoin                              | Route                    | Base et structure                        | Accès                                         | Cohérence            |
 | --- | ----------------------------------- | ------------------------ | ---------------------------------------- | --------------------------------------------- | -------------------- |
-| Q1  | Inscription, e-mail unique          | `POST /auth/register`    | Cassandra `users_by_email`, puis `users` | `INSERT … IF NOT EXISTS` sur `email`, puis `INSERT` par `user_id` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q1  | Inscription, e-mail unique          | `POST /auth/register`    | Cassandra `users`, puis `users_by_email` | `INSERT INTO users … IF NOT EXISTS` (`user_id` neuf), puis `INSERT INTO users_by_email … IF NOT EXISTS` ; e-mail pris : `DELETE FROM users … IF EXISTS` ; issue inconnue : relecture en `SERIAL` ([cassandra.md](cassandra.md), « Écritures ») | `SERIAL` + `LOCAL_QUORUM` |
 | Q2  | Connexion par e-mail                | `POST /auth/login`       | Cassandra `users_by_email`               | Partition `email`                             | `LOCAL_QUORUM`       |
 | Q3  | Profil par identifiant              | `GET /auth/me`           | Cassandra `users`                        | Partition `user_id`                           | `LOCAL_QUORUM`       |
 | Q4  | Tentatives de connexion par IP et par e-mail | `POST /auth/login` | Redis `login:attempts:<ip>`, `login:attempts:email:<email_hmac>` | `INCR` + `EXPIRE … NX` sur chaque compteur, **avant** Q2, que le compte existe ou non | — |
-| Q5  | Jeton révoqué avant expiration      | toute route protégée     | Redis `jwt:revoked:<jti>`                | `EXISTS` ; Redis injoignable : refus 503      | —                    |
-| Q5b | Renouvellement du jeton (si retenu) | à décider (AGENTS.md §7) | Redis `jwt:refresh:<jti>`                | `GETDEL`, puis `SET … EX 604800`              | —                    |
+| Q5  | Jeton révoqué avant expiration      | toute route protégée     | Redis `jwt:revoked:<jti>`, `jwt:revoked-before:<user_id>` | `MGET` des deux clés en un aller-retour ; Redis injoignable : refus 503 | — |
+| Q5b | Renouvellement du jeton             | `POST /auth/refresh`     | Redis `jwt:refresh:<jti>`, `jwt:refresh-used:<jti>` | `GETDEL`, puis `SET … EX 604800` ; l'ancien `jti` gardé dans `jwt:refresh-used` ([securite/jwt.md](../securite/jwt.md)) | — |
 
 ## Trajets et réservations (v0.3)
 
