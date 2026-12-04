@@ -1,0 +1,10 @@
+.main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+}
+
+/* The focus lands on the heading after a navigation; an outline around the whole page would say nothing */
+.main:focus {
+    outline: none;
+}

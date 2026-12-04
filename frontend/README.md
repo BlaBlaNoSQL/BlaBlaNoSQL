@@ -2,7 +2,7 @@
 
 Application React : interface utilisateur de la plateforme (inscription, connexion, recherche et publication de trajets, réservations, avis, suivi de véhicule simulé). Elle consomme uniquement l'API du backend.
 
-État : socle de la v0.1 (navigation, mise en page responsive, page d'accueil qui affiche l'état de l'API).
+État : socle de la v0.1 (navigation, mise en page responsive, page d'accueil qui affiche l'état de l'API) et écrans de la v0.2 « Comptes » (connexion, inscription, profil).
 
 ## Lancer
 
@@ -32,6 +32,7 @@ Le site est alors servi sur <http://localhost:5173>.
 | Variable       | Rôle                                      | Exemple                     |
 | -------------- | ----------------------------------------- | --------------------------- |
 | `VITE_API_URL` | Adresse de l'API, préfixe `/api` compris  | `http://localhost:3000/api` |
+| `VITE_USE_MOCK_AUTH` | `true` : l'authentification est simulée (voir plus bas), sans API ; absente ou autre : vraie API | `true` |
 
 Elle est lue dans le `.env` de la racine du dépôt, partagé avec le backend. Seules les variables préfixées `VITE_`
 arrivent dans le bundle, qui est public : ne jamais y mettre de secret.
@@ -59,6 +60,35 @@ page affiche seulement que l'API est disponible. Ce format n'est connu que de `s
 
 L'API doit aussi autoriser l'origine du front (CORS) : `http://localhost:5173` en développement.
 
+## Comptes : connexion, inscription, profil
+
+Écrans `/connexion`, `/inscription` et `/profil` (maquettes 07, 07b, 08). `/profil` est protégé : sans session, la
+personne est renvoyée vers `/connexion`, puis revient sur la page demandée après sa connexion. La déconnexion est le bouton
+« Se déconnecter » du profil. Le rôle n'est utilisé que pour l'affichage : l'API fait la vraie vérification.
+
+Le jeton d'accès vit **en mémoire** (`AuthProvider`), jamais dans `localStorage` : recharger la page termine la session,
+tant que le renouvellement du jeton (`POST /auth/refresh`) n'est pas décidé côté API.
+
+**À confirmer par le pôle API** : le contrat [../docs/api/api-rest.md](../docs/api/api-rest.md) ne décrit pas le corps des
+requêtes ni des réponses d'authentification. Le front lit et envoie, pour l'instant, les formes suivantes (proposition,
+connues du seul `src/services/auth.service.js`) :
+
+| Route                | Envoyé                                                       | Lu                                           |
+| -------------------- | ------------------------------------------------------------ | -------------------------------------------- |
+| `POST /auth/login`   | `{ email, password }`                                        | `{ accessToken }`                            |
+| `POST /auth/register`| `{ firstName, lastName, email, password, role }`             | rien : la personne est ensuite connectée     |
+| `GET /auth/me`       | en-tête `Authorization: Bearer <accessToken>`                | `{ id, firstName, lastName, email, role }`   |
+| `POST /auth/logout`  | en-tête `Authorization: Bearer <accessToken>`, réponse 204   | rien                                         |
+
+`role` vaut `passager` ou `conducteur` à l'inscription (jamais `admin`). Les appels de connexion et de déconnexion sont
+envoyés avec `credentials: "include"` pour le cookie de refresh ([../docs/securite/jwt.md](../docs/securite/jwt.md)) : l'API
+doit donc autoriser l'origine du front avec les identifiants (CORS).
+
+**Authentification simulée** : avec `VITE_USE_MOCK_AUTH=true` (à ajouter au `.env` de la racine, puis relancer
+`npm run dev`), `src/services/auth.mock.js` répond à la place de l'API, avec les mêmes formes et les mêmes erreurs. Compte de
+démonstration : `camille.martin@exemple.fr` / `motdepasse` ; les comptes créés par l'inscription n'existent qu'en mémoire.
+Il n'est actif qu'avec `npm run dev` : un build de production ne l'embarque jamais, même avec la variable à `true`.
+
 ## Structure
 
 ```
@@ -67,12 +97,12 @@ frontend/src/
 ├── App.jsx           Les routes, rangées par mise en page
 ├── routes.js         Chemins des écrans (en français : on les lit dans la barre d'adresse)
 ├── config.js         Nom affiché de l'application (APP_NAME)
-├── pages/            Un écran par fichier (HomePage)
-├── components/       Composants réutilisables (Navbar, Footer, PageTitle, ApiStatus…)
-├── layouts/          Mises en page : PublicLayout (lien d'évitement, navigation, pied de page) ; connectée à venir
-├── services/         Seul endroit qui parle HTTP : apiClient.js, puis un fichier par domaine (health.service.js)
-├── hooks/            Hooks personnalisés (useHealth, useFocusOnNavigation)
-├── contexts/         À venir : contexte d'authentification (jeton, rôle)
+├── pages/            Un écran par fichier (HomePage, LoginPage, RegisterPage, ProfilePage)
+├── components/       Composants réutilisables (Navbar, Footer, PageTitle, ApiStatus, TextField, RequireAuth…)
+├── layouts/          Mises en page : PublicLayout (lien d'évitement, navigation, pied de page), AuthLayout (connexion, inscription)
+├── services/         Seul endroit qui parle HTTP : apiClient.js, puis un fichier par domaine (health.service.js, auth.service.js)
+├── hooks/            Hooks personnalisés (useHealth, useAuth, useFormSubmit, useFocusOnNavigation)
+├── contexts/         Contexte d'authentification (AuthContext, AuthProvider : utilisateur, jeton en mémoire)
 └── assets/           Logo, icônes, illustrations ; styles/tokens.css (couleurs, espacements) et styles/global.css
 ```
 
