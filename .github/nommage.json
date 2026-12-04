@@ -17,7 +17,6 @@
       "features/api",
       "feature/get-health",
       "feature/erreur-commun",
-      "feature/ci-relecteur-securite",
       "feature/bdd-requetes"
     ]
   }
