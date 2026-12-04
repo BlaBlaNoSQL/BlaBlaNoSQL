@@ -23,6 +23,16 @@ describe("app", () => {
         assert.deepEqual(await res.json(), { error: { code: "NOT_FOUND", message: "Route not found" } });
     });
 
+    it("answers 200 on /api/health, even with every database down", async (t) => {
+        t.mock.method(console, "error", () => {});
+        const res = await fetch(`${baseUrl}/api/health`);
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), {
+            status: "ok",
+            services: { cassandra: "down", redis: "down", mongodb: "down" },
+        });
+    });
+
     it("answers 400 for a malformed JSON body", async () => {
         const res = await fetch(`${baseUrl}/api/unknown`, {
             method: "POST",

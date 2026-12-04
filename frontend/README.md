@@ -48,8 +48,7 @@ résultat dans le bloc « État du service ».
 | Code d'erreur                             | API indisponible, avec le code reçu                                |
 | 200                                       | API disponible, puis l'état de chaque base si la réponse le donne  |
 
-**À confirmer par le pôle API** : la route n'est pas encore décrite dans le contrat
-[../docs/api/api-rest.md](../docs/api/api-rest.md). Le front lit pour l'instant la forme suivante, qui est une proposition :
+La réponse est décrite dans le contrat [../docs/api/api-rest.md](../docs/api/api-rest.md) :
 
 ```json
 { "status": "ok", "services": { "cassandra": "up", "redis": "up", "mongodb": "down" } }
