@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildRoute, computeProgress, distanceMeters } from "../../services/position.service.js";
+import { buildRoute, computeProgress, distanceMeters, SAME_PLACE_TOLERANCE_M } from "../../services/position.service.js";
 
 // Limoges -> Poitiers -> Tours: two legs of different lengths, so a straight line would give wrong results
 const LIMOGES = [45.8336, 1.2611];
@@ -74,6 +74,45 @@ describe("position.service", () => {
             const withRepeat = buildRoute([LIMOGES, LIMOGES, POITIERS]);
             assert.equal(computeProgress(withRepeat, LIMOGES), 0);
             assert.equal(computeProgress(withRepeat, POITIERS), 1);
+        });
+
+        describe("on a route that passes twice in the same place", () => {
+            // Round trip Limoges -> Poitiers -> Limoges, the case raised in the review of #66
+            const roundTrip = buildRoute([LIMOGES, POITIERS, LIMOGES]);
+
+            it("is 0 at the departure and 1 back at the same place at the end", () => {
+                assert.equal(computeProgress(roundTrip, LIMOGES), 0);
+                assert.equal(computeProgress(roundTrip, LIMOGES, 0.9), 1);
+            });
+
+            it("tells the way out from the way back at the same spot", () => {
+                const spot = between(LIMOGES, POITIERS, 0.5);
+                assert.ok(Math.abs(computeProgress(roundTrip, spot) - 0.25) < 0.01);
+                assert.ok(Math.abs(computeProgress(roundTrip, spot, 0.5) - 0.75) < 0.01);
+            });
+
+            it("does not jump to a later passage drawn a few metres away", () => {
+                // Way back drawn about 30 m east of the way out, as two lanes of a road would be
+                const shifted = (p) => [p[0], p[1] + 0.0004];
+                const lanes = buildRoute([LIMOGES, POITIERS, shifted(POITIERS), shifted(LIMOGES)]);
+                const onWayBackLane = shifted(between(LIMOGES, POITIERS, 0.2));
+                assert.ok(computeProgress(lanes, onWayBackLane) < 0.2);
+                assert.ok(SAME_PLACE_TOLERANCE_M >= 30);
+            });
+
+            it("follows a trip position by position, never going back", () => {
+                const points = [0, 0.25, 0.5, 0.75, 1].map((f) => between(LIMOGES, POITIERS, f));
+                const track = [...points, ...points.slice(0, -1).reverse()];
+                const progress = [];
+                for (const point of track) progress.push(computeProgress(roundTrip, point, progress.at(-1) ?? 0));
+                for (let i = 1; i < progress.length; i++) assert.ok(progress[i] >= progress[i - 1]);
+                assert.equal(progress[0], 0);
+                assert.equal(progress.at(-1), 1);
+            });
+        });
+
+        it("never returns less than the previous progress", () => {
+            assert.equal(computeProgress(route, LIMOGES, 0.4), 0.4);
         });
 
         it("is 0 for a route whose points are all the same", () => {

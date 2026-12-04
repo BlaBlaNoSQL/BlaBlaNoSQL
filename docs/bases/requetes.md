@@ -115,7 +115,7 @@ Seule l'étape 2 décide si une place est rendue : deux annulations simultanées
 | `bookings_by_trip` | `trip_id`        | `user_id`                  | Déjà dans `cassandra.md`, à compléter : `booking_id` et `status` (`pending`, `confirmed`, `cancelled`). Une ligne par passager et par trajet : Q13 empêche ainsi une double réservation avec `IF NOT EXISTS` |
 | `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
 | `user_rating`      | `user_id`        |                            | Q19 : compteurs `rating_sum` et `rating_count`, incrémentés sans lecture préalable                    |
-| `trip_routes`      | `trip_id`        |                            | Q27 : itinéraire routier du trajet, `points` (`list<frozen<tuple<double, double>>>`, latitude puis longitude), `distance_m`, `source` (service qui l'a calculé), `created_at`. Une seule ligne par trajet, jamais modifiée |
+| `trip_routes`      | `trip_id`        |                            | Q27 : itinéraire routier du trajet, `points` (`frozen<list<frozen<tuple<double, double>>>>`, latitude puis longitude : écrit une fois, lu d'un bloc), `distance_m`, `source` (service qui l'a calculé), `created_at`. Une seule ligne par trajet, jamais modifiée |
 
 Limite des compteurs de `user_rating` : un incrément rejoué (nouvel essai après un délai dépassé) compte deux fois, et
 Cassandra ne permet pas de le détecter. D'où la règle de Q17 : pas de nouvel essai automatique. Si la note s'écarte des
@@ -135,9 +135,12 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
   ([securite.md](securite.md)).
 - Q24 dépend du choix « Suivi de position » ([AGENTS.md](../../AGENTS.md) §7) : interrogation régulière (Q21 suffit) ou flux.
 - **Progression (Q20, Q27)** : elle se mesure le long de l'itinéraire routier, pas à vol d'oiseau. À la publication
-  (Q6), l'API demande cet itinéraire à un service de routage (OSRM, sans clé) et l'écrit dans `trip_routes`. Pendant le
-  trajet, elle le lit une fois, le prépare avec `buildRoute` et calcule chaque progression avec `computeProgress`
-  (`backend/services/position.service.js`), puis enregistre la position avec `positionModel.save`
+  (Q6), l'API demande cet itinéraire à un service de routage (OSRM, sans clé, avec `overview=simplified` pour garder
+  quelques centaines de points) et l'écrit dans `trip_routes`. Pendant le trajet, elle le lit une fois, le prépare
+  avec `buildRoute` et calcule chaque progression avec `computeProgress(route, point, précédente)`
+  (`backend/services/position.service.js`). Elle garde en mémoire, avec l'itinéraire, la dernière progression du
+  trajet : sans elle, un aller-retour reviendrait à 0 %. Après un redémarrage, elle la relit une fois dans
+  `{trip:<id>}:pos` (`findCurrent`). Puis elle enregistre la position avec `positionModel.save`
   (`backend/models/position.model.js`). Si le service de routage ne répond pas, le trajet est publié quand même :
   l'itinéraire est redemandé à la première position.
 - Q13 suppose la transaction légère pour les places restantes, encore à trancher ([AGENTS.md](../../AGENTS.md) §7).

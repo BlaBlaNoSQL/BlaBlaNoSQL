@@ -60,7 +60,8 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   recherches identiques partagent la même entrée.
 - `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture. C'est la
   distance parcourue **le long de l'itinéraire** (`trip_routes`, Q27 de [requetes.md](requetes.md)) divisée par sa
-  longueur : la position est rattachée au point le plus proche de la route, un écart sur le côté ne fait pas reculer.
+  longueur. La recherche part de la progression précédente : un itinéraire qui repasse au même endroit (aller-retour,
+  croisement) ne fait ni reculer ni sauter la progression, et un écart sur le côté de la route non plus.
 - Le canal `trip:<id>` ne sert que si le suivi par flux est retenu (« Suivi de position », [AGENTS.md](../../AGENTS.md) §7) ;
   avec une interrogation régulière, l'API lit seulement `{trip:<id>}:pos`.
 - `drivers:rating` est facultatif : il n'existe que si un classement des conducteurs est ajouté au contrat d'API.

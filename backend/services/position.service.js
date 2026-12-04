@@ -45,22 +45,41 @@ function projectOnSegment(point, a, b) {
 }
 
 /**
+ * Two passages of the route closer to the point than this, in metres, are treated as equally close: the earliest one
+ * wins. It absorbs GPS noise and lanes drawn a few metres apart on a road travelled both ways.
+ */
+export const SAME_PLACE_TOLERANCE_M = 50;
+
+/**
  * Progress of a trip along its route, computed once when a position is written (docs/bases/redis.md).
- * The point is matched to the closest segment of the route, then the distance travelled up to that spot is divided by
- * the route length. A point off the road counts where it is closest to the road, never as going back.
+ * The point is matched to the route, then the distance travelled up to that spot is divided by the route length.
+ *
+ * A route can pass twice near the same place (round trip, crossing). Without memory, the closest passage could be the
+ * wrong one and the progress would jump back, or forward. So the search starts at the segment reached by the previous
+ * position, and among passages about as close as the closest one (SAME_PLACE_TOLERANCE_M) the earliest wins.
+ * The result never goes below the previous progress: a point off the road or a GPS jump cannot make the trip go back.
  * @param {{ points: Array<[number, number]>, cumulative: number[], length: number }} route From buildRoute
  * @param {[number, number]} point Current [lat, lon]
- * @returns {number} Between 0 (departure) and 1 (arrival)
+ * @param {number} [previous] Progress of the previous position of this trip, 0 for the first one
+ * @returns {number} Between previous and 1
  */
-export function computeProgress(route, point) {
+export function computeProgress(route, point, previous = 0) {
     if (route.length === 0) return 0;
-    let best = { gap: Infinity, travelled: 0 };
-    for (let i = 0; i < route.points.length - 1; i++) {
+    const from = segmentAt(route, previous * route.length);
+    const candidates = [];
+    for (let i = from; i < route.points.length - 1; i++) {
         const { t, gap } = projectOnSegment(point, route.points[i], route.points[i + 1]);
-        if (gap < best.gap) {
-            const segment = route.cumulative[i + 1] - route.cumulative[i];
-            best = { gap, travelled: route.cumulative[i] + t * segment };
-        }
+        const segment = route.cumulative[i + 1] - route.cumulative[i];
+        candidates.push({ distance: Math.sqrt(gap), travelled: route.cumulative[i] + t * segment });
     }
-    return Math.min(1, Math.max(0, best.travelled / route.length));
+    const closest = Math.min(...candidates.map((candidate) => candidate.distance));
+    const match = candidates.find((candidate) => candidate.distance <= closest + SAME_PLACE_TOLERANCE_M);
+    return Math.min(1, Math.max(previous, match.travelled / route.length));
+}
+
+/** Index of the segment that contains the given distance from the start of the route. */
+function segmentAt(route, travelled) {
+    let i = 0;
+    while (i < route.points.length - 2 && route.cumulative[i + 1] <= travelled) i++;
+    return i;
 }
