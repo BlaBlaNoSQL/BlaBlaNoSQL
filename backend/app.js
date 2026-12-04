@@ -1,10 +1,7 @@
-import express from "express";
-import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import cors from "cors";
 import express from "express";
 import { connectDatabases } from "./config/database.js";
-import { errorHandler } from "./middlewares/errorHandler.js";
-import { AppError } from "./utils/AppError.js";
+import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 
 export const app = express();
 
@@ -16,9 +13,6 @@ app.use(express.json());
 // Resource routers are mounted here: app.use("/api/trips", tripRoutes);
 
 app.use(notFoundHandler);
-app.use(() => {
-    throw new AppError(404, "NOT_FOUND", "Route not found");
-});
 app.use(errorHandler);
 
 // Listen only when run directly (npm start), not when imported by tests

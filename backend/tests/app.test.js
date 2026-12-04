@@ -1,6 +1,5 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { app } from "../app.js";
 
 const FRONT_ORIGIN = "http://localhost:5173";
 

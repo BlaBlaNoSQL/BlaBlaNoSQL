@@ -14,9 +14,6 @@ export const ErrorCodes = Object.freeze({
  * Expected HTTP error, turned into `{ error: { code, message, details? } }` by errorHandler.
  * @example throw new AppError(404, "TRIP_NOT_FOUND", "Trip not found");
  * @example throw AppError.validation("Invalid payload", [{ field: "email", message: "Invalid email" }]);
-/**
- * Expected HTTP error, turned into `{ error: { code, message } }` by errorHandler.
- * @example throw new AppError(404, "TRIP_NOT_FOUND", "Trip not found");
  */
 export class AppError extends Error {
     /**
@@ -61,10 +58,5 @@ export class AppError extends Error {
 
     static tooManyRequests(message = "Too many requests") {
         return new AppError(429, ErrorCodes.TOO_MANY_REQUESTS, message);
-     */
-    constructor(status, code, message) {
-        super(message);
-        this.status = status;
-        this.code = code;
     }
 }
