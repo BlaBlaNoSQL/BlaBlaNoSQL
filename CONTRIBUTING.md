@@ -24,6 +24,11 @@ git clone <URL_DU_DEPOT>
 cd BlaBlaNoSQL && cp .env.example .env
 ```
 
+Les fins de ligne sont en LF dans tout le dépôt, imposées par [.gitattributes](.gitattributes), même sous Windows avec
+`core.autocrlf=true`. Un clone fait avant l'arrivée de ce fichier garde ses fichiers en CRLF. Pour les remettre en LF une
+fois, **seulement quand `git status` n'affiche aucun travail en cours** (la commande efface les modifications non commitées) :
+`git rm -r --cached -q . && git reset --hard`. Rien n'est à commiter ensuite.
+
 Renseigner `.env` (demander les valeurs partagées au pôle Sécurité JWT, **jamais** par un commit, une issue ou un message
 public), puis lancer les bases, le back et le front selon le [README](README.md#démarrage-rapide).
 
