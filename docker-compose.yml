@@ -120,6 +120,8 @@ services:
       - mongodb-data:/data/db
       - ./database/docker/mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
       - ./database/docker/mongo-healthcheck.js:/blablanosql/mongo-healthcheck.js:ro
+      # Read-only access to the collection scripts (database/mongodb/), run by hand: see README.
+      - ./database/mongodb:/database/mongodb:ro
     healthcheck:
       test:
         - CMD-SHELL

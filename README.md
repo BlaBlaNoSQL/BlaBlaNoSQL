@@ -73,6 +73,8 @@ docker compose wait cassandra-init   # attend la création des comptes Cassandra
 
 # 4. Créer les tables Cassandra (rejouable), avec le compte d'administration
 docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/schema.cql'
+#    Collection MongoDB trips_search, sa validation et ses index (rejouable), avec le compte root
+docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /database/mongodb/trips-search.js'
 #    Jeu de données de démo : <COMMANDE_SEED>
 
 # 5. Backend
@@ -101,6 +103,8 @@ Règles de sécurité, comptes et sauvegardes : [docs/bases/securite.md](docs/ba
   docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/<fichier>.cql'
   ```
 
+- Créer ou vérifier la collection MongoDB `trips_search` (scripts de `database/mongodb/`) :
+  [docs/bases/mongodb.md](docs/bases/mongodb.md).
 - Ouvrir un shell avec le compte de l'API :
 
   ```bash
@@ -127,6 +131,7 @@ Règles de sécurité, comptes et sauvegardes : [docs/bases/securite.md](docs/ba
 - [Requêtes de l'application](docs/bases/requetes.md)
 - [Base Cassandra](docs/bases/cassandra.md)
 - [Redis : clés et événements](docs/bases/redis.md)
+- [MongoDB : collection trips_search](docs/bases/mongodb.md)
 - [Sécurité des bases](docs/bases/securite.md)
 - [Bases secondaires : justification](docs/bases/seconde-base.md)
 - [JWT et sécurité](docs/securite/jwt.md)
