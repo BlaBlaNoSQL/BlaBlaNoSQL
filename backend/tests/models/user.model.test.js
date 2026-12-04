@@ -123,10 +123,15 @@ describe("userModel", () => {
         });
 
         for (const badId of ["not-a-uuid", "", `${USER_ID}0`, "d0000000-0000-4000-8000-00000000000z", undefined, 42]) {
-            it(`returns null without reading Cassandra for the id ${JSON.stringify(badId)}`, async () => {
+            it(`throws an untyped error without reading Cassandra for the id ${JSON.stringify(badId)}`, async () => {
                 const client = fakeClient();
 
-                assert.equal(await createUserModel(() => client).findById(badId), null);
+                await assert.rejects(createUserModel(() => client).findById(badId), (err) => {
+                    // Untyped on purpose: errorHandler logs it and answers a generic 500, never a 404
+                    assert.ok(!(err instanceof AppError));
+                    assert.equal(err.message, "findById expects a uuid");
+                    return true;
+                });
                 assert.equal(client.execute.mock.callCount(), 0);
             });
         }

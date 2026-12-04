@@ -96,11 +96,15 @@ export function createUserModel(getClient) {
 
         /**
          * Profile (docs/bases/requetes.md Q3): one read of users.
-         * @param {string} userId Any value: one that is not a uuid gives null without reading Cassandra
+         * @param {string} userId A uuid. Callers validate the format first (a request id: 400 in a middleware, as
+         *   backend/AGENTS.md §4 requires; a token sub: already signed), so anything else here is a bug.
          * @returns {Promise<{ userId: string, email: string, firstName: string, lastName: string, role: string, createdAt: Date } | null>}
+         *   null only for a well-formed id that names no account
+         * @throws {Error} when userId is not a uuid, without reading Cassandra: left untyped, like the one of createUser,
+         *   so that the bug ends as a logged 500 and never looks like a deleted account (404)
          */
         async findById(userId) {
-            if (!isUuid(userId)) return null;
+            if (!isUuid(userId)) throw new Error("findById expects a uuid");
             const row = (await execute(SELECT_BY_ID, [Uuid.fromString(userId)], READ)).first();
             return row ? toProfile(row) : null;
         },
