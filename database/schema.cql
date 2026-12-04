@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS blablanosql.users (
 ) WITH compaction = {'class': 'LeveledCompactionStrategy'};
 
 -- Q1: login by email. Also guarantees email uniqueness (INSERT ... IF NOT EXISTS).
--- Holds only what the login needs, so no second read on users.
+-- Holds only what the login needs (credentials, role, status), so no second read on users.
 -- email is stored normalized (trimmed, lowercase): the API normalizes it before any read or write.
 -- Every write to this table is a lightweight transaction (see docs/bases/cassandra.md).
 CREATE TABLE IF NOT EXISTS blablanosql.users_by_email (
@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS blablanosql.users_by_email (
   user_id uuid,
   password_hash text,
   role text,
+  status text,
   PRIMARY KEY (email)
 ) WITH compaction = {'class': 'LeveledCompactionStrategy'};
 
@@ -126,3 +127,8 @@ CREATE TABLE IF NOT EXISTS blablanosql.bookings_by_user (
   status text,
   PRIMARY KEY (user_id, created_at, booking_id)
 ) WITH CLUSTERING ORDER BY (created_at DESC, booking_id ASC);
+
+-- Columns added after the first version of a table: CREATE TABLE IF NOT EXISTS leaves an
+-- existing table unchanged, so they are added here too, for databases created before.
+-- status: 'active' or 'banned', read at login (docs/securite/jwt.md).
+ALTER TABLE blablanosql.users_by_email ADD IF NOT EXISTS status text;
