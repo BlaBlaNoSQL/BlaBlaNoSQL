@@ -55,7 +55,12 @@ Commits fréquents, petits, un sujet par commit.
 
 ## Intégration continue
 
-GitHub Actions vérifie chaque PR, ainsi que chaque push sur `main` et `develop`.
+GitHub Actions vérifie chaque PR, ainsi que chaque push sur `main` et `develop` (et sur `dev`, si cette branche existe).
+
+Deux autres workflows tournent sur les PR : `labels.yml` pose les labels de pôle, et `securite.yml` demande la relecture
+d'un responsable sécurité tiré au sort (hors auteur) sur toute PR qui ne touche pas que des fichiers `.md` ou `docs/`.
+Cette relecture s'ajoute aux deux approbations. `dependabot.yml` propose chaque mois la mise à jour des actions GitHub, et
+`.github/ISSUE_TEMPLATE/` contient les modèles *Tâche ou fonctionnalité* et *Bug*.
 
 | Check | Vérifie |
 |---|---|
@@ -70,7 +75,9 @@ Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. I
 - Scripts lancés s'ils existent : `lint`, `format:check`, `typecheck`, `test`, `build`. Un avertissement signale l'absence de `lint` ou `test` (et de `build` côté front).
 - `test` doit se terminer seul (pas de mode watch).
 
-Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check && npm test`.
+Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check`, puis `npm test` pour
+`backend/` ou `npm run build` pour `frontend/` (le front n'a pas de script `test` : l'avertissement de la CI est
+attendu).
 
 ## Relecture du pôle
 

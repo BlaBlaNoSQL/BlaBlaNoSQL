@@ -1,6 +1,7 @@
 # Issues GitHub à créer
 
-Liste de départ (non créées). Labels : `back`, `front`, `bdd`, `doc`, `securite`.
+Liste de départ. Certaines issues sont déjà créées sur le tableau du projet : vérifier avant d'en ouvrir une.
+Labels : `back`, `front`, `bdd`, `doc`, `securite`, `infra` (les PR reçoivent aussi `release` pour une version).
 Planning indicatif du guide : H1-H2 analyse, H3-H4 modélisation, H5-H8 backend, H9-H12 React, H13-H14 fonction avancée, H15 tests, H16 livraison.
 
 | # | Titre | Label | Rôle responsable |

@@ -50,7 +50,7 @@ sont plus visibles.
 | **Claude Code** | Une partie de l'équipe | Écrire du code, de la documentation, des commits et des PR, depuis le dépôt |
 | **Règles partagées** : `AGENTS.md` et `CLAUDE.md` (racine, `backend/`, `frontend/`, `database/`) | Tous les agents | Les mêmes règles pour Claude Code, Copilot, Cursor et Codex : langue, nommage, architecture, Definition of Done |
 | **SAGA** (`/saga-projet`) | Utilisateurs de Claude Code | Réserve les fichiers qu'un agent modifie, pour que deux agents ne s'écrasent pas le travail |
-| **Contrôle du nommage** (`.github/scripts/nommage.mjs`) | CI et Claude Code | Bloque les noms de branche et de commit hors règles, avant le push (PR 51, en relecture) |
+| **Contrôle du nommage** (`.github/scripts/nommage.mjs`) | CI et Claude Code | Bloque les noms de branche et de commit hors règles, avant le push (PR 51) |
 | **Comptes rendus de session** | Utilisateurs de Claude Code | Un compte rendu horodaté par session : objectif, décisions, reste à faire (PR 42) |
 | **BlaBlaBot** (bot Discord, modèle Claude) | Toute l'équipe | `/demande` répond aux questions sur le projet ; récap de chaque pôle 10 min avant la séance |
 

@@ -32,8 +32,8 @@ frontend/src/
 - **Les appels à l'API se font uniquement dans `src/services/`.** Ni un composant ni un hook n'appelle `fetch` lui-même :
   il appelle une fonction de `src/services/`.
 - L'URL de l'API vient de `import.meta.env.VITE_API_URL`, jamais en dur.
-- Le jeton est ajouté à l'en-tête `Authorization: Bearer` par `src/services/` uniquement. Son stockage est à décider
-  ([docs/securite/jwt.md](../docs/securite/jwt.md)).
+- Le jeton est ajouté à l'en-tête `Authorization: Bearer` par `src/services/` uniquement. Jeton d'accès en mémoire,
+  refresh token en cookie `httpOnly`, jamais de `localStorage` ([docs/securite/jwt.md](../docs/securite/jwt.md)).
 - Le front suit le contrat [docs/api/api-rest.md](../docs/api/api-rest.md). S'il manque une route ou un champ, le demander au pôle
   API : ne pas inventer de réponse.
 - Gérer les trois états de chaque appel : chargement, erreur (message lisible), succès (liste vide comprise).
@@ -77,4 +77,5 @@ Prise en compte **dès la maquette**, pas après coup. Le détail et la façon d
 
 ## 7. Tests
 
-Aucun test front n'est exigé. `npm run lint` et `npm run build` doivent passer : la CI les lance.
+Aucun test front n'est exigé. `npm run lint` et `npm run build` doivent passer : la CI les lance. Elle signale par un
+avertissement l'absence de script `test` : c'est attendu.
