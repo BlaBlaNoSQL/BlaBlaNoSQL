@@ -221,6 +221,8 @@ Une collection principale, `trips_search`, un document par trajet, construit pou
 | `{ "departureTime": 1, "seatsLeft": 1 }` | Trajets disponibles sur une période |
 | `{ "driver.id": 1 }` | Mise à jour de la note dans tous les trajets d'un conducteur |
 
+Validation du document, noms des index et script de création : [bases/mongodb.md](../bases/mongodb.md).
+
 Requêtes complexes démontrables :
 
 - **Recherche « autour de moi »** : `$geoNear` (rayon 10 km) + filtres prix, places, note minimale, options, tri par
