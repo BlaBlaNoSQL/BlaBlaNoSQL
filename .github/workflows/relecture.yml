@@ -1,9 +1,9 @@
 name: Relecture
 
 # Pose le statut « Relecture du pôle » sur chaque PR et demande la relecture à la bonne personne.
-# Le script et la liste des pôles viennent toujours de develop, jamais de la PR.
 on:
-  pull_request_target:
+  # Pas pull_request_target : GitHub le bloque par défaut sur les dépôts publics.
+  pull_request:
     types: [opened, reopened, ready_for_review, synchronize, edited]
     branches: [main, develop]
   pull_request_review:
@@ -27,8 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Toujours develop : main n'a le script qu'après une release.
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Vérifier la relecture du pôle
