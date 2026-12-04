@@ -40,6 +40,9 @@ L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réserva
 | Front | Développeurs React | Nina, Yael, Milan, Jules Gayet |
 | Qualité et documentation | Qualité et documentation | Henzo, Léo, Thurian |
 
+Chaque PR est approuvée par le responsable du pôle de son auteur et par une personne du pôle Qualité
+([AGENTS.md](AGENTS.md) §2). **À compléter** : qui est responsable de chaque pôle qui compte plusieurs membres.
+
 ## Arborescence
 
 ```

@@ -130,4 +130,4 @@ Pour un appel à l'API :
 - Le JWT est transmis dans l'en-tête `Authorization: Bearer` par la couche `services/`.
 - Routes protégées selon le rôle (voir [../docs/securite/jwt.md](../docs/securite/jwt.md)).
 - Le suivi de position interroge l'API à intervalle régulier (ou WebSocket, à décider).
-- Responsables : Développeur React 1 et 2.
+- Responsables : pôle React ([équipe](../README.md#équipe-et-rôles)).
