@@ -1,10 +1,9 @@
 name: Labels
 
 # Pose les labels de pôle selon les fichiers modifiés (.github/labeler.yml).
-# pull_request_target : le workflow tourne avec la config de la branche cible
-# et ne récupère jamais le code de la PR, il ne fait que lire la liste des fichiers.
+# pull_request et non pull_request_target : GitHub bloque ce dernier par défaut sur les dépôts publics.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions: {}
