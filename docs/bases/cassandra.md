@@ -42,7 +42,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 | Table | Clé de partition | Clustering | Colonnes principales |
 |---|---|---|---|
-| users | user_id | | email, pending_email, role, first_name, last_name, created_at |
+| users | user_id | | email, pending_email, role, name, created_at |
 | users_by_email | email | | user_id, password_hash, role, status |
 | trips | trip_id | | driver_id, origin, destination, departure_time, price, seats_total, seats_left, status |
 | trips_by_route_date | (origin_city, destination_city, day) | departure_time ASC, trip_id | driver_id, price, seats_left, driver_rating |
@@ -64,8 +64,7 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
 | users | email | text | |
 | users | pending_email | text | Nouvel email pendant un changement d'email, vide sinon |
 | users | role | text | Copie d'affichage du rôle |
-| users | first_name | text | Prénom |
-| users | last_name | text | Nom |
+| users | name | text | |
 | users | created_at | timestamp | |
 | users_by_email | email | text | Clé de partition, normalisée (trim + minuscules) |
 | users_by_email | user_id | uuid | |
@@ -88,10 +87,6 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
   `active`.
 - **`role` est en double, `users_by_email` fait foi** : c'est la table lue à la connexion, donc celle dont le JWT tire
   le rôle. `users.role` est une copie pour l'affichage du profil.
-- **Prénom et nom en deux colonnes** (`first_name`, `last_name`, à la place de `name`) : le front les envoie et les
-  affiche séparément. Ils ne servent qu'au profil, donc ils ne sont que dans `users`. Une base créée avant se met à jour
-  en rejouant `schema.cql` (`ALTER TABLE … ADD IF NOT EXISTS`, puis `DROP IF EXISTS name`) ; faire un instantané avant
-  (`nodetool snapshot`, [database/AGENTS.md](../../database/AGENTS.md) §3).
 - **Email normalisé** : l'API applique `trim` puis minuscules à l'email **avant toute écriture et toute lecture**.
   L'email est la clé de partition : sans cela, `Alice@x.fr` et `alice@x.fr` seraient deux comptes, et la connexion
   échouerait dès que la casse saisie change.
