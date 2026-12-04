@@ -42,8 +42,8 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 | Table | Clé de partition | Clustering | Colonnes principales |
 |---|---|---|---|
-| users | user_id | | email, pending_email, role, name, created_at |
-| users_by_email | email | | user_id, password_hash, role |
+| users | user_id | | email, pending_email, role, first_name, last_name, created_at |
+| users_by_email | email | | user_id, password_hash, role, status |
 | trips | trip_id | | driver_id, origin, destination, departure_time, price, seats_total, seats_left, status |
 | trips_by_route_date | (origin_city, destination_city, day) | departure_time ASC, trip_id | driver_id, price, seats_left, driver_rating |
 | trips_by_driver | driver_id | departure_time DESC, trip_id | origin, destination, status |
@@ -64,22 +64,34 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
 | users | email | text | |
 | users | pending_email | text | Nouvel email pendant un changement d'email, vide sinon |
 | users | role | text | Copie d'affichage du rôle |
-| users | name | text | |
+| users | first_name | text | Prénom |
+| users | last_name | text | Nom |
 | users | created_at | timestamp | |
 | users_by_email | email | text | Clé de partition, normalisée (trim + minuscules) |
 | users_by_email | user_id | uuid | |
 | users_by_email | password_hash | text | Mot de passe haché, jamais en clair |
 | users_by_email | role | text | Rôle JWT, fait foi (voir [securite/jwt.md](../securite/jwt.md)) |
+| users_by_email | status | text | `active` ou `banned`, lu à la connexion |
 
 - **Deux tables pour deux requêtes** : le profil se lit par `user_id`, la connexion par `email`. Sans la seconde table,
   la connexion demanderait un index secondaire ou `ALLOW FILTERING`.
 - **Clé de partition simple, sans clustering** : une ligne par partition, donc des partitions bornées et un accès direct
   par clé.
-- **`users_by_email` porte `password_hash` et `role`** : la connexion se fait en une seule lecture, sans relire `users`.
+- **`users_by_email` porte `password_hash`, `role` et `status`** : la connexion se fait en une seule lecture, sans relire
+  `users`.
 - **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q2 n'en a pas
   besoin, et une seule copie ne peut pas diverger.
+- **`status` n'existe qu'à un endroit, `users_by_email`** : `active` ou `banned`. La connexion le lit après la
+  vérification du mot de passe : `banned` donne 403 ([securite/jwt.md](../securite/jwt.md)). Il est dans
+  `users_by_email` et non dans `users` (comme le prévoyait `jwt.md`) pour garder la connexion en une seule lecture.
+  Toute valeur autre que `active`, y compris une valeur vide, est traitée comme un refus : l'inscription écrit toujours
+  `active`.
 - **`role` est en double, `users_by_email` fait foi** : c'est la table lue à la connexion, donc celle dont le JWT tire
   le rôle. `users.role` est une copie pour l'affichage du profil.
+- **Prénom et nom en deux colonnes** (`first_name`, `last_name`, à la place de `name`) : le front les envoie et les
+  affiche séparément. Ils ne servent qu'au profil, donc ils ne sont que dans `users`. Une base créée avant se met à jour
+  en rejouant `schema.cql` (`ALTER TABLE … ADD IF NOT EXISTS`, puis `DROP IF EXISTS name`) ; faire un instantané avant
+  (`nodetool snapshot`, [database/AGENTS.md](../../database/AGENTS.md) §3).
 - **Email normalisé** : l'API applique `trim` puis minuscules à l'email **avant toute écriture et toute lecture**.
   L'email est la clé de partition : sans cela, `Alice@x.fr` et `alice@x.fr` seraient deux comptes, et la connexion
   échouerait dès que la casse saisie change.
@@ -111,10 +123,11 @@ relire `users` et recommencer l'opération depuis le début (ou répondre que le
 
 | Opération | Ordre des écritures | Si la suite échoue |
 |---|---|---|
-| Inscription | 1. `INSERT INTO users … IF NOT EXISTS` avec un `user_id` neuf. 2. `INSERT INTO users_by_email … IF NOT EXISTS` | Voir « Issue de la transaction légère » ci-dessous. Si l'API plante entre les deux, il reste une ligne `users` que personne ne peut atteindre (la connexion passe par l'email) : l'email reste libre, l'utilisateur se réinscrit. |
+| Inscription | 1. `INSERT INTO users … IF NOT EXISTS` avec un `user_id` neuf. 2. `INSERT INTO users_by_email … IF NOT EXISTS`, avec `status = 'active'` | Voir « Issue de la transaction légère » ci-dessous. Si l'API plante entre les deux, il reste une ligne `users` que personne ne peut atteindre (la connexion passe par l'email) : l'email reste libre, l'utilisateur se réinscrit. |
 | Changement de mot de passe | `UPDATE users_by_email SET password_hash = ? WHERE email = ? IF user_id = ?` | Une seule écriture : rien à reprendre. |
 | Changement de rôle | 1. `UPDATE users_by_email SET role = ? … IF user_id = ?`. 2. `UPDATE users SET role = ? … IF EXISTS` | Relancer le changement de rôle (idempotent). En attendant, seul l'affichage du profil est en retard : le JWT suit déjà le nouveau rôle. |
-| Changement d'email | 1. `UPDATE users SET pending_email = ? … IF email = ? AND pending_email = null` (le nouvel email ; l'email actuel en condition). 2. `INSERT` du nouvel email dans `users_by_email` `IF NOT EXISTS`, avec `password_hash` et `role` recopiés de l'ancienne ligne. 3. `DELETE` de l'ancien email `IF user_id = ? AND password_hash = ? AND role = ?` (les valeurs recopiées). 4. `UPDATE users SET email = ?, pending_email = null … IF pending_email = ?` (le nouvel email) | `users` connaît les deux emails du début à la fin : la prochaine opération sur le compte reprend à l'étape 2. Étape 1 refusée : un autre changement d'email est en cours (ou le compte est supprimé), on relit `users` ; un second changement lancé en même temps ne peut donc pas créer une ligne que `users` ignore. Étape 2 refusée : si la ligne porte notre `user_id`, c'est une reprise, on continue ; sinon l'email est pris, on vide `pending_email` et on s'arrête. Étape 3 refusée : si l'ancienne ligne n'existe plus, c'est une reprise, on continue ; si le mot de passe ou le rôle a changé entre-temps, on recopie les nouvelles valeurs sur la nouvelle ligne (`UPDATE … IF user_id = ?`) et on refait l'étape 3. En attendant, les deux emails ouvrent le même compte. |
+| Changement d'email | 1. `UPDATE users SET pending_email = ? … IF email = ? AND pending_email = null` (le nouvel email ; l'email actuel en condition). 2. `INSERT` du nouvel email dans `users_by_email` `IF NOT EXISTS`, avec `password_hash`, `role` et `status` recopiés de l'ancienne ligne. 3. `DELETE` de l'ancien email `IF user_id = ? AND password_hash = ? AND role = ? AND status = ?` (les valeurs recopiées). 4. `UPDATE users SET email = ?, pending_email = null … IF pending_email = ?` (le nouvel email) | `users` connaît les deux emails du début à la fin : la prochaine opération sur le compte reprend à l'étape 2. Étape 1 refusée : un autre changement d'email est en cours (ou le compte est supprimé), on relit `users` ; un second changement lancé en même temps ne peut donc pas créer une ligne que `users` ignore. Étape 2 refusée : si la ligne porte notre `user_id`, c'est une reprise, on continue ; sinon l'email est pris, on vide `pending_email` et on s'arrête. Étape 3 refusée : si l'ancienne ligne n'existe plus, c'est une reprise, on continue ; si le mot de passe, le rôle ou le statut a changé entre-temps, on recopie les nouvelles valeurs sur la nouvelle ligne (`UPDATE … IF user_id = ?`) et on refait l'étape 3. En attendant, les deux emails ouvrent le même compte. |
+| Bannir ou réactiver un compte (admin) | `UPDATE users_by_email SET status = ? … IF user_id = ?` pour `email` **et** pour `pending_email` s'il n'est pas vide | Relancer (idempotent). Au bannissement, l'API révoque ensuite les jetons de l'utilisateur (`jwt:revoked-before`, [securite/jwt.md](../securite/jwt.md)). |
 | Suppression du compte | 1. `DELETE FROM users_by_email … IF user_id = ?` pour `email` **et** pour `pending_email` s'il n'est pas vide. 2. `DELETE FROM users … IF email = ? AND pending_email = ?` (les valeurs lues au début, `null` si vide) | Relancer la suppression (idempotente) : tant que la ligne `users` existe, elle dit quels emails nettoyer. La connexion est déjà impossible. Étape 2 refusée : un changement d'email a démarré entre-temps, on relit `users` et on recommence, pour nettoyer aussi le nouvel email. Une modification qui arrive après la suppression est refusée par sa condition : elle ne peut pas recréer la ligne. |
 
 `users` est toujours écrit **avant** la ligne de `users_by_email` qu'il annonce, et supprimé **après** : il n'existe
@@ -138,6 +151,32 @@ donc jamais de ligne `users_by_email` que `users` ne connaît pas, ni d'email r�
   pourraient réussir toutes les deux. Contrepartie assumée : avec deux DC, une inscription a besoin d'une majorité de
   réplicas tous DC confondus, donc elle est refusée si le lien entre DC est coupé. L'unicité de l'email prime, et les
   inscriptions sont rares. Sur un seul DC, les deux niveaux sont équivalents.
+
+## Données de démo
+
+Comptes de démonstration, un par rôle, plus un compte banni, chargés par
+[database/seed-users.cql](../../database/seed-users.cql). Ce sont des données générées : aucune personne réelle, des
+adresses du domaine réservé `example.test`. Les mots de passe sont des valeurs de démo publiques, hachées en `bcrypt`
+(coût 12) comme en production : **ne jamais les réutiliser ailleurs**.
+
+| Rôle | E-mail | Mot de passe | Statut | `user_id` |
+|---|---|---|---|---|
+| `passager` | `passager@example.test` | `Demo-Passager-2026` | `active` | `d0000000-0000-4000-8000-000000000001` |
+| `conducteur` | `conducteur@example.test` | `Demo-Conducteur-2026` | `active` | `d0000000-0000-4000-8000-000000000002` |
+| `admin` | `admin@example.test` | `Demo-Admin-2026` | `active` | `d0000000-0000-4000-8000-000000000003` |
+| `passager` | `banni@example.test` | `Demo-Banni-2026` | `banned` | `d0000000-0000-4000-8000-000000000004` |
+
+Le compte banni sert à la recette : le bon mot de passe doit donner 403 à la connexion. Le compte `admin` n'existe que
+par ce script, l'inscription ne permet pas de le créer ([securite/jwt.md](../securite/jwt.md)).
+
+Chargement, après `schema.cql` (rejouable : les identifiants sont fixes et chaque écriture est un `IF NOT EXISTS`) :
+
+```bash
+docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/seed-users.cql'
+```
+
+Le script n'écrase rien : un compte de démo modifié pendant les essais (mot de passe, rôle) le reste. Pour revenir à
+l'état de départ, supprimer ce compte (voir « Écritures ») puis relancer le script.
 
 ## Choix à documenter
 

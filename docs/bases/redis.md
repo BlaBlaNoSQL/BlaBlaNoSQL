@@ -17,7 +17,9 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   n'efface jamais une clé pour faire de la place (`noeviction`, dans `docker-compose.yml`), sinon une révocation de jeton
   pourrait disparaître. Mémoire pleine : les écritures échouent avec une erreur, à traiter comme une panne de Redis.
 - **Noms** : `objet:identifiant:attribut`, en minuscules, séparés par `:`. Les accolades `{trip:<id>}` sont un *hash tag* :
-  en Redis Cluster, toutes les clés d'un même trajet tombent sur le même nœud.
+  en Redis Cluster, toutes les clés d'un même trajet tombent sur le même nœud. Les ensembles partagés (`trips:live`,
+  `trips:live:seen`) sont sur un autre nœud : les scripts qui les touchent avec `{trip:<id>}:pos` supposent un seul
+  Redis, comme aujourd'hui. Passer en Cluster demanderait d'envoyer ces commandes séparément.
 - **Un seul client par instance de l'API**, créé au démarrage dans `backend/config/`, plus une connexion à part pour les
   abonnements (`SUBSCRIBE` bloque la connexion qui l'appelle). Il se connecte avec `REDIS_URL`, qui porte le compte
   applicatif : les commandes `@dangerous` lui sont refusées ([securite.md](securite.md)).
@@ -40,7 +42,8 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 | `events:trips`           | `STREAM`         | Événements métier (format plus bas)                  | Bornée : `MAXLEN ~ 100000`      | API, après l'écriture Cassandra| Consommateur `trip-indexer`  | v0.3    |
 | `search:<hash>`          | `STRING` (JSON)  | Résultat d'une recherche multicritère                | 60 s                            | Recherche                      | Recherche                    | v0.3    |
 | `{trip:<id>}:pos`        | `HASH`           | `lat`, `lon`, `speed`, `ts`, `progress`              | 10 min après la dernière position | Enregistrement d'une position | Position actuelle, progression | v0.4  |
-| `trips:live`             | `GEO`            | Trajets en circulation, membre `trip:<id>`           | Membre retiré à la fin du trajet | Enregistrement d'une position | Carte « autour de moi »      | v0.4    |
+| `trips:live`             | `GEO`            | Trajets en circulation, membre `trip:<id>`           | Membre retiré à la fin du trajet, ou 10 min sans position (`trips:live:seen`) | Enregistrement d'une position | Carte « autour de moi »      | v0.4    |
+| `trips:live:seen`        | `ZSET`           | Mêmes membres que `trips:live`, score : date de la dernière position (ms) | Comme `trips:live` | Enregistrement d'une position | Purge des trajets muets | v0.4 |
 | `trip:<id>` (canal)      | Pub/Sub          | La position, à chaque point reçu                     | —                               | Enregistrement d'une position  | Suivi en direct              | v0.4    |
 | `drivers:rating`         | `ZSET`           | Conducteurs classés par note moyenne                 | Aucune (reconstruite)           | Consommateur, sur `review.created` | Classement (si retenu)   | v0.4    |
 
@@ -62,7 +65,10 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   jeton émis avant la révocation a expiré de lui-même.
 - `<hash>` : empreinte SHA-256 des critères de recherche normalisés (clés triées, valeurs vides retirées), pour que deux
   recherches identiques partagent la même entrée.
-- `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture.
+- `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture. C'est la
+  distance parcourue **le long de l'itinéraire** (`trip_routes`, Q27 de [requetes.md](requetes.md)) divisée par sa
+  longueur. La recherche part de la progression précédente : un itinéraire qui repasse au même endroit (aller-retour,
+  croisement) ne fait ni reculer ni sauter la progression, et un écart sur le côté de la route non plus.
 - Le canal `trip:<id>` ne sert que si le suivi par flux est retenu (« Suivi de position », [AGENTS.md](../../AGENTS.md) §7) ;
   avec une interrogation régulière, l'API lit seulement `{trip:<id>}:pos`.
 - `drivers:rating` est facultatif : il n'existe que si un classement des conducteurs est ajouté au contrat d'API.
@@ -101,14 +107,21 @@ await subscriber.unsubscribe(`trip:${tripId}`, onPosition);
 
 ## Commandes types
 
-Une position reçue, en **un seul aller-retour** (*pipeline*), après l'écriture dans Cassandra :
+Une position reçue, après l'écriture dans Cassandra : **un seul aller-retour**, un script Lua (`EVAL`) appliqué d'un
+bloc. Il ne fait rien si `trips:live:seen` a déjà une position plus récente ou de la même seconde pour ce trajet : deux
+lots traités en parallèle, ou un lot rejoué, ne remettent jamais un point plus ancien. Sinon :
 
 ```text
 HSET {trip:42}:pos lat 45.8336 lon 1.2611 speed 87 ts 2026-12-18T17:42:05Z progress 0.37
 EXPIRE {trip:42}:pos 600
 GEOADD trips:live 1.2611 45.8336 trip:42
+ZADD trips:live:seen 1797615725000 trip:42
 PUBLISH trip:42 {"lat":45.8336,"lon":1.2611,"speed":87,"ts":"2026-12-18T17:42:05Z","progress":0.37}
 ```
+
+Un trajet qui n'envoie plus rien (simulateur arrêté, conducteur sans réseau) : chaque minute, l'API retire de
+`trips:live` et de `trips:live:seen` les membres dont la dernière position date de plus de 10 minutes
+(`ZRANGE trips:live:seen -inf <maintenant − 600 s> BYSCORE`, puis `ZREM` dans les deux, dans un même script).
 
 Une tentative de connexion (le compteur démarre à la première, la durée de vie n'est posée qu'une fois), par IP puis par
 e-mail saisi :
