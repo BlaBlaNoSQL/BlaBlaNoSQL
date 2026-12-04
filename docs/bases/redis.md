@@ -34,7 +34,9 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 | `login:attempts:<ip>`    | `STRING` (entier)| Nombre de tentatives de connexion                    | 15 min après la première        | Connexion (`INCR`, `EXPIRE NX`)| Connexion                    | v0.2    |
 | `login:attempts:email:<email_hmac>` | `STRING` (entier)| Tentatives sur un même e-mail, toutes IP confondues | 15 min après la première | Connexion (`INCR`, `EXPIRE NX`)| Connexion         | v0.2    |
 | `jwt:revoked:<jti>`      | `STRING`         | `1`                                                  | Jusqu'à l'expiration du jeton   | Déconnexion, modération        | Middleware `authenticate`    | v0.2    |
-| `jwt:refresh:<jti>`      | `STRING`         | `user_id` du propriétaire                            | 7 jours                         | Connexion, renouvellement      | Renouvellement, déconnexion  | v0.2 (si retenu) |
+| `jwt:revoked-before:<user_id>` | `STRING` | Date de la révocation (secondes Unix) : tout jeton émis avant ou à cette seconde est refusé | 7 jours (celle du refresh) | Refresh réutilisé, compte supprimé ou banni | `authenticate`, renouvellement | v0.2 |
+| `jwt:refresh:<jti>`      | `STRING` (JSON)  | `user_id`, `role`, `issued_at`                       | 7 jours                         | Connexion, renouvellement      | Renouvellement, déconnexion  | v0.2    |
+| `jwt:refresh-used:<jti>` | `STRING` (JSON)  | `user_id`, `used_at` d'un refresh déjà utilisé       | Jusqu'à l'expiration de ce refresh | Renouvellement              | Renouvellement (détection de vol) | v0.2 |
 | `events:trips`           | `STREAM`         | Événements métier (format plus bas)                  | Bornée : `MAXLEN ~ 100000`      | API, après l'écriture Cassandra| Consommateur `trip-indexer`  | v0.3    |
 | `search:<hash>`          | `STRING` (JSON)  | Résultat d'une recherche multicritère                | 60 s                            | Recherche                      | Recherche                    | v0.3    |
 | `{trip:<id>}:pos`        | `HASH`           | `lat`, `lon`, `speed`, `ts`, `progress`              | 10 min après la dernière position | Enregistrement d'une position | Position actuelle, progression | v0.4  |
@@ -51,20 +53,23 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   [requetes.md](requetes.md). Sinon, seuls les e-mails inscrits finiraient bloqués (429) et un attaquant saurait lesquels
   existent. Pour la même raison, e-mail inconnu et mauvais mot de passe donnent la même réponse 401.
 - Pour que `<ip>` soit la vraie adresse du client, Express doit avoir `trust proxy` réglé sur le proxy de déploiement.
-- `jwt:refresh:<jti>` n'existe que si le refresh token est retenu (« Stockage du jeton, refresh token »,
-  [AGENTS.md](../../AGENTS.md) §7). Rotation à chaque usage : le renouvellement supprime l'ancienne clé (`GETDEL`) et en
-  crée une nouvelle ; une clé absente veut dire jeton inconnu, expiré ou déjà utilisé : réponse 401. Un jeton déjà
-  utilisé qui revient signale un vol possible : l'usage recommandé est de révoquer alors tous les refresh tokens de
-  l'utilisateur, ce qui suppose de pouvoir les retrouver par `user_id`. À décider avec le refresh token.
+- `jwt:refresh:<jti>` : rotation à chaque usage. Le renouvellement supprime l'ancienne clé (`GETDEL`), en crée une
+  nouvelle et garde l'ancien `jti` dans `jwt:refresh-used:<jti>`. Un `jti` de `jwt:refresh-used` qui revient plus de
+  10 secondes après `used_at` est un vol : on écrit `jwt:revoked-before:<user_id>`. Détail et cas limites :
+  [securite/jwt.md](../securite/jwt.md).
+- `jwt:revoked-before:<user_id>` révoque d'un coup tous les jetons d'un utilisateur : les autres clés sont rangées par
+  `jti`, on ne saurait pas les retrouver par `user_id`. Elle dure 7 jours, la vie d'un refresh token : au-delà, tout
+  jeton émis avant la révocation a expiré de lui-même.
 - `<hash>` : empreinte SHA-256 des critères de recherche normalisés (clés triées, valeurs vides retirées), pour que deux
   recherches identiques partagent la même entrée.
 - `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture.
 - Le canal `trip:<id>` ne sert que si le suivi par flux est retenu (« Suivi de position », [AGENTS.md](../../AGENTS.md) §7) ;
   avec une interrogation régulière, l'API lit seulement `{trip:<id>}:pos`.
 - `drivers:rating` est facultatif : il n'existe que si un classement des conducteurs est ajouté au contrat d'API.
-- `jwt:revoked:<jti>` suppose un claim `jti` dans le jeton, absent pour l'instant de [securite/jwt.md](../securite/jwt.md)
-  (`sub`, `role`, `iat`, `exp`) : **à valider avec le pôle Sécurité JWT**, avec la révocation elle-même (liée au refresh
-  token, encore à décider).
+- `jwt:revoked:<jti>` utilise le claim `jti` du jeton d'accès. Sa durée de vie s'arrête à l'expiration du jeton
+  (`SET … EXAT <exp>`) : au-delà, le jeton est refusé de toute façon.
+- Redis ne répond pas : la connexion, le renouvellement, la déconnexion et les routes derrière `authenticate` répondent
+  503, jamais acceptées par défaut ([securite/jwt.md](../securite/jwt.md)).
 
 ## Utiliser le client dans l'API
 
@@ -115,11 +120,25 @@ INCR login:attempts:email:9f2c4e7a1b6d8e0f3a5c7b9d1e2f4a6c8b0d2e4f6a8c0e2a4b6d8f
 EXPIRE login:attempts:email:9f2c4e7a1b6d8e0f3a5c7b9d1e2f4a6c8b0d2e4f6a8c0e2a4b6d8f0a2c4e6b8d 900 NX
 ```
 
-Un renouvellement de jeton (l'ancien refresh token ne sert qu'une fois) :
+Un renouvellement de jeton (l'ancien refresh token ne sert qu'une fois, son `jti` est gardé jusqu'à son expiration) :
 
 ```text
 GETDEL jwt:refresh:<ancien jti>
-SET jwt:refresh:<nouveau jti> <user_id> EX 604800
+SET jwt:refresh:<nouveau jti> {"user_id":"…","role":"passager","issued_at":1796492400} EX 604800
+SET jwt:refresh-used:<ancien jti> {"user_id":"…","used_at":1796492400} EXAT <expiration de l'ancien refresh>
+```
+
+Une déconnexion, puis une révocation de tous les jetons d'un utilisateur :
+
+```text
+SET jwt:revoked:<jti> 1 EXAT <exp du jeton d'accès>
+SET jwt:revoked-before:<user_id> 1796492400 EX 604800
+```
+
+La vérification d'`authenticate`, en un seul aller-retour :
+
+```text
+MGET jwt:revoked:<jti> jwt:revoked-before:<user_id>
 ```
 
 ## Événements : le Stream `events:trips`
