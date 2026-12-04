@@ -1,0 +1,37 @@
+name: Relecture
+
+# Pose le statut « Relecture du pôle » sur chaque PR et demande la relecture à la bonne personne.
+on:
+  # Pas pull_request_target : GitHub le bloque par défaut sur les dépôts publics.
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, edited]
+    branches: [main, develop]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+concurrency:
+  group: relecture-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  pole:
+    name: Responsable du pôle
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Vérifier la relecture du pôle
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/relecture-pole.mjs ci

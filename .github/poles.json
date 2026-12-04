@@ -1,0 +1,30 @@
+{
+  "_lisez_moi": "Pôles et responsables, en identifiants GitHub. Lu par .github/scripts/relecture-pole.mjs : le responsable du pôle de l'auteur approuve la PR ; si l'auteur est responsable, ou si le pôle n'en a pas, c'est une autre personne du pôle. Chaque pôle compte au moins 2 membres. Détail : docs/equipe/organisation-git.md.",
+  "poles": [
+    {
+      "nom": "Bases de données",
+      "responsables": ["GamoTune", "lbiard8", "yazouv"],
+      "membres": ["GamoTune", "lbiard8", "Arkyan", "yazouv", "bmarty75"]
+    },
+    {
+      "nom": "API",
+      "responsables": ["rbastide"],
+      "membres": ["rbastide", "0Shin6"]
+    },
+    {
+      "nom": "Sécurité JWT",
+      "responsables": ["sdelmart"],
+      "membres": ["sdelmart", "MalikChopa"]
+    },
+    {
+      "nom": "React",
+      "responsables": ["YaelBetton"],
+      "membres": ["n-francais", "YaelBetton", "LOI-mln", "julesgayet"]
+    },
+    {
+      "nom": "Qualité",
+      "responsables": ["hicarrox1"],
+      "membres": ["hicarrox1", "tsacristan", "ProgrameurGentil"]
+    }
+  ]
+}

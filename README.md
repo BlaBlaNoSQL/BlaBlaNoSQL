@@ -41,7 +41,9 @@ L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réserva
 | Qualité et documentation | Qualité et documentation | Henzo, Léo, Thurian |
 
 Chaque PR est approuvée par le responsable du pôle de son auteur et par une personne du pôle Qualité
-([AGENTS.md](AGENTS.md) §2). **À compléter** : qui est responsable de chaque pôle qui compte plusieurs membres.
+([AGENTS.md](AGENTS.md) §2). Les responsables de chaque pôle et les identifiants GitHub des membres sont dans
+[`.github/poles.json`](.github/poles.json) : la relecture leur est demandée automatiquement
+([Relecture du pôle](docs/equipe/organisation-git.md#relecture-du-pôle)).
 
 ## Arborescence
 
