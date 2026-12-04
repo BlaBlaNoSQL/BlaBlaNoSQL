@@ -11,8 +11,8 @@ Pourquoi MongoDB et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 ## Règles
 
 - **Copie, jamais référence.** Un document de `trips_search` n'est écrit que par le consommateur des événements
-  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo` (issue #19).
-  Tout se reconstruit depuis Cassandra.
+  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo` (issue #19 ;
+  script à écrire, pas encore livré). Tout se reconstruit depuis Cassandra.
 - **La collection, sa validation et ses index viennent du script** `database/mongodb/trips-search.js`, lancé avec le
   compte root : modifier une validation demande des droits que le compte de l'API n'a pas.
 - **Replica set `rs0` d'un nœud**, initialisé par le contrôle de santé du service `mongodb`

@@ -32,7 +32,7 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 - `authenticate` vérifie à chaque requête protégée `jwt:revoked:<jti>` et `jwt:revoked-before:<user_id>` (`iat` antérieur à la date : 401), avec un délai court (environ 500 ms). Le refresh vérifie aussi `jwt:revoked-before` : la valeur de `jwt:refresh:<jti>` contient `issued_at`.
 - Un compte supprimé ou banni perd donc son accès à la requête suivante, sans attendre les 15 minutes du jeton. Pour qu'il ne puisse pas se reconnecter, le compte porte un statut (`status` : `active` ou `banned`), lu à la connexion après la vérification du mot de passe : `banned` donne 403. Ce champ est dans `users_by_email`, la table lue à la connexion (voir `docs/bases/cassandra.md`).
 - Redis ne répond pas : les routes derrière `authenticate`, la connexion, le refresh et la déconnexion répondent 503, jamais acceptées par défaut. Les routes publiques sans `authenticate` (`GET /health`, recherche, détail d'un trajet, `nearby`, avis publics) ne lisent pas ces clés et peuvent continuer de répondre. Le mode dégradé de `docs/bases/seconde-base.md` ne peut donc concerner que ces routes publiques : la vérification du jeton ne se dégrade jamais.
-- Redis doit être en `noeviction` : s'il est plein, les écritures échouent au lieu d'effacer des clés de sécurité. C'est un prérequis, pas un fait : `docker-compose.yml` et `docs/bases/redis.md` utilisent aujourd'hui `volatile-lru` sur `develop`, et le changement est dans la PR #48, pas encore fusionnée (voir Dépendances). Tant qu'il n'est pas fusionné, une révocation peut être évincée et le jeton redevenir valide. Les clés `jwt:revoked:*`, `jwt:revoked-before:*`, `jwt:refresh:*` et `jwt:refresh-used:*` ne se reconstruisent pas depuis Cassandra.
+- Redis doit être en `noeviction` : s'il est plein, les écritures échouent au lieu d'effacer des clés de sécurité. C'est appliqué : `docker-compose.yml` et `docs/bases/redis.md` utilisent `noeviction`. Les clés `jwt:revoked:*`, `jwt:revoked-before:*`, `jwt:refresh:*` et `jwt:refresh-used:*` ne se reconstruisent pas depuis Cassandra.
 
 ## Mots de passe et connexion
 
@@ -80,7 +80,7 @@ _Décision :_ il n'y a pas de rôle « simulateur ». Le simulateur est une fonc
 
 ## Codes d'erreur
 
-Format commun du contrat d'API : `{ "error": { "code": "...", "message": "..." } }`, avec un `code` en majuscules (par exemple `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `TOO_MANY_REQUESTS`, `SERVICE_UNAVAILABLE`). Les middlewares lèvent une erreur typée, seul `errorHandler` répond.
+Format commun du contrat d'API : `{ "error": { "code": "...", "message": "..." } }`, avec un `code` en majuscules (par exemple `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `TOO_MANY_REQUESTS`, `SERVICE_UNAVAILABLE`). `SERVICE_UNAVAILABLE` est levé par `utils/withCassandra.js` et `utils/withRedis.js` quand une base ne répond pas. Les middlewares lèvent une erreur typée, seul `errorHandler` répond.
 
 | Code | Cas                                                                |
 | ---- | ------------------------------------------------------------------ |
@@ -125,11 +125,9 @@ Points où ce document s'appuie sur des décisions à reporter dans d'autres fic
 
 | Fichier                                                            | À faire                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backend/app.js` (CORS) et `frontend/src/services/apiClient.js`    | `credentials: true` côté CORS avec origine explicite ; `credentials: "include"` côté front                                                                                                                                                   |
-| `docs/bases/redis.md`, `docker-compose.yml` | Passer à `noeviction` (prérequis, PR #48). Ajouter `login:attempts:email:<email_hmac>` (à la place de `login:attempts:user:<user_id>`), `jwt:revoked-before:<user_id>` et `jwt:refresh-used:<jti>`, avec leurs durées de vie                                                            |
+| `backend/app.js` (CORS) et `frontend/src/services/apiClient.js`    | `credentials: true` côté CORS avec origine explicite (prévu, pas encore branché dans `app.js`) ; `credentials: "include"` côté front (fait pour la connexion et la déconnexion)                                                              |
 | `docs/bases/cassandra.md` | Préciser qu'un changement de rôle n'est pas prévu en v0.x (le statut du compte est ajouté, dans `users_by_email`) |
 | `decisions.md` | Ajouter les décisions du 2 décembre : refresh de 7 jours avec rotation, cookie `httpOnly`, `GET /trips/live` en admin, `GET /stats/routes` en connecté |
-| PR #48 | Mêmes accès pour `live` et `stats` s'ils y sont écrits ; le réglage `noeviction` doit y être fusionné avant que ce document le présente comme appliqué |
 
 ## Limites connues
 

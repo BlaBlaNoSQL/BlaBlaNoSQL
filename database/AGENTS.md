@@ -25,10 +25,10 @@ Références : [docs/bases/cassandra.md](../docs/bases/cassandra.md) (requêtes 
 
 ## 2. Seconde base
 
-- Tant que [docs/bases/seconde-base.md](../docs/bases/seconde-base.md) n'a pas de décision, **ne rien coder qui en dépende**.
+- Redis et MongoDB sont retenus (décision du 27/11/2026, voir [docs/bases/seconde-base.md](../docs/bases/seconde-base.md)).
 - Le choix se justifie selon les 7 critères du sujet : volumétrie, performance, temps réel, modèle de données, cohérence,
   disponibilité, complexité des requêtes.
-- Une fois choisie : mêmes règles (accès dans les models du back uniquement, requêtes paramétrées, connexion dans la
+- Mêmes règles que pour Cassandra (accès dans les models du back uniquement, requêtes paramétrées, connexion dans la
   configuration), et la synchronisation avec Cassandra est documentée avant le code.
 
 ## 3. Sécurité

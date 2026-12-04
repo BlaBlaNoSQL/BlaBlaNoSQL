@@ -66,7 +66,8 @@ personne est renvoyée vers `/connexion`, puis revient sur la page demandée apr
 « Se déconnecter » du profil. Le rôle n'est utilisé que pour l'affichage : l'API fait la vraie vérification.
 
 Le jeton d'accès vit **en mémoire** (`AuthProvider`), jamais dans `localStorage` : recharger la page termine la session,
-tant que le renouvellement du jeton (`POST /auth/refresh`) n'est pas décidé côté API.
+tant que le renouvellement du jeton (`POST /auth/refresh`, décidé dans [../docs/securite/jwt.md](../docs/securite/jwt.md))
+n'est pas livré par l'API ni appelé par le front.
 
 **À confirmer par le pôle API** : le contrat [../docs/api/api-rest.md](../docs/api/api-rest.md) ne décrit pas le corps des
 requêtes ni des réponses d'authentification. Le front lit et envoie, pour l'instant, les formes suivantes (proposition,
@@ -83,7 +84,7 @@ connues du seul `src/services/auth.service.js`) :
 envoyés avec `credentials: "include"` pour le cookie de refresh ([../docs/securite/jwt.md](../docs/securite/jwt.md)) : l'API
 doit donc autoriser l'origine du front avec les identifiants (CORS).
 
-**Authentification simulée** : avec `VITE_USE_MOCK_AUTH=true` (à ajouter au `.env` de la racine, puis relancer
+**Authentification simulée** : avec `VITE_USE_MOCK_AUTH=true` (à passer à `true` dans le `.env` de la racine, puis relancer
 `npm run dev`), `src/services/auth.mock.js` répond à la place de l'API, avec les mêmes formes et les mêmes erreurs. Compte de
 démonstration : `camille.martin@exemple.fr` / `motdepasse` ; les comptes créés par l'inscription n'existent qu'en mémoire.
 Il n'est actif qu'avec `npm run dev` : un build de production ne l'embarque jamais, même avec la variable à `true`.
@@ -121,7 +122,8 @@ Pour un appel à l'API :
 1. Une fonction dans `src/services/<domaine>.service.js`, qui passe par `request()` de `apiClient.js` (adresse, délai
    de 8 s, et plus tard le jeton). C'est le seul fichier qui connaît la forme de la réponse.
 2. Un hook dans `src/hooks/` qui expose les trois états (chargement, erreur, succès), sur le modèle de `useHealth`.
-3. Les erreurs arrivent en `ApiError`, avec un `code` (`NETWORK_ERROR`, `TIMEOUT`, `HTTP_ERROR` ou celui envoyé par
+3. Les erreurs arrivent en `ApiError`, avec un `code` (`API_URL_MISSING`, `NETWORK_ERROR`, `TIMEOUT`, `HTTP_ERROR`, `INVALID_RESPONSE`,
+   `REGISTERED_LOGIN_FAILED` ou celui envoyé par
    l'API) : c'est l'écran qui choisit le message en français à partir de ce code.
 
 ## Règles

@@ -1,8 +1,8 @@
 # Socle de l'API
 
-Ce document décrit le code de base de `backend/`. Il ne contient encore aucune route métier, seulement ce dont les routes
-auront besoin : configuration, connexion aux trois bases, CORS, format des erreurs, un model factice pour les trajets, et
-les outils de test et de style.
+Ce document décrit le code de base de `backend/`, celui dont toutes les routes ont besoin : configuration, connexion aux
+trois bases, CORS, format des erreurs, un model factice pour les trajets, et les outils de test et de style. Routes livrées : `GET /api/health`, et `POST /api/auth/register`, `POST /api/auth/login`,
+`GET /api/auth/me` (voir [api-rest.md](api-rest.md) et [securite/jwt.md](../securite/jwt.md)).
 
 Pour lancer l'API : [backend/README.md](../../backend/README.md). Pour les règles de code (couches, nommage, tests) :
 [backend/AGENTS.md](../../backend/AGENTS.md). Pour les routes prévues : [api-rest.md](api-rest.md).
@@ -34,6 +34,8 @@ Elles sont toutes dans [.env.example](../../.env.example).
 | `CASSANDRA_CONTACT_POINTS` | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
 | `CASSANDRA_LOCAL_DC`       | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
 | `CASSANDRA_KEYSPACE`       | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
+| `CASSANDRA_USER`           | `config/cassandra.js` | Échec de la connexion à Cassandra (`AuthenticationError`) |
+| `CASSANDRA_PASSWORD`       | `config/cassandra.js` | Échec de la connexion à Cassandra (`AuthenticationError`) |
 | `REDIS_URL`                | `config/redis.js`     | Échec de la connexion à Redis                          |
 | `MONGODB_URI`              | `config/mongodb.js`   | Échec de la connexion à MongoDB                        |
 | `MONGODB_DB`               | `config/mongodb.js`   | Échec de la connexion à MongoDB                        |
@@ -122,6 +124,13 @@ throw new AppError(404, "TRIP_NOT_FOUND", "Trip not found");
 | `code`    | Code fixe en majuscules, lu par le front pour savoir quoi afficher      |
 | `message` | Texte envoyé tel quel au client : jamais de détail interne ni de secret |
 
+`AppError` propose des fabriques : `badRequest`, `validation`, `unauthorized`, `forbidden`, `notFound`, `conflict` et
+`tooManyRequests`. Les codes communs sont dans `ErrorCodes` (`BAD_REQUEST`, `VALIDATION_ERROR`, `UNAUTHORIZED`,
+`FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_REQUESTS`, `INTERNAL_ERROR`). Un quatrième
+paramètre facultatif, `details`, est renvoyé dans `error.details` (liste des champs invalides, par exemple). Le code
+`SERVICE_UNAVAILABLE` (503) n'a pas de fabrique : il est levé par `utils/withCassandra.js` (Cassandra injoignable) et
+`utils/withRedis.js` (Redis injoignable ou plus lent que 500 ms, pour les vérifications de sécurité).
+
 Express 5 transmet aussi les erreurs des fonctions `async` : un `throw` ou une promesse rejetée dans un controller arrive
 au gestionnaire d'erreurs, sans `try/catch` ni `next(err)`.
 
@@ -132,7 +141,8 @@ au gestionnaire d'erreurs, sans `try/catch` ni `next(err)`.
 | Erreur reçue                                              | Statut            | `code`            |
 | --------------------------------------------------------- | ----------------- | ----------------- |
 | `AppError`                                                | celui de l'erreur | celui de l'erreur |
-| Erreur d'Express en 4xx : JSON mal formé, corps trop gros | celui d'Express   | `BAD_REQUEST`     |
+| Erreur d'Express en 4xx : JSON mal formé                  | celui d'Express   | `BAD_REQUEST`     |
+| Corps de requête trop gros                                | 413               | `PAYLOAD_TOO_LARGE` |
 | Toute autre erreur (bug, base injoignable…)               | 500               | `INTERNAL_ERROR`  |
 
 Pour une erreur 500, le message envoyé est toujours `Internal server error`. L'erreur complète n'est affichée que dans la
@@ -142,8 +152,10 @@ Une route inconnue renvoie 404, `NOT_FOUND`, `Route not found`.
 
 ## Ajouter une ressource
 
-Les dossiers `routes/`, `controllers/` et `services/` sont vides pour l'instant. Une ressource s'ajoute en suivant les
-couches de [backend/AGENTS.md](../../backend/AGENTS.md), puis son routeur se monte dans `app.js`, **avant** le 404 :
+Les dossiers `routes/`, `controllers/` et `services/` contiennent pour l'instant les ressources `health` et `auth`
+(`*.routes.js`, `*.controller.js`, `*.service.js`), plus `token.service.js` et `position.service.js`. Une ressource
+s'ajoute en suivant ce modèle et les couches de [backend/AGENTS.md](../../backend/AGENTS.md), puis son routeur se monte dans
+`app.js`, **avant** le 404 :
 
 ```js
 app.use("/api/trips", tripRoutes);
@@ -180,6 +192,22 @@ Le second trajet (Limoges → Paris) a `seatsLeft: 0`, pour tester le cas d'un t
 
 Les champs sont en camelCase, comme le contrat actuel. La casse définitive reste à décider (voir [AGENTS.md](../../AGENTS.md)).
 
+## Autres models
+
+En plus du model factice des trajets, `models/` contient :
+
+| Fichier                         | Rôle                                                                                                  |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `models/health.model.js`        | Une requête légère par base (Q0 de [requetes.md](../bases/requetes.md)), utilisée par `GET /api/health` |
+| `models/user.model.js`          | Comptes dans Cassandra (`users`, `users_by_email`), utilisé par les routes `/api/auth`                 |
+| `models/loginAttempt.model.js`  | Compteurs de tentatives de connexion par IP et par e-mail haché ([redis.md](../bases/redis.md))        |
+| `models/tokenRevocation.model.js` | Révocation des jetons d'accès (`jwt:revoked`, `jwt:revoked-before`)                                  |
+| `models/position.model.js`      | Dernière position d'un trajet, carte des trajets en circulation, canal en direct                       |
+
+`services/position.service.js` calcule la progression d'un trajet le long de son itinéraire (`buildRoute`,
+`computeProgress`, `distanceMeters`) : voir « Pour le pôle API » dans [requetes.md](../bases/requetes.md). Le client
+Pub/Sub de Redis (`getRedisSubscriber`, `config/redis.js`) est décrit dans [redis.md](../bases/redis.md).
+
 ## Tests
 
 `npm test` lance le runner natif `node:test` sur `backend/tests/`, rangé comme le reste du code. Aucun test ne se connecte
@@ -191,6 +219,18 @@ Les champs sont en camelCase, comme le contrat actuel. La casse définitive rest
 | `tests/config/database.test.js`   | Une base en échec n'empêche pas les autres de se connecter, et l'échec est affiché       |
 | `tests/config/env.test.js`        | `requireEnv` renvoie la valeur, ou lève une erreur si elle manque ou est vide            |
 | `tests/models/trip.model.test.js` | Recherche par id, id inconnu, copies des données                                         |
+| `tests/errorHandler.test.js`      | `AppError`, format des erreurs : détails, 413, 500, route inconnue                       |
+| `tests/config/redis.test.js`      | Connexion Pub/Sub de Redis (`getRedisSubscriber`), avec un faux client                   |
+| `tests/models/health.model.test.js` | Une requête légère par base, refus si la base n'est pas connectée                      |
+| `tests/models/loginAttempt.model.test.js` | Compteurs de connexion par IP et par e-mail haché                                |
+| `tests/models/position.model.test.js` | Script d'écriture de la position, lecture, retrait de la carte, purge                |
+| `tests/models/tokenRevocation.model.test.js` | Révocation d'un jeton et de tous les jetons d'un utilisateur                  |
+| `tests/services/health.service.test.js` | État de chaque base, base muette `down`, résultat gardé 5 s                        |
+| `tests/services/position.service.test.js` | Distance, itinéraire, progression qui ne recule jamais                           |
+
+Les tests de l'authentification (`tests/middlewares/`, `tests/services/auth.service.test.js`,
+`tests/services/token.service.test.js`, `tests/models/user.model.test.js`) et de `tests/utils/` (`withCassandra`,
+`withRedis`) sont arrivés avec les routes `/api/auth`.
 
 Deux techniques à réutiliser :
 
