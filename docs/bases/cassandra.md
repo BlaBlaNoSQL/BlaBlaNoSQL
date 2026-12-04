@@ -44,10 +44,11 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 |---|---|---|---|
 | users | user_id | | email, pending_email, role, first_name, last_name, created_at |
 | users_by_email | email | | user_id, password_hash, role, status |
-| trips | trip_id | | driver_id, origin, destination, departure_time, price, seats_total, seats_left, status |
-| trips_by_route_date | (origin_city, destination_city, day) | departure_time ASC, trip_id | driver_id, price, seats_left, driver_rating |
-| trips_by_driver | driver_id | departure_time DESC, trip_id | origin, destination, status |
-| bookings_by_trip | trip_id | user_id | seats, status, created_at |
+| trips | trip_id | | driver_id, villes et coordonnées de départ et d'arrivée, departure_time, price, seats_total, seats_left, status, options |
+| trips_by_route_date | (origin_key, destination_key, day) | departure_time ASC, trip_id | origin_city, destination_city, driver_id, price, seats_left |
+| trips_by_driver | driver_id | departure_time DESC, trip_id | origin_city, destination_city, price, seats_total, seats_left, status |
+| bookings | booking_id | | trip_id, user_id, seats, status, created_at |
+| bookings_by_trip | trip_id | user_id | booking_id, first_name, last_name, seats, status, created_at |
 | bookings_by_user | user_id | created_at DESC, booking_id | trip_id, seats, status |
 | reviews_by_user | target_user_id | created_at DESC, review_id | author_id, trip_id, rating, comment, author_role |
 | positions_by_trip | (trip_id, day) | ts DESC | lat, lon, speed |
@@ -152,6 +153,138 @@ donc jamais de ligne `users_by_email` que `users` ne connaît pas, ni d'email r�
   réplicas tous DC confondus, donc elle est refusée si le lien entre DC est coupé. L'unicité de l'email prime, et les
   inscriptions sont rares. Sur un seul DC, les deux niveaux sont équivalents.
 
+### Trajets et réservations
+
+Tables de la v0.3, prêtes pour l'API. Les numéros de requête sont ceux de [requetes.md](requetes.md).
+
+| Table | Requête servie | Clé de partition | Clustering |
+|---|---|---|---|
+| `trips` | Q7 détail d'un trajet ; référence des places (Q13, Q14) | `trip_id` | |
+| `trips_by_route_date` | Q10 recherche par départ, arrivée et date (repli si MongoDB est indisponible) | `(origin_key, destination_key, day)` | `departure_time ASC, trip_id` |
+| `trips_by_driver` | Q9 mes trajets publiés | `driver_id` | `departure_time DESC, trip_id` |
+| `bookings` | Q14 annuler par identifiant | `booking_id` | |
+| `bookings_by_trip` | Q16 passagers d'un trajet ; Q13 une seule réservation par passager | `trip_id` | `user_id` |
+| `bookings_by_user` | Q15 mes réservations | `user_id` | `created_at DESC, booking_id` |
+
+Aucune de ces requêtes n'a besoin d'`ALLOW FILTERING` ni d'index secondaire : chacune lit une seule partition, désignée
+par sa clé complète. Q16 ne renvoie que les réservations `confirmed`, mais `status` n'est pas dans la clé de
+`bookings_by_trip` : elle lit toute la partition du trajet et l'API filtre `status` (un `WHERE … AND status = ?` serait
+refusé sans `ALLOW FILTERING`).
+
+#### Colonnes
+
+| Table | Colonne | Type | Rôle |
+|---|---|---|---|
+| trips | trip_id | uuid | Clé de partition |
+| trips | driver_id | uuid | Conducteur (`isOwner`) |
+| trips | origin_city, destination_city | text | Nom affiché (« Saint-Étienne ») |
+| trips | origin_key, destination_key | text | Nom normalisé, pour retrouver les lignes de `trips_by_route_date` |
+| trips | origin_lat, origin_lon, destination_lat, destination_lon | double | Coordonnées (WGS 84) : recherche autour d'un point (MongoDB), progression du trajet |
+| trips | departure_time | timestamp | Départ, en UTC |
+| trips | price | decimal | Prix par place, en euros. Le driver le renvoie en `BigDecimal` : l'API le convertit en nombre avant MongoDB (`trips_search`) et avant la réponse JSON |
+| trips | seats_total | int | Places proposées |
+| trips | seats_left | int | Places restantes, **modifié seulement par transaction légère** |
+| trips | status | text | `planned`, `in_progress`, `done` ou `cancelled` (valeurs proposées au pôle API) |
+| trips | pets, smoking | boolean | Options du trajet |
+| trips | luggage | text | `small`, `medium` ou `large` |
+| trips | created_at | timestamp | |
+| trips_by_route_date | origin_key, destination_key | text | Partition, avec `day` |
+| trips_by_route_date | day | date | Jour du départ **à l'heure de Paris** (`Europe/Paris`), celui que l'utilisateur cherche |
+| trips_by_route_date | departure_time, trip_id | timestamp, uuid | Tri par heure de départ ; `trip_id` départage deux départs à la même heure |
+| trips_by_route_date | origin_city, destination_city, driver_id, price, seats_left | | Copie pour la liste de résultats |
+| trips_by_driver | driver_id | uuid | Partition |
+| trips_by_driver | departure_time, trip_id | timestamp, uuid | Du plus récent au plus ancien |
+| trips_by_driver | origin_city, destination_city, price, seats_total, seats_left, status | | Copie pour la liste |
+| bookings | booking_id | uuid | Clé de partition |
+| bookings | trip_id, user_id | uuid | Trajet et passager (propriétaire de la réservation) |
+| bookings | seats | int | Places réservées (1 ou plus) |
+| bookings | status | text | `confirmed` ou `cancelled`, **modifié seulement par transaction légère** |
+| bookings | created_at | timestamp | |
+| bookings_by_trip | trip_id, user_id | uuid | Partition et clustering : une ligne par passager et par trajet |
+| bookings_by_trip | booking_id | uuid | Réservation en cours de ce passager |
+| bookings_by_trip | first_name, last_name | text | Prénom et nom du passager, copiés de `users` (même format), affichés au conducteur (Q16 ne renvoie pas l'e-mail) |
+| bookings_by_trip | seats | int | |
+| bookings_by_trip | status | text | `pending`, `confirmed` ou `cancelled`, **modifié seulement par transaction légère** |
+| bookings_by_trip | created_at | timestamp | |
+| bookings_by_user | user_id | uuid | Partition |
+| bookings_by_user | created_at, booking_id | timestamp, uuid | De la plus récente à la plus ancienne |
+| bookings_by_user | trip_id, seats, status | | |
+
+#### Choix du modèle
+
+- **Places restantes : transaction légère** sur `trips.seats_left` (décision du 04/12/2026). Une réservation de `n`
+  places fait `UPDATE trips SET seats_left = ? IF seats_left = ? AND status = 'planned'` avec la valeur lue moins `n`,
+  refusée (409) si la valeur lue est inférieure à `n` ou si le trajet n'est plus `planned` (annulé, en cours, terminé),
+  et un nouvel essai si une autre réservation est passée entre-temps. Un compteur Cassandra a été écarté : il ne peut pas être conditionnel (pas de `IF seats_left >= ?`), donc deux réservations simultanées de la
+  dernière place passeraient toutes les deux. La transaction légère ne verrouille que la ligne du trajet : la
+  contention se limite aux passagers d'un même trajet.
+- **Plusieurs places par réservation** (`seats`, 1 par défaut), mais **une seule réservation active par passager et par
+  trajet** : c'est la clé `(trip_id, user_id)` de `bookings_by_trip`, réclamée par `IF NOT EXISTS` (Q13, étape 1).
+- **`bookings`, partition `booking_id`** : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il
+  faudrait parcourir les partitions.
+- **Villes normalisées dans la clé** : `origin_key` et `destination_key` sont calculées par l'API, sur le nom affiché :
+  suppression des espaces au début et à la fin, minuscules, accents retirés, puis chaque suite de caractères autres que
+  lettres et chiffres remplacée par un tiret (« Saint-Étienne » et « saint etienne » donnent `saint-etienne`). Sans
+  cela, une recherche qui n'a pas la même casse ou les mêmes accents que la publication tomberait sur une autre partition.
+  La même fonction sert à la publication et à la recherche.
+- **`day` à l'heure de Paris** : un départ le 18/12 à 0 h 30 (heure de Paris) est le 17/12 à 23 h 30 en UTC ; il doit
+  sortir dans la recherche du 18/12.
+- **Partitions bornées** : `trips_by_route_date` ne garde qu'un axe et un jour. Un axe très demandé (Paris → Lyon un
+  vendredi) donne une partition chaude mais de taille raisonnable ; si besoin, découper encore par tranche horaire.
+  `trips_by_driver`, `bookings_by_user` et `bookings_by_trip` grandissent avec l'activité d'une personne ou d'un trajet,
+  soit quelques centaines à quelques milliers de lignes : elles sont lues par page (`pageState` du driver).
+- **Pas de note du conducteur dans `trips_by_route_date`** : il faudrait la réécrire dans tous ses trajets à chaque
+  avis. La note et les filtres secondaires (prix, places, note) sont servis par la copie MongoDB `trips_search` ; la
+  table Cassandra n'est que la recherche de repli.
+- **Coordonnées et options dans `trips`** : la copie MongoDB (recherche autour d'un point, filtres sur les options) doit
+  pouvoir se reconstruire entièrement depuis Cassandra (script de réindexation à créer dans `scripts/`).
+- **`bookings_by_user` ne recopie pas le trajet** (villes, date) : la liste « Mes réservations » lit ensuite `trips` par
+  `trip_id`, une lecture par partition, en parallèle, pour une page de résultats. Recopier le trajet obligerait à
+  réécrire chaque réservation à chaque modification du trajet.
+- **Compaction** : `LeveledCompactionStrategy` pour `trips` et `bookings`, lues bien plus souvent qu'écrites ; stratégie
+  par défaut pour les autres.
+
+#### Écritures (à appliquer par le pôle API)
+
+Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md](requetes.md). Ce qui s'y ajoute :
+
+- **Règle de [requetes.md](requetes.md)** : une colonne modifiée par transaction légère l'est toujours par transaction
+  légère. Ici : `bookings.status`, `bookings_by_trip.status`, et **toute écriture sur `trips` après sa création**
+  (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
+  supprimé, voir Q8).
+- **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
+  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`.
+- **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
+  `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
+  réservation ne peut viser sa ligne.
+- **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
+  1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
+     `UPDATE trips SET … IF EXISTS`, ou, si `seats_total` change, `UPDATE trips SET seats_total = ?, seats_left = ?, …
+     IF seats_left = ? AND seats_total = ?` (le nombre de places restantes bouge de la même différence ; refus si des
+     places déjà réservées n'y tiennent plus). La condition porte sur les deux valeurs lues : avec `seats_left` seul,
+     deux modifications concurrentes appliqueraient chacune leur différence à partir du même `seats_total`, et une place
+     réservée entre les deux ne serait plus comptée. Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
+     et l'écriture ne peut donc pas être annulée par une modification ;
+  2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
+     `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
+     l'ancienne ligne et écrire la nouvelle dans le même `BATCH`, **pour les deux copies** (un `UPDATE` laisserait
+     l'ancienne ligne, et le trajet apparaîtrait deux fois).
+- **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF EXISTS` d'abord (une réservation qui arrive après est
+  refusée par sa condition sur `seats_left`), puis un `BATCH` logué sur les deux copies. Les réservations du trajet
+  restent pour l'historique ; leur statut est géré par l'API.
+- **Q14 sur un trajet supprimé** : l'annulation de la réservation est appliquée, puis l'étape qui rend les places
+  (`UPDATE trips … IF seats_left = ?`) ne l'est pas, car la ligne `trips` n'existe plus (aucune valeur à lire). L'API
+  passe alors cette étape **sans nouvel essai** et termine l'annulation : il n'y a plus de places à rendre.
+- **Copies de `seats_left`** (`trips_by_route_date`, `trips_by_driver`) : écrites simplement après chaque transaction
+  légère sur `trips`, avec la valeur qu'elle a fixée. Deux écritures simultanées (réservations de plusieurs places,
+  annulations, Q8) peuvent écrire leurs copies dans le désordre : l'écart avec `trips` peut alors dépasser une place, et
+  il reste jusqu'à la prochaine écriture sur ce trajet (par exemple 2 places affichées sur un trajet complet). C'est
+  accepté : ces tables servent l'affichage (Q10 est lue en `LOCAL_ONE`), la réservation revérifie toujours
+  `trips.seats_left` (409 si le trajet est complet), et le script de réindexation à créer peut recopier les valeurs de
+  `trips`.
+- **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
+  légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
+
 ## Données de démo
 
 Comptes de démonstration, un par rôle, plus un compte banni, chargés par
@@ -181,7 +314,7 @@ l'état de départ, supprimer ce compte (voir « Écritures ») puis relancer le
 ## Choix à documenter
 
 - Positions : la partition `(trip_id, day)` borne la taille des partitions ; TTL éventuel pour limiter l'historique.
-- Places restantes : `seats_left` mis à jour avec une transaction légère (`IF seats_left > 0`) ou compteur séparé. Décision à prendre.
+- Places restantes : **transaction légère** sur `trips.seats_left`, décidé le 04/12/2026 (voir « Trajets et réservations »).
 - Recherche multicritère (prix, note, rayon) : servie par la copie MongoDB `trips_search` (voir [architecture/analyse-bdd.md](../architecture/analyse-bdd.md)) ; `trips_by_route_date` reste la recherche de repli si MongoDB est indisponible.
 - Cohérence : `LOCAL_QUORUM` pour réservations et utilisateurs, `ONE` pour positions.
 - Volumétrie cible et jeu de données : à renseigner (source open data / génération), script d'import dans `scripts/`, seed dans `database/`.

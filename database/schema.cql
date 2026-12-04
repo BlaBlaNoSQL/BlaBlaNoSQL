@@ -35,6 +35,101 @@ CREATE TABLE IF NOT EXISTS blablanosql.users_by_email (
   PRIMARY KEY (email)
 ) WITH compaction = {'class': 'LeveledCompactionStrategy'};
 
+-- Q7: trip detail. Reference row of a trip, and of its remaining seats.
+-- After creation, every write to this table is a lightweight transaction (seats_left and status
+-- are read by the booking condition) (docs/bases/cassandra.md, "Trajets et réservations").
+-- origin_key / destination_key: normalized city names, to find the trips_by_route_date row.
+CREATE TABLE IF NOT EXISTS blablanosql.trips (
+  trip_id uuid,
+  driver_id uuid,
+  origin_city text,
+  origin_key text,
+  origin_lat double,
+  origin_lon double,
+  destination_city text,
+  destination_key text,
+  destination_lat double,
+  destination_lon double,
+  departure_time timestamp,
+  price decimal,
+  seats_total int,
+  seats_left int,
+  status text,
+  pets boolean,
+  smoking boolean,
+  luggage text,
+  created_at timestamp,
+  PRIMARY KEY (trip_id)
+) WITH compaction = {'class': 'LeveledCompactionStrategy'};
+
+-- Q10: search by departure city, arrival city and day (fallback when MongoDB is down).
+-- day is the departure date in Europe/Paris time. seats_left is a display copy.
+CREATE TABLE IF NOT EXISTS blablanosql.trips_by_route_date (
+  origin_key text,
+  destination_key text,
+  day date,
+  departure_time timestamp,
+  trip_id uuid,
+  origin_city text,
+  destination_city text,
+  driver_id uuid,
+  price decimal,
+  seats_left int,
+  PRIMARY KEY ((origin_key, destination_key, day), departure_time, trip_id)
+) WITH CLUSTERING ORDER BY (departure_time ASC, trip_id ASC);
+
+-- Q9: trips published by a driver, most recent first.
+CREATE TABLE IF NOT EXISTS blablanosql.trips_by_driver (
+  driver_id uuid,
+  departure_time timestamp,
+  trip_id uuid,
+  origin_city text,
+  destination_city text,
+  price decimal,
+  seats_total int,
+  seats_left int,
+  status text,
+  PRIMARY KEY (driver_id, departure_time, trip_id)
+) WITH CLUSTERING ORDER BY (departure_time DESC, trip_id ASC);
+
+-- Q14: a booking by its id (cancel). status ('confirmed', 'cancelled') is only changed by a
+-- lightweight transaction.
+CREATE TABLE IF NOT EXISTS blablanosql.bookings (
+  booking_id uuid,
+  trip_id uuid,
+  user_id uuid,
+  seats int,
+  status text,
+  created_at timestamp,
+  PRIMARY KEY (booking_id)
+) WITH compaction = {'class': 'LeveledCompactionStrategy'};
+
+-- Q16: passengers of a trip. One row per passenger and trip: Q13 claims it with IF NOT EXISTS,
+-- so a passenger cannot hold two bookings on the same trip. status ('pending', 'confirmed',
+-- 'cancelled') is only changed by a lightweight transaction.
+CREATE TABLE IF NOT EXISTS blablanosql.bookings_by_trip (
+  trip_id uuid,
+  user_id uuid,
+  booking_id uuid,
+  first_name text,
+  last_name text,
+  seats int,
+  status text,
+  created_at timestamp,
+  PRIMARY KEY (trip_id, user_id)
+);
+
+-- Q15: bookings of a passenger, most recent first. Trip details are read from trips.
+CREATE TABLE IF NOT EXISTS blablanosql.bookings_by_user (
+  user_id uuid,
+  created_at timestamp,
+  booking_id uuid,
+  trip_id uuid,
+  seats int,
+  status text,
+  PRIMARY KEY (user_id, created_at, booking_id)
+) WITH CLUSTERING ORDER BY (created_at DESC, booking_id ASC);
+
 -- Columns added after the first version of a table: CREATE TABLE IF NOT EXISTS leaves an
 -- existing table unchanged, so they are added here too, for databases created before.
 -- status: 'active' or 'banned', read at login (docs/securite/jwt.md).
