@@ -20,7 +20,7 @@ export async function withRedis(operation, timeoutMs = REDIS_TIMEOUT_MS) {
         return await Promise.race([operation(), timeout]);
     } catch (err) {
         console.error(`Redis: ${err.message}`);
-        throw new AppError(503, "SERVICE_UNAVAILABLE", "Service temporarily unavailable");
+        throw AppError.serviceUnavailable();
     } finally {
         clearTimeout(timer);
     }
