@@ -1,0 +1,26 @@
+.skipLink {
+    position: absolute;
+    z-index: 1;
+    top: 0.5rem;
+    left: 0.5rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-control);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    font-weight: 600;
+    /* Out of sight until it takes the focus */
+    transform: translateY(-200%);
+}
+
+.skipLink:focus {
+    transform: none;
+}
+
+.main {
+    flex: 1;
+}
+
+/* Focused by the skip link only: the outline around the whole page would say nothing */
+.main:focus {
+    outline: none;
+}

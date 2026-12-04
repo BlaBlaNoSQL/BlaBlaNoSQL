@@ -76,7 +76,7 @@ docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSA
 cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
 
 # 6. Frontend
-cd frontend && <COMMANDE_INSTALL> && <COMMANDE_START>
+cd frontend && npm ci && npm run dev    # http://localhost:5173
 ```
 
 ### Les bases en local
