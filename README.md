@@ -68,8 +68,9 @@ cp .env.example .env        # puis renseigner les valeurs
 # 3. Lancer les bases (Cassandra, Redis, MongoDB) et attendre qu'elles soient prêtes
 docker compose up -d --wait   # Cassandra met environ une minute à démarrer
 
-# 4. Initialiser le schéma et charger la démo
-<COMMANDE_SCHEMA_ET_SEED>
+# 4. Créer les tables Cassandra (rejouable), avec le compte d'administration
+docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/schema.cql'
+#    Jeu de données de démo : <COMMANDE_SEED>
 
 # 5. Backend
 cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
@@ -108,7 +109,8 @@ Règles de sécurité, comptes et sauvegardes : [docs/bases/securite.md](docs/ba
   ```
 
 - Arrêter : `docker compose down` (les données sont gardées). `docker compose down -v` **efface toutes les données** :
-  prendre un instantané Cassandra avant ([securite.md](docs/bases/securite.md), §4).
+  prendre un instantané Cassandra avant **et le copier hors du volume**, sinon il disparaît avec lui
+  ([securite.md](docs/bases/securite.md), §4).
 - Port déjà pris (un conteneur de TD, par exemple) : changer `CASSANDRA_PORT`, `REDIS_PORT` ou `MONGODB_PORT` dans `.env`,
   puis la connexion correspondante (`CASSANDRA_CONTACT_POINTS=127.0.0.1:<port>`, `REDIS_URL`, `MONGODB_URI`).
 

@@ -36,9 +36,15 @@ maintenance. **L'API n'utilise jamais le compte d'administration.**
 - Les comptes Cassandra et le keyspace sont créés par le service `cassandra-init` à chaque `docker compose up`, sans rien
   écraser. Le keyspace est créé avec une réplication locale d'un nœud (`'datacenter1': 1`) : les scripts `.cql` de
   `database/` créent les tables, avec `IF NOT EXISTS`, sans redéfinir le keyspace.
-- Les comptes MongoDB sont créés **au premier démarrage seulement** (volume vide). Changer un mot de passe MongoDB dans
-  `.env` ensuite ne change pas le compte : repartir d'un volume vide (`docker compose down -v`, voir §4) ou le modifier en
-  tant que `root`.
+- Les comptes MongoDB sont créés **au premier démarrage seulement** (volume vide).
+- **Changer un mot de passe de `.env`** :
+  - Redis et compte applicatif Cassandra : pris en compte au prochain `docker compose up -d --wait` (Redis relit ses
+    comptes à chaque démarrage, `cassandra-init` remet le compte applicatif à jour).
+  - Compte d'administration Cassandra et comptes MongoDB : créés une seule fois, ils ne suivent pas `.env`. Changer
+    d'abord le mot de passe dans la base, avec l'ancien (`ALTER ROLE … WITH PASSWORD` dans `cqlsh`,
+    `db.changeUserPassword()` dans `mongosh` en `root`), puis dans `.env`, puis `docker compose up -d --wait`. Sinon
+    `cassandra-init` attend 5 minutes puis échoue (« did not accept any login »), et l'API ou le contrôle de santé de
+    MongoDB ne se connectent plus. Pour MongoDB, repartir d'un volume vide marche aussi (§4).
 - **Limite connue de Cassandra** : le droit d'écriture (`MODIFY`) inclut `TRUNCATE`. Cassandra ne permet pas de séparer
   les deux. D'où la règle du §3 et l'instantané automatique du §4.
 
@@ -55,6 +61,14 @@ maintenance. **L'API n'utilise jamais le compte d'administration.**
   libre. Les noms et formats sont ceux de [redis.md](redis.md).
 - **Partout** : les identifiants de connexion viennent de `.env` ; ils ne sont jamais journalisés, ni renvoyés dans une
   réponse d'erreur. Une erreur de base renvoie un message générique au client et le détail dans les journaux du serveur.
+- **Connexion depuis l'API** (`backend/config/`), toujours avec les comptes applicatifs :
+  - Cassandra : l'authentification est obligatoire. Le client `cassandra-driver` reçoit
+    `authProvider: new cassandra.auth.PlainTextAuthProvider(CASSANDRA_USER, CASSANDRA_PASSWORD)`, en plus de
+    `contactPoints` (`CASSANDRA_CONTACT_POINTS`), `localDataCenter` (`CASSANDRA_LOCAL_DC`) et `keyspace`.
+  - Redis : `REDIS_URL` porte déjà le compte. `INFO` fait partie des commandes `@dangerous` refusées : l'état de Redis
+    (`GET /api/health`) se vérifie avec `PING`.
+  - MongoDB : `MONGODB_URI` porte le compte, `authSource` et `directConnection=true` (le replica set d'un nœud est déclaré
+    en `localhost`) ; les garder tels quels.
 
 ## 4. Ne pas perdre de données
 
@@ -71,7 +85,7 @@ reconstructibles ([analyse-bdd.md](../architecture/analyse-bdd.md), section 6).
 
 - `docker compose down` arrête les conteneurs **et garde les données**.
 - `docker compose down -v` **supprime les trois volumes, donc toutes les données**. À ne lancer que pour repartir d'une
-  base vide, après un instantané si les données comptent.
+  base vide, après un instantané **copié hors du volume** si les données comptent (voir plus bas).
 
 **Instantanés Cassandra** (une copie de toutes les tables, prise en une seconde) :
 

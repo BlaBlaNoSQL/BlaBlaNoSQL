@@ -39,7 +39,8 @@ Les règles complètes sont dans [docs/bases/securite.md](../docs/bases/securite
 - Aucun `TRUNCATE`, `DROP` ni `ALTER` dans le code de l'API : le schéma ne change que par les scripts `.cql`.
 - MongoDB : jamais un objet reçu de la requête comme filtre ; refuser les clés qui commencent par `$` ou contiennent un `.`.
 - Redis : noms de clés construits seulement à partir d'identifiants validés, selon [docs/bases/redis.md](../docs/bases/redis.md).
-- Instantané Cassandra (`nodetool snapshot`) avant tout changement de schéma, import massif ou `docker compose down -v`.
+- Instantané Cassandra (`nodetool snapshot`) avant tout changement de schéma, import massif ou `docker compose down -v`
+  (dans ce dernier cas, copié hors du volume : `down -v` l'efface aussi).
 
 ## 4. Données de démo
 

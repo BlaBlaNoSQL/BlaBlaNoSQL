@@ -24,7 +24,7 @@ Les heures sont celles du projet (16 h au total), comptées sur les séances de 
 
 | Version | Nom       | Ce qu'on peut faire dans l'application                                    | Échéance                      |
 | ------- | --------- | ------------------------------------------------------------------------- | ----------------------------- |
-| v0.1.0  | Socle     | Tout démarre : les deux bases, l'API, le site ; la CI est verte            | 04/12, fin de séance (h 7)    |
+| v0.1.0  | Socle     | Tout démarre : les trois bases, l'API, le site ; la CI est verte           | 04/12, fin de séance (h 7)    |
 | v0.2.0  | Comptes   | S'inscrire, se connecter, voir son profil ; les rôles sont appliqués       | 09/12, fin de séance (h 11)   |
 | v0.3.0  | Trajets   | Publier un trajet, le trouver par recherche multicritère, réserver         | h 13 (date à venir)           |
 | v0.4.0  | Complet   | Évaluations, géolocalisation simulée, jeu de démo : *release candidate*    | h 15 (date à venir)           |
@@ -34,13 +34,13 @@ Après v0.4.0, **plus aucune nouvelle fonctionnalité** : seulement des correcti
 
 ## v0.1.0 · Socle
 
-**Recette** : depuis un clone neuf, en suivant seulement le [README](../../README.md), on lance les deux bases, puis l'API :
-`GET /api/health` répond 200 avec l'état des deux bases. Le site s'ouvre et affiche cet état. La CI est verte sur `develop`.
+**Recette** : depuis un clone neuf, en suivant seulement le [README](../../README.md), on lance les trois bases (Cassandra, Redis,
+MongoDB), puis l'API : `GET /api/health` répond 200 avec l'état des trois bases. Le site s'ouvre et affiche cet état. La CI est verte sur `develop`.
 
 | Pôle                    | À livrer                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Bases de données        | Liste des requêtes de l'application (modélisation *query-first*) ; choix de la seconde base justifié sur les 7 critères dans [bases/seconde-base.md](../bases/seconde-base.md) ; keyspace et table des utilisateurs en script `.cql` rejouable ; lancement des deux bases documenté |
-| API                     | Projet Express dans `backend/` (lint, tests) avec les couches de [backend/AGENTS.md](../../backend/AGENTS.md) ; connexion aux deux bases ; `GET /api/health` ; gestionnaire d'erreurs au format commun |
+| Bases de données        | Liste des requêtes de l'application (modélisation *query-first*) ; choix de Redis (temps réel, cache) et de MongoDB (recherche, statistiques) justifié sur les 7 critères dans [bases/seconde-base.md](../bases/seconde-base.md) ; keyspace et table des utilisateurs en script `.cql` rejouable ; lancement des trois bases documenté |
+| API                     | Projet Express dans `backend/` (lint, tests) avec les couches de [backend/AGENTS.md](../../backend/AGENTS.md) ; connexion aux trois bases ; `GET /api/health` ; gestionnaire d'erreurs au format commun |
 | Sécurité JWT            | [securite/jwt.md](../securite/jwt.md) : les rôles, le contenu et la durée du jeton, le hachage des mots de passe, le tableau route × rôle |
 | React                   | Projet React dans `frontend/` (lint, build) ; navigation et mise en page responsive ; page d'accueil qui affiche l'état de l'API ; maquettes des écrans de v0.2 et v0.3 |
 | Qualité & documentation | CI qui vérifie `backend/` et `frontend/` ; README : installation et lancement ; recette de la version                   |
@@ -80,7 +80,7 @@ en une commande. **Les recettes de v0.1 à v0.3 passent toujours.**
 
 | Pôle                    | À livrer                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Bases de données        | Tables des évaluations ; positions dans la base choisie pour le temps réel ; jeu de données de démo complet, avec sa source et sa licence |
+| Bases de données        | Tables des évaluations ; positions dans Redis (temps réel) ; jeu de données de démo complet, avec sa source et sa licence |
 | API                     | Routes des évaluations ; simulateur de positions, transmis au front selon la méthode choisie (interrogation régulière ou WebSocket, [AGENTS.md](../../AGENTS.md) §7) |
 | Sécurité JWT            | On ne note qu'un trajet auquel on a participé, une seule fois ; seuls les participants suivent la position d'un trajet  |
 | React                   | Notation, note moyenne sur le profil, suivi du trajet en direct                                                          |
@@ -94,7 +94,7 @@ place (voir [docs/README.md](../README.md), « Ce qui est attendu au rendu »).
 | Pôle                    | À livrer                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Tous les pôles          | Corrections des défauts relevés en recette ; tiroir de `docs/` du pôle à jour et relu                                    |
-| Bases de données        | Schéma des bases ; justification de la seconde base finalisée                                                           |
+| Bases de données        | Schéma des trois bases ; justification de Redis et de MongoDB finalisée                                                           |
 | API                     | Documentation de l'API complète, conforme aux routes livrées                                                            |
 | Qualité & documentation | README final ; scénario de démo de la soutenance ; vérification de l'historique Git                                     |
 
