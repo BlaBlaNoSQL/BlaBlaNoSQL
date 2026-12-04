@@ -30,8 +30,8 @@ maintenance. **L'API n'utilise jamais le compte d'administration.**
 | Cassandra | `CASSANDRA_USER` (API)                  | Lire et écrire dans le keyspace `CASSANDRA_KEYSPACE`         | Créer, modifier ou supprimer une table ou un keyspace ; gérer les comptes ; lire un autre keyspace |
 | Cassandra | `CASSANDRA_ADMIN_USER`                  | Tout (superutilisateur) : scripts `.cql`, maintenance        | —                                                               |
 | Redis     | `REDIS_USER` (API)                      | Toutes les commandes de données (chaînes, hash, Streams, `GEO`, Pub/Sub…) | Commandes `@dangerous` ; l'utilisateur `default` est désactivé |
-| MongoDB   | `MONGODB_USER` (API)                    | Lire et écrire dans la base `MONGODB_DB`, créer ses index    | Toucher une autre base ; gérer les comptes ; arrêter le serveur |
-| MongoDB   | `MONGODB_ROOT_USER`                     | Tout (administration)                                        | —                                                               |
+| MongoDB   | `MONGODB_USER` (API)                    | Lire et écrire dans la base `MONGODB_DB` (rôle `readWrite`)  | Toucher une autre base ; gérer les comptes ; changer une validation ; arrêter le serveur |
+| MongoDB   | `MONGODB_ROOT_USER`                     | Tout (administration) : scripts de `database/mongodb/`       | —                                                               |
 
 - Les comptes Cassandra et le keyspace sont créés par le service `cassandra-init` à chaque `docker compose up`, sans rien
   écraser. Le keyspace est créé avec une réplication locale d'un nœud (`'datacenter1': 1`) : les scripts `.cql` de
@@ -56,7 +56,9 @@ maintenance. **L'API n'utilise jamais le compte d'administration.**
 - **MongoDB** : ne jamais passer un objet reçu de la requête (`req.body`, `req.query`) directement comme filtre ou mise à
   jour. Construire le filtre champ par champ à partir de valeurs validées, et refuser toute clé qui commence par `$` ou
   contient un `.` (sinon `{ "price": { "$gt": 0 } }` ou `$where` passent). Jamais `$where`, `$function` ni
-  `$accumulator`.
+  `$accumulator`. **Aucun `createIndex`, `dropIndex`, `drop` ni `collMod` dans le code de l'API**, même si le rôle
+  `readWrite` les permet : la collection, sa validation et ses index ne changent que par les scripts de
+  `database/mongodb/`, joués en `root` ([mongodb.md](mongodb.md)).
 - **Redis** : les noms de clés ne sont construits qu'à partir d'identifiants déjà validés (UUID, IP), jamais d'un texte
   libre. Les noms et formats sont ceux de [redis.md](redis.md).
 - **Partout** : les identifiants de connexion viennent de `.env` ; ils ne sont jamais journalisés, ni renvoyés dans une
@@ -78,7 +80,7 @@ reconstructibles ([analyse-bdd.md](../architecture/analyse-bdd.md), section 6).
 | Base      | Où sont les données                     | Si elles sont perdues                                                                 |
 | --------- | --------------------------------------- | ------------------------------------------------------------------------------------- |
 | Cassandra | Volume `blablanosql_cassandra-data`     | Restaurer un instantané (ci-dessous). Sans instantané : perte définitive               |
-| MongoDB   | Volume `blablanosql_mongodb-data`       | Reconstruire depuis Cassandra (`scripts/reindex-mongo`, issue #19)                     |
+| MongoDB   | Volume `blablanosql_mongodb-data`       | Recréer la collection, sa validation et ses index (`database/mongodb/trips-search.js`, [mongodb.md](mongodb.md)), puis reconstruire depuis Cassandra (`scripts/reindex-mongo`, issue #19) |
 | Redis     | Volume `blablanosql_redis-data`         | Rien à reconstruire : les positions reviennent avec les points suivants, le cache se remplit seul, le Stream se rattrape par la reconstruction de MongoDB. Les clés `jwt:*` sont perdues : tout le monde se reconnecte, et un jeton révoqué redevient valide jusqu'à son expiration (`JWT_EXPIRES_IN`) |
 
 **Ce qui efface les données :**
@@ -116,6 +118,9 @@ Après une modification de `docker-compose.yml` ou des scripts de `database/dock
    `docker compose exec mongodb mongosh --eval "db.getSiblingDB('blablanosql').x.findOne()"`.
 3. Le compte applicatif lit et écrit, mais ne peut ni créer de table (`CREATE TABLE`), ni vider Redis (`FLUSHALL`), ni
    écrire dans une autre base MongoDB.
+
+Après une modification des scripts de `database/mongodb/` : relancer `trips-search.js`, puis `check-trips-search.js`,
+qui doit afficher « All checks passed. » (commandes dans [mongodb.md](mongodb.md)).
 
 Résultat lors de la mise en place : 23 vérifications sur 23 conformes (authentification, droits minimaux, commandes
 interdites, exposition réseau, instantané avant `TRUNCATE`).
