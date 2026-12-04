@@ -9,8 +9,8 @@ CONSISTENCY LOCAL_QUORUM;
 SERIAL CONSISTENCY SERIAL;
 
 -- passager
-INSERT INTO blablanosql.users (user_id, email, role, name, created_at)
-VALUES (d0000000-0000-4000-8000-000000000001, 'passager@example.test', 'passager', 'Camille Passager', '2026-12-01T09:00:00Z')
+INSERT INTO blablanosql.users (user_id, email, role, first_name, last_name, created_at)
+VALUES (d0000000-0000-4000-8000-000000000001, 'passager@example.test', 'passager', 'Camille', 'Passager', '2026-12-01T09:00:00Z')
 IF NOT EXISTS;
 INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
 VALUES ('passager@example.test', d0000000-0000-4000-8000-000000000001,
@@ -18,8 +18,8 @@ VALUES ('passager@example.test', d0000000-0000-4000-8000-000000000001,
 IF NOT EXISTS;
 
 -- conducteur
-INSERT INTO blablanosql.users (user_id, email, role, name, created_at)
-VALUES (d0000000-0000-4000-8000-000000000002, 'conducteur@example.test', 'conducteur', 'Dominique Conducteur', '2026-12-01T09:00:00Z')
+INSERT INTO blablanosql.users (user_id, email, role, first_name, last_name, created_at)
+VALUES (d0000000-0000-4000-8000-000000000002, 'conducteur@example.test', 'conducteur', 'Dominique', 'Conducteur', '2026-12-01T09:00:00Z')
 IF NOT EXISTS;
 INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
 VALUES ('conducteur@example.test', d0000000-0000-4000-8000-000000000002,
@@ -27,8 +27,8 @@ VALUES ('conducteur@example.test', d0000000-0000-4000-8000-000000000002,
 IF NOT EXISTS;
 
 -- admin (never created by registration: only by this script)
-INSERT INTO blablanosql.users (user_id, email, role, name, created_at)
-VALUES (d0000000-0000-4000-8000-000000000003, 'admin@example.test', 'admin', 'Alex Admin', '2026-12-01T09:00:00Z')
+INSERT INTO blablanosql.users (user_id, email, role, first_name, last_name, created_at)
+VALUES (d0000000-0000-4000-8000-000000000003, 'admin@example.test', 'admin', 'Alex', 'Admin', '2026-12-01T09:00:00Z')
 IF NOT EXISTS;
 INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
 VALUES ('admin@example.test', d0000000-0000-4000-8000-000000000003,
@@ -36,8 +36,8 @@ VALUES ('admin@example.test', d0000000-0000-4000-8000-000000000003,
 IF NOT EXISTS;
 
 -- banned passager: the right password must still give 403 at login
-INSERT INTO blablanosql.users (user_id, email, role, name, created_at)
-VALUES (d0000000-0000-4000-8000-000000000004, 'banni@example.test', 'passager', 'Sacha Banni', '2026-12-01T09:00:00Z')
+INSERT INTO blablanosql.users (user_id, email, role, first_name, last_name, created_at)
+VALUES (d0000000-0000-4000-8000-000000000004, 'banni@example.test', 'passager', 'Sacha', 'Banni', '2026-12-01T09:00:00Z')
 IF NOT EXISTS;
 INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
 VALUES ('banni@example.test', d0000000-0000-4000-8000-000000000004,
