@@ -58,4 +58,4 @@ Les couches et leur sens de dépendance sont décrits dans [AGENTS.md](AGENTS.md
 - Un controller n'accède jamais directement à une base : il passe par un service, qui passe par un model.
 - Les endpoints sont décrits dans [../docs/api/api-rest.md](../docs/api/api-rest.md).
 - La configuration vient exclusivement de `.env` (voir `../.env.example`).
-- Responsables : Développeur API 1 et 2 (JWT : Responsable sécurité).
+- Responsables : pôle API et, pour le JWT, pôle Sécurité JWT ([équipe](../README.md#équipe-et-rôles)).

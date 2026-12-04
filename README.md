@@ -28,18 +28,20 @@ L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réserva
 
 ## Équipe et rôles
 
-| Rôle | Membre |
-|---|---|
-| Chef de projet | |
-| Architecte NoSQL | |
-| Responsable base principale (Cassandra) | |
-| Responsable base secondaire | |
-| Développeur API 1 | |
-| Développeur API 2 | |
-| Responsable sécurité JWT | |
-| Développeur React 1 | |
-| Développeur React 2 | |
-| Responsable qualité et documentation | |
+| Pôle | Rôle | Membres |
+|---|---|---|
+| Coordination | Chef de projet | Max |
+| Coordination | Assistant chef de projet | Malik |
+| Bases de données | Architecte NoSQL | Arthur |
+| Bases de données | Base principale (Cassandra) | Louis, Jules Didry |
+| Bases de données | Base secondaire | Loïs, Benjamin |
+| Back | Développeurs API | Mathis, Remi |
+| Back | Sécurité JWT | Scotty, Malik |
+| Front | Développeurs React | Nina, Yael, Milan, Jules Gayet |
+| Qualité et documentation | Qualité et documentation | Henzo, Léo, Thurian |
+
+Chaque PR est approuvée par le responsable du pôle de son auteur et par une personne du pôle Qualité
+([AGENTS.md](AGENTS.md) §2). **À compléter** : qui est responsable de chaque pôle qui compte plusieurs membres.
 
 ## Arborescence
 
