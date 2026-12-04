@@ -195,7 +195,7 @@ de PR ouvertes (25 contre 17) et plus de relectures (62 contre 27).
 - **Bases de données** : connexion Redis pour le Pub/Sub (PR 60), tentatives de connexion et révocation des jetons dans Redis
   (PR 62), collection MongoDB `trips_search` (PR 64), positions en direct et progression sur l'itinéraire (PR 66), modèle
   Cassandra des comptes (PR 71).
-- **API** : route `GET /api/health`, qui donne l'état des trois bases (PR 63), flux des positions en direct (PR 79, ouverte),
+- **API** : route `GET /api/health`, qui donne l'état des trois bases (PR 63), flux des positions en direct (PR 79),
   documentation de la connexion aux bases et de l'authentification.
 - **Front** : écrans de connexion, d'inscription et de profil (PR 59).
 - **Organisation et outillage** : README complété (PR 61 et 68), fins de ligne communes à Windows et Mac (PR 67), relecture
@@ -220,7 +220,7 @@ dans des sessions Claude Code**. Au moins 7 commits comptés « sans IA » sont 
 - **Autre erreur vue en relecture** (PR 66) : sur un aller-retour, la progression du trajet pouvait reculer. Signalé par
   Copilot, confirmé par un relecteur, corrigé avant la fusion.
 - **Erreur passée dans `develop`** (PR 71) : rejouer le schéma Cassandra efface les noms des comptes créés avant elle. La
-  correction est dans la PR 80, encore ouverte au moment du relevé.
+  correction (PR 80) a été fusionnée à 19 h 23.
 - **Travail en double** : la connexion à Cassandra a été corrigée deux fois en parallèle. La PR 57, faite avec Claude, a été
   fermée au profit de la PR 58. Les PR 69, 71 et 73 créaient aussi des fichiers en double.
 - **Recette de la v0.1** : elle a été déroulée par un agent, pas par le pôle Qualité comme le prévoit la feuille de route.
@@ -229,7 +229,7 @@ dans des sessions Claude Code**. Au moins 7 commits comptés « sans IA » sont 
 
 ### Pour la séance 4 (09/12, 13 h 30)
 
-- Fusionner la PR 80 (noms des comptes) et la PR 73 (middlewares JWT).
+- Fusionner la PR 73 (middlewares JWT).
 - Terminer la v0.2 Comptes : déconnexion, renouvellement du jeton, puis recette par le pôle Qualité, cas 401 et 403 compris.
 - Avant de corriger un problème, regarder les branches ouvertes et SAGA, pour ne pas le corriger deux fois.
 - Garder la ligne `Co-Authored-By: Claude …` dans les commits faits avec Claude Code, et ouvrir Claude Code dans un clone à
