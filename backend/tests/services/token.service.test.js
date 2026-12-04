@@ -29,11 +29,15 @@ describe("tokenService", () => {
 
     it("verifies a valid token and returns its claims", async () => {
         const service = createTokenService({ revocation: notRevoked });
-        const claims = await service.verify(service.sign(USER));
+        const token = service.sign(USER);
+        const claims = await service.verify(token);
 
+        assert.deepEqual(Object.keys(claims).sort(), ["exp", "jti", "role", "sub"]);
         assert.equal(claims.sub, USER.userId);
         assert.equal(claims.role, "conducteur");
         assert.equal(typeof claims.jti, "string");
+        // exp is needed to revoke the token at logout until it expires
+        assert.equal(claims.exp, jwt.decode(token).exp);
     });
 
     it("refuses an expired token with 401", async () => {

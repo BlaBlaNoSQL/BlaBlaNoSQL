@@ -36,7 +36,7 @@ export function createTokenService({ revocation = tokenRevocationModel } = {}) {
         /**
          * Checks signature, algorithm, expiry and revocation.
          * @param {string} token
-         * @returns {Promise<{ sub: string, role: string, jti: string }>}
+         * @returns {Promise<{ sub: string, role: string, jti: string, exp: number }>}
          * @throws {AppError} 401 for a bad, expired or revoked token, 503 when Redis does not answer
          */
         async verify(token) {
@@ -53,7 +53,7 @@ export function createTokenService({ revocation = tokenRevocationModel } = {}) {
             if (await withRedis(() => revocation.isRevoked(claims))) {
                 throw AppError.unauthorized("Invalid or expired token");
             }
-            return { sub: claims.sub, role: claims.role, jti: claims.jti };
+            return { sub: claims.sub, role: claims.role, jti: claims.jti, exp: claims.exp };
         },
     };
 }
