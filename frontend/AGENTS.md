@@ -6,6 +6,9 @@ Base de départ : le responsable du pôle la confirme ou l'ajuste avec le plan d
 Références : [docs/api/api-rest.md](../docs/api/api-rest.md) (contrat avec le back), [docs/securite/jwt.md](../docs/securite/jwt.md)
 (rôles, jeton), [docs/front/accessibilite.md](../docs/front/accessibilite.md) (règles d'accessibilité détaillées).
 
+Sous Claude Code, le skill `/react-front-responsive` ([.claude/skills/react-front-responsive/](../.claude/skills/react-front-responsive/SKILL.md))
+déroule ces règles pour un écran ou un composant, de la maquette Figma à la vérification.
+
 ## 1. Structure
 
 ```
