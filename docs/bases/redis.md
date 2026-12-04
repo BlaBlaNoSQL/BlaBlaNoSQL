@@ -66,6 +66,34 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   (`sub`, `role`, `iat`, `exp`) : **à valider avec le pôle Sécurité JWT**, avec la révocation elle-même (liée au refresh
   token, encore à décider).
 
+## Utiliser le client dans l'API
+
+Les deux connexions viennent de `backend/config/redis.js`. Aucune n'est ouverte par requête.
+
+- **`redisClient`** : toutes les commandes. Il est créé par `connectRedis()` au démarrage. Un model l'importe et le lit
+  au moment de la requête, jamais à l'import du fichier (il vaut `undefined` avant la connexion).
+- **`getRedisSubscriber()`** : la connexion réservée aux abonnements, ouverte au premier appel puis réutilisée. Une
+  connexion abonnée n'accepte plus d'autre commande : ne jamais appeler `subscribe` sur `redisClient`.
+
+```js
+import { getRedisSubscriber, redisClient } from "../config/redis.js";
+
+// Command: the main client, read at query time
+await redisClient.set(`search:${hash}`, JSON.stringify(results), { EX: 60 });
+
+// Pub/Sub: publish on the main client, subscribe on the dedicated connection
+await redisClient.publish(`trip:${tripId}`, JSON.stringify(position));
+const subscriber = await getRedisSubscriber();
+const onPosition = (message) => send(JSON.parse(message));
+await subscriber.subscribe(`trip:${tripId}`, onPosition);
+// When the client leaves (SSE closed): unsubscribe this listener only
+await subscriber.unsubscribe(`trip:${tripId}`, onPosition);
+```
+
+- Une erreur de connexion est journalisée avec son seul message, jamais `REDIS_URL` qui contient le mot de passe.
+- Dans les tests, aucun vrai Redis : `getRedisSubscriber(client)` accepte un faux client
+  (`backend/tests/config/redis.test.js`).
+
 ## Commandes types
 
 Une position reçue, en **un seul aller-retour** (*pipeline*), après l'écriture dans Cassandra :
