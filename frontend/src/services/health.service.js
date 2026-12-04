@@ -16,8 +16,7 @@ const SERVICE_UP = "up";
 /**
  * Reads the body of `GET /health`.
  *
- * The route is not described in docs/api/api-rest.md yet. Until the API team settles its format,
- * this is the only place that knows it, and the shape read here is a proposal:
+ * This is the only place that knows its format, described in docs/api/api-rest.md:
  * `{ "status": "ok", "services": { "cassandra": "up", "redis": "up", "mongodb": "down" } }`.
  * Any other body is accepted: the API is then reported as reachable, without the detail of the databases.
  * @param {unknown} body

@@ -2,7 +2,7 @@
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
-Statut : tous à implémenter.
+Statut : seul `GET /health` est implémenté.
 
 ## État du service
 
@@ -10,10 +10,14 @@ Statut : tous à implémenter.
 |---|---|---|---|
 | GET | /health | public | État de l'API et des trois bases (Cassandra, Redis, MongoDB), sans détail technique |
 
-- Chemin complet `GET /api/health`, comme prévu dans [equipe/versions.md](../equipe/versions.md). La PR #43 sert pour
-  l'instant `/health` hors préfixe et sans interroger les bases : la première des deux PR fusionnée fixe le chemin, la
-  seconde s'aligne et garde une seule section pour cette route.
-- La route est publique et interroge les trois bases : son résultat est gardé en mémoire quelques secondes, pour qu'un
+- Chemin complet `GET /api/health`, comme prévu dans [equipe/versions.md](../equipe/versions.md).
+- Répond toujours 200 quand l'API fonctionne, même si une base est arrêtée. Chaque base vaut `"up"` ou `"down"` :
+
+  ```json
+  { "status": "ok", "services": { "cassandra": "up", "redis": "up", "mongodb": "down" } }
+  ```
+
+- La route est publique et interroge les trois bases : son résultat est gardé en mémoire 5 secondes, pour qu'un
   appel répété ne charge pas les bases.
 
 ## Authentification
