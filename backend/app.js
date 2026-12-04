@@ -2,15 +2,19 @@ import cors from "cors";
 import express from "express";
 import { connectDatabases } from "./config/database.js";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
+import { authRoutes } from "./routes/auth.routes.js";
 
 export const app = express();
 
 app.disable("x-powered-by");
+// req.ip feeds the login limit: trust X-Forwarded-For from a local reverse proxy only, never from any client
+app.set("trust proxy", "loopback");
 // Only the React front may call the API from a browser; no CORS_ORIGIN means no cross-origin access at all
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? false }));
 app.use(express.json());
 
 // Resource routers are mounted here: app.use("/api/trips", tripRoutes);
+app.use("/api/auth", authRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
