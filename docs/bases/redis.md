@@ -58,7 +58,9 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   l'utilisateur, ce qui suppose de pouvoir les retrouver par `user_id`. À décider avec le refresh token.
 - `<hash>` : empreinte SHA-256 des critères de recherche normalisés (clés triées, valeurs vides retirées), pour que deux
   recherches identiques partagent la même entrée.
-- `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture.
+- `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture. C'est la
+  distance parcourue **le long de l'itinéraire** (`trip_routes`, Q27 de [requetes.md](requetes.md)) divisée par sa
+  longueur : la position est rattachée au point le plus proche de la route, un écart sur le côté ne fait pas reculer.
 - Le canal `trip:<id>` ne sert que si le suivi par flux est retenu (« Suivi de position », [AGENTS.md](../../AGENTS.md) §7) ;
   avec une interrogation régulière, l'API lit seulement `{trip:<id>}:pos`.
 - `drivers:rating` est facultatif : il n'existe que si un classement des conducteurs est ajouté au contrat d'API.

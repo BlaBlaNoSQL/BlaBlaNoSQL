@@ -96,13 +96,14 @@ Seule l'étape 2 décide si une place est rendue : deux annulations simultanées
 | Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Q16 pour la participation ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** ; événement `review.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
 | Q18 | Avis reçus par un utilisateur                | `GET /users/:id/reviews`           | Cassandra `reviews_by_user`                               | Partition `target_user_id`, tri `created_at DESC`, paginé     | `LOCAL_ONE`    |
 | Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id` ; moyenne = somme / nombre, à la lecture   | `LOCAL_ONE`    |
-| Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; puis `HSET`, `GEOADD`, `PUBLISH` en un aller-retour ([redis.md](redis.md)) | `ONE`          |
+| Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; progression calculée le long de l'itinéraire (Q27) ; puis `HSET`, `EXPIRE`, `GEOADD`, `PUBLISH` en un aller-retour ([redis.md](redis.md)) | `ONE`          |
 | Q21 | Position actuelle                            | `GET /trips/:id/positions/current` | Redis `{trip:<id>}:pos`                                   | `HGETALL` ; si la clé a expiré : dernière ligne de Q22        | —              |
 | Q22 | Historique des positions (rejeu)             | `GET /trips/:id/positions`         | Cassandra `positions_by_trip`                             | Partition `(trip_id, day)`, plage sur `ts` (`from`, `to`) ; une requête par jour couvert | `ONE`          |
 | Q23 | Progression du trajet                        | `GET /trips/:id/progress`          | Redis `{trip:<id>}:pos`                                   | `HGET … progress`, calculée à l'écriture (Q20)                | —              |
 | Q24 | Suivi en direct                              | méthode à décider (AGENTS.md §7)   | Redis, canal `trip:<id>`                                  | `SUBSCRIBE` côté API, si le suivi par flux est retenu         | —              |
 | Q25 | Véhicules en circulation autour d'un point   | `GET /trips/live`                  | Redis `trips:live`                                        | `GEOSEARCH … BYRADIUS`                                        | —              |
 | Q26 | Statistiques : axes demandés, prix moyen, remplissage | `GET /stats/routes` | MongoDB `trips_search`                                    | Pipeline d'agrégation (`$match` indexé, `$group`)             | secondaire possible |
+| Q27 | Itinéraire d'un trajet                       | interne (Q6, Q20)                  | Cassandra `trip_routes`                                   | Écrit une fois à la publication (Q6) ; lu à la première position reçue, puis gardé en mémoire par l'API jusqu'à la fin du trajet | `LOCAL_QUORUM` |
 
 ## Ce que cette liste change pour les tables
 
@@ -114,6 +115,7 @@ Seule l'étape 2 décide si une place est rendue : deux annulations simultanées
 | `bookings_by_trip` | `trip_id`        | `user_id`                  | Déjà dans `cassandra.md`, à compléter : `booking_id` et `status` (`pending`, `confirmed`, `cancelled`). Une ligne par passager et par trajet : Q13 empêche ainsi une double réservation avec `IF NOT EXISTS` |
 | `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
 | `user_rating`      | `user_id`        |                            | Q19 : compteurs `rating_sum` et `rating_count`, incrémentés sans lecture préalable                    |
+| `trip_routes`      | `trip_id`        |                            | Q27 : itinéraire routier du trajet, `points` (`list<frozen<tuple<double, double>>>`, latitude puis longitude), `distance_m`, `source` (service qui l'a calculé), `created_at`. Une seule ligne par trajet, jamais modifiée |
 
 Limite des compteurs de `user_rating` : un incrément rejoué (nouvel essai après un délai dépassé) compte deux fois, et
 Cassandra ne permet pas de le détecter. D'où la règle de Q17 : pas de nouvel essai automatique. Si la note s'écarte des
@@ -132,4 +134,10 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
 - Toutes ces requêtes passent par les **comptes applicatifs** de `.env`, jamais par les comptes d'administration
   ([securite.md](securite.md)).
 - Q24 dépend du choix « Suivi de position » ([AGENTS.md](../../AGENTS.md) §7) : interrogation régulière (Q21 suffit) ou flux.
+- **Progression (Q20, Q27)** : elle se mesure le long de l'itinéraire routier, pas à vol d'oiseau. À la publication
+  (Q6), l'API demande cet itinéraire à un service de routage (OSRM, sans clé) et l'écrit dans `trip_routes`. Pendant le
+  trajet, elle le lit une fois, le prépare avec `buildRoute` et calcule chaque progression avec `computeProgress`
+  (`backend/services/position.service.js`), puis enregistre la position avec `positionModel.save`
+  (`backend/models/position.model.js`). Si le service de routage ne répond pas, le trajet est publié quand même :
+  l'itinéraire est redemandé à la première position.
 - Q13 suppose la transaction légère pour les places restantes, encore à trancher ([AGENTS.md](../../AGENTS.md) §7).
