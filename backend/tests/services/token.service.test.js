@@ -40,6 +40,14 @@ describe("tokenService", () => {
         assert.equal(claims.exp, jwt.decode(token).exp);
     });
 
+    it("refuses a token whose role is unknown, missing or not a string with 401", async () => {
+        const service = createTokenService({ revocation: notRevoked });
+        for (const role of ["hacker", "Admin", 42, undefined]) {
+            const token = jwt.sign({ role }, SECRET, { subject: USER.userId, jwtid: "j1" });
+            await rejectsWith(service.verify(token), 401);
+        }
+    });
+
     it("refuses an expired token with 401", async () => {
         const token = jwt.sign({ role: "passager", exp: Math.floor(Date.now() / 1000) - 10 }, SECRET, {
             subject: USER.userId,

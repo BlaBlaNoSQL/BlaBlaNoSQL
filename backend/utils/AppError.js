@@ -8,6 +8,7 @@ export const ErrorCodes = Object.freeze({
     PAYLOAD_TOO_LARGE: "PAYLOAD_TOO_LARGE",
     TOO_MANY_REQUESTS: "TOO_MANY_REQUESTS",
     INTERNAL_ERROR: "INTERNAL_ERROR",
+    SERVICE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 });
 
 /**
@@ -58,5 +59,9 @@ export class AppError extends Error {
 
     static tooManyRequests(message = "Too many requests") {
         return new AppError(429, ErrorCodes.TOO_MANY_REQUESTS, message);
+    }
+
+    static serviceUnavailable(message = "Service temporarily unavailable") {
+        return new AppError(503, ErrorCodes.SERVICE_UNAVAILABLE, message);
     }
 }
