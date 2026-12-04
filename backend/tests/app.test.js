@@ -2,11 +2,15 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { app } from "../app.js";
 
+const FRONT_ORIGIN = "http://localhost:5173";
+
 describe("app", () => {
     let server;
     let baseUrl;
 
     before(async () => {
+        process.env.CORS_ORIGIN = FRONT_ORIGIN; // read when app.js loads, hence the dynamic import
+        const { app } = await import("../app.js");
         server = app.listen(0);
         await new Promise((resolve) => server.once("listening", resolve));
         baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -33,5 +37,21 @@ describe("app", () => {
     it("does not expose the X-Powered-By header", async () => {
         const res = await fetch(`${baseUrl}/api/unknown`);
         assert.equal(res.headers.get("x-powered-by"), null);
+    });
+
+    it("allows CORS from the front origin only", async () => {
+        const front = await fetch(`${baseUrl}/api/unknown`, { headers: { Origin: FRONT_ORIGIN } });
+        assert.equal(front.headers.get("access-control-allow-origin"), FRONT_ORIGIN);
+
+        const other = await fetch(`${baseUrl}/api/unknown`, { headers: { Origin: "http://evil.example" } });
+        assert.notEqual(other.headers.get("access-control-allow-origin"), "http://evil.example");
+    });
+
+    it("answers the CORS preflight with 204", async () => {
+        const res = await fetch(`${baseUrl}/api/trips`, {
+            method: "OPTIONS",
+            headers: { Origin: FRONT_ORIGIN, "Access-Control-Request-Method": "POST" },
+        });
+        assert.equal(res.status, 204);
     });
 });

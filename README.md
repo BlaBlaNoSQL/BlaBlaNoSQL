@@ -14,7 +14,7 @@ L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réserva
 | API | Node.js / Express.js (API REST) |
 | Sécurité | JWT avec rôles |
 | Base principale (imposée) | Apache Cassandra |
-| Seconde base NoSQL | À définir et à justifier (pistes : Redis, MongoDB, Neo4j), voir [docs/bdd-secondaire.md](docs/bdd-secondaire.md) |
+| Bases secondaires | Redis (temps réel, cache, événements) et MongoDB (recherche, statistiques), voir [docs/bases/seconde-base.md](docs/bases/seconde-base.md) |
 | Versioning | Git / GitHub |
 
 ## Fonctionnalités minimales
@@ -56,7 +56,7 @@ BlaBlaNoSQL/
 
 ## Démarrage rapide
 
-Les commandes ci-dessous sont des placeholders, à compléter quand le code existera.
+Les commandes du backend et du frontend sont encore des placeholders, à compléter quand le code existera.
 
 ```bash
 # 1. Cloner le dépôt
@@ -65,11 +65,12 @@ git clone <URL_DU_DEPOT> && cd BlaBlaNoSQL
 # 2. Configurer l'environnement
 cp .env.example .env        # puis renseigner les valeurs
 
-# 3. Lancer les bases (Cassandra + seconde base)
-<COMMANDE_LANCEMENT_BASES>
+# 3. Lancer les bases (Cassandra, Redis, MongoDB) et attendre qu'elles soient prêtes
+docker compose up -d --wait   # Cassandra met environ une minute à démarrer
 
-# 4. Initialiser le schéma et charger la démo
-<COMMANDE_SCHEMA_ET_SEED>
+# 4. Créer les tables Cassandra (rejouable), avec le compte d'administration
+docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/schema.cql'
+#    Jeu de données de démo : <COMMANDE_SEED>
 
 # 5. Backend
 cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
@@ -78,15 +79,56 @@ cd backend && <COMMANDE_INSTALL> && <COMMANDE_START>
 cd frontend && <COMMANDE_INSTALL> && <COMMANDE_START>
 ```
 
+### Les bases en local
+
+[`docker-compose.yml`](docker-compose.yml) lance les trois bases, accessibles seulement depuis ce poste et **protégées par
+mot de passe**. Avant le premier lancement : `cp .env.example .env`, puis remplacer chaque mot de passe de `.env`.
+Règles de sécurité, comptes et sauvegardes : [docs/bases/securite.md](docs/bases/securite.md).
+
+| Base      | Image              | Port    | Remarque                                                   |
+| --------- | ------------------ | ------- | ---------------------------------------------------------- |
+| Cassandra | `cassandra:5.0`    | `9042`  | Un nœud, datacenter `datacenter1` (`CASSANDRA_LOCAL_DC`)    |
+| Redis     | `redis:8.0-alpine` | `6379`  | 256 Mo de mémoire au plus                                  |
+| MongoDB   | `mongo:8.2`        | `27017` | Replica set `rs0` d'un seul nœud, initialisé au démarrage  |
+
+- État des bases : `docker compose ps -a` (chaque base est `healthy`, `cassandra-init` a terminé avec le code 0).
+- Lancer un script CQL de `database/`, avec le compte d'administration :
+
+  ```bash
+  docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/<fichier>.cql'
+  ```
+
+- Ouvrir un shell avec le compte de l'API :
+
+  ```bash
+  docker compose exec redis sh -c 'redis-cli --no-auth-warning --user "$REDIS_USER" --pass "$REDIS_PASSWORD"'
+  ```
+
+  ```bash
+  docker compose exec mongodb sh -c 'mongosh -u "$MONGODB_USER" -p "$MONGODB_PASSWORD" --authenticationDatabase "$MONGODB_DB" "$MONGODB_DB"'
+  ```
+
+- Arrêter : `docker compose down` (les données sont gardées). `docker compose down -v` **efface toutes les données** :
+  prendre un instantané Cassandra avant **et le copier hors du volume**, sinon il disparaît avec lui
+  ([securite.md](docs/bases/securite.md), §4).
+- Port déjà pris (un conteneur de TD, par exemple) : changer `CASSANDRA_PORT`, `REDIS_PORT` ou `MONGODB_PORT` dans `.env`,
+  puis la connexion correspondante (`CASSANDRA_CONTACT_POINTS=127.0.0.1:<port>`, `REDIS_URL`, `MONGODB_URI`).
+
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [API REST](docs/api-rest.md)
-- [Base Cassandra](docs/bdd-cassandra.md)
-- [Seconde base : justification](docs/bdd-secondaire.md)
-- [JWT et sécurité](docs/jwt-securite.md)
-- [Organisation Git](docs/organisation-git.md)
-- [Issues à créer](docs/issues-a-creer.md)
+- [Règles communes (équipe et agents IA)](AGENTS.md) · [Contribuer](CONTRIBUTING.md) · [Definition of Done](DEFINITION_OF_DONE.md)
+- [Sommaire de la documentation](docs/README.md) · [Journal des décisions](docs/decisions.md)
+- [Architecture](docs/architecture/architecture.md)
+- [API REST](docs/api/api-rest.md)
+- [Analyse des bases de données](docs/architecture/analyse-bdd.md)
+- [Base Cassandra](docs/bases/cassandra.md)
+- [Redis : clés et événements](docs/bases/redis.md)
+- [Sécurité des bases](docs/bases/securite.md)
+- [Bases secondaires : justification](docs/bases/seconde-base.md)
+- [JWT et sécurité](docs/securite/jwt.md)
+- [Accessibilité du front](docs/front/accessibilite.md)
+- [Organisation Git](docs/equipe/organisation-git.md)
+- [Issues à créer](docs/equipe/issues-a-creer.md)
 - [README backend](backend/README.md) · [README frontend](frontend/README.md)
 
 ## Livrables attendus

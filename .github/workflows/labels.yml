@@ -1,0 +1,21 @@
+name: Labels
+
+# Pose les labels de pôle selon les fichiers modifiés (.github/labeler.yml).
+# pull_request_target : le workflow tourne avec la config de la branche cible
+# et ne récupère jamais le code de la PR, il ne fait que lire la liste des fichiers.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Labels de pôle
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
