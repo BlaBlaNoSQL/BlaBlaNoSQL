@@ -189,6 +189,7 @@ describe("userModel", () => {
 
                 await assert.rejects(createUserModel(() => client).createUser(NEW_USER), { status: 409, code: "EMAIL_TAKEN" });
                 assert.match(calls(client)[3][0], /^DELETE FROM users/);
+                assert.equal(client.execute.mock.callCount(), 4);
             });
 
             it("removes its users row and rethrows the timeout when the email is still free", async () => {

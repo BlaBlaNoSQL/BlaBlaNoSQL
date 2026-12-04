@@ -40,6 +40,6 @@ CREATE TABLE IF NOT EXISTS blablanosql.users_by_email (
 -- status: 'active' or 'banned', read at login (docs/securite/jwt.md).
 ALTER TABLE blablanosql.users_by_email ADD IF NOT EXISTS status text;
 -- first_name and last_name replace name: the front sends and shows them separately.
+-- name is not dropped here: replaying this script must never erase data (docs/bases/cassandra.md).
 ALTER TABLE blablanosql.users ADD IF NOT EXISTS first_name text;
 ALTER TABLE blablanosql.users ADD IF NOT EXISTS last_name text;
-ALTER TABLE blablanosql.users DROP IF EXISTS name;

@@ -90,8 +90,9 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
   le rôle. `users.role` est une copie pour l'affichage du profil.
 - **Prénom et nom en deux colonnes** (`first_name`, `last_name`, à la place de `name`) : le front les envoie et les
   affiche séparément. Ils ne servent qu'au profil, donc ils ne sont que dans `users`. Une base créée avant se met à jour
-  en rejouant `schema.cql` (`ALTER TABLE … ADD IF NOT EXISTS`, puis `DROP IF EXISTS name`) ; faire un instantané avant
-  (`nodetool snapshot`, [database/AGENTS.md](../../database/AGENTS.md) §3).
+  en rejouant `schema.cql` (`ALTER TABLE … ADD IF NOT EXISTS`), puis `seed-users.cql` pour les comptes de démo. La
+  colonne `name` n'est pas supprimée par le script, qui reste rejouable sans perte : la retirer à la main une fois les
+  noms recopiés, après un instantané (`nodetool snapshot`, [database/AGENTS.md](../../database/AGENTS.md) §3).
 - **Email normalisé** : l'API applique `trim` puis minuscules à l'email **avant toute écriture et toute lecture**.
   L'email est la clé de partition : sans cela, `Alice@x.fr` et `alice@x.fr` seraient deux comptes, et la connexion
   échouerait dès que la casse saisie change.
