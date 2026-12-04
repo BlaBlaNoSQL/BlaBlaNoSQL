@@ -2,16 +2,23 @@ import { useRef, useState } from "react";
 import { Link, NavLink } from "react-router";
 import logo from "../assets/logo.svg";
 import { APP_NAME } from "../config.js";
+import { useAuth } from "../hooks/useAuth.js";
 import { ROUTES } from "../routes.js";
 import styles from "./Navbar.module.css";
 
-/** One entry per screen that exists. `end` keeps a link from matching the pages below its path. */
+/** Entries shown to everyone. `end` keeps a link from matching the pages below its path. */
 const NAV_LINKS = [{ to: ROUTES.home, label: "Accueil", end: true }];
 
 /** Main navigation. Below the breakpoint, the links fold into a menu opened by a button. */
 export function Navbar() {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const menuButtonRef = useRef(null);
+    const { user } = useAuth();
+    // Logged out, the way in; logged in, the way to the profile
+    const links = [
+        ...NAV_LINKS,
+        user ? { to: ROUTES.profile, label: "Mon profil" } : { to: ROUTES.login, label: "Connexion" },
+    ];
 
     const closeMenu = () => setIsMenuOpen(false);
 
@@ -58,7 +65,7 @@ export function Navbar() {
                     aria-label="Navigation principale"
                 >
                     <ul className={styles.links}>
-                        {NAV_LINKS.map(({ to, label, end }) => (
+                        {links.map(({ to, label, end }) => (
                             <li key={to}>
                                 <NavLink to={to} end={end} className={styles.link} onClick={closeMenu}>
                                     {label}

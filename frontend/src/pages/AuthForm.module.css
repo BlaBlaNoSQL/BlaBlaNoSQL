@@ -1,0 +1,22 @@
+.form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.nameRow {
+    display: grid;
+    gap: 1.25rem;
+}
+
+.forgot {
+    align-self: flex-end;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+}
+
+@media (min-width: 30rem) {
+    .nameRow {
+        grid-template-columns: 1fr 1fr;
+    }
+}

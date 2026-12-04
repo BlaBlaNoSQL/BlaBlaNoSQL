@@ -1,0 +1,129 @@
+.screen {
+    display: grid;
+    flex: 1;
+}
+
+.brand {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    padding: 1.5rem var(--page-gutter);
+    background: linear-gradient(135deg, var(--color-ink), var(--color-primary));
+    color: var(--color-on-ink);
+}
+
+.logo {
+    display: inline-flex;
+    min-height: var(--target-size);
+    align-items: center;
+    gap: 0.5rem;
+    align-self: flex-start;
+    font-family: var(--font-heading);
+    font-size: 1.5rem;
+    font-weight: 700;
+    line-height: 1;
+    text-decoration: none;
+}
+
+.brandTitle {
+    font-family: var(--font-heading);
+    font-size: clamp(1.75rem, 1rem + 2.4vw, 2.75rem);
+    font-weight: 700;
+    line-height: 1.1;
+}
+
+.brandLead {
+    max-width: 28rem;
+    margin-top: 0.75rem;
+    color: var(--color-on-ink-muted);
+    font-size: 1rem;
+}
+
+/* Decorative, and it would only push the form down on a phone */
+.route {
+    display: none;
+    width: 100%;
+    max-width: 30rem;
+    height: auto;
+}
+
+.formSide {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem var(--page-gutter);
+}
+
+.formBox {
+    display: flex;
+    width: 100%;
+    max-width: 26.25rem;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: var(--radius-control);
+    background: var(--color-tab-bg);
+}
+
+/* The current tab is filled and the others are not: the shape tells it, not only the colour */
+.tab {
+    display: flex;
+    min-height: var(--target-size);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--radius-control) - 0.25rem);
+    color: var(--color-ink);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.tab:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.4em;
+}
+
+.tab[aria-current="page"] {
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    text-decoration: none;
+}
+
+.heading {
+    font-family: var(--font-heading);
+    font-size: 1.75rem;
+    font-weight: 700;
+    line-height: 1.15;
+}
+
+.note {
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    text-align: center;
+}
+
+@media (min-width: 60rem) {
+    .screen {
+        grid-template-columns: 1fr 1fr;
+        min-height: 100dvh;
+    }
+
+    .brand {
+        justify-content: space-between;
+        padding-block: 3rem;
+    }
+
+    .brandText {
+        margin-block: auto;
+    }
+
+    .route {
+        display: block;
+    }
+}
