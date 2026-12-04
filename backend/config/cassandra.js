@@ -11,6 +11,7 @@ export async function connectCassandra() {
         contactPoints: requireEnv("CASSANDRA_CONTACT_POINTS").split(","),
         localDataCenter: requireEnv("CASSANDRA_LOCAL_DC"),
         keyspace: requireEnv("CASSANDRA_KEYSPACE"),
+        authProvider: new cassandra.auth.PlainTextAuthProvider(requireEnv("CASSANDRA_USER"), requireEnv("CASSANDRA_PASSWORD")),
     });
     await cassandraClient.connect();
 }

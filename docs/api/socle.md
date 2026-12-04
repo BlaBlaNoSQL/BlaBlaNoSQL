@@ -34,6 +34,8 @@ Elles sont toutes dans [.env.example](../../.env.example).
 | `CASSANDRA_CONTACT_POINTS` | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
 | `CASSANDRA_LOCAL_DC`       | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
 | `CASSANDRA_KEYSPACE`       | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
+| `CASSANDRA_USER`           | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
+| `CASSANDRA_PASSWORD`       | `config/cassandra.js` | Échec de la connexion à Cassandra                      |
 | `REDIS_URL`                | `config/redis.js`     | Échec de la connexion à Redis                          |
 | `MONGODB_URI`              | `config/mongodb.js`   | Échec de la connexion à MongoDB                        |
 | `MONGODB_DB`               | `config/mongodb.js`   | Échec de la connexion à MongoDB                        |
@@ -189,6 +191,7 @@ Les champs sont en camelCase, comme le contrat actuel. La casse définitive rest
 | --------------------------------- | ---------------------------------------------------------------------------------------- |
 | `tests/app.test.js`               | 404 et 400 au bon format, pas d'`X-Powered-By`, CORS limité au front, 204 sur `OPTIONS`  |
 | `tests/config/database.test.js`   | Une base en échec n'empêche pas les autres de se connecter, et l'échec est affiché       |
+| `tests/config/cassandra.test.js`  | La connexion à Cassandra exige le compte et le mot de passe de l'API                     |
 | `tests/config/env.test.js`        | `requireEnv` renvoie la valeur, ou lève une erreur si elle manque ou est vide            |
 | `tests/models/trip.model.test.js` | Recherche par id, id inconnu, copies des données                                         |
 
