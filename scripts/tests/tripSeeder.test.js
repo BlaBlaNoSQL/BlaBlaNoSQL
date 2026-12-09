@@ -46,6 +46,24 @@ const queries = (client) => client.execute.mock.calls.map((c) => c.arguments[0])
 
 describe("tripSeeder", () => {
     describe("seed", () => {
+        it("loads every trip when several are loaded at the same time", async () => {
+            const trips = buildDemoTrips(NOW);
+            const client = fakeClient([
+                [
+                    /^SELECT .* FROM trips /,
+                    ([id]) => result({ rows: [storedRow(trips.find((t) => t.trip_id === id.toString()))] }),
+                ],
+                [/^SELECT first_name/, () => result({ rows: [{ first_name: "Dominique" }] })],
+            ]);
+            const collection = fakeCollection();
+
+            assert.deepEqual(await createTripSeeder({ client, collection }).seed(trips, { concurrency: 4 }), {
+                created: trips.length,
+                existing: 0,
+            });
+            assert.equal(new Set(collection.replaceOne.mock.calls.map((c) => c.arguments[0]._id)).size, trips.length);
+        });
+
         it("inserts a new trip by lightweight transaction, then its copies and its MongoDB document", async () => {
             const client = fakeClient([
                 [/^INSERT INTO trips /, () => result({ applied: true })],
