@@ -4,29 +4,32 @@ import { writeThenPublish } from "../../utils/writeThenPublish.js";
 
 const BOOKING_ID = "b0000000-0000-4000-8000-000000000001";
 const TRIP_ID = "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c";
-const BOOKED = { bookingId: BOOKING_ID, tripId: TRIP_ID, seatsLeft: 2 };
+const WRITTEN_AT = new Date("2026-12-18T17:30:00.000Z");
+const BOOKED = { bookingId: BOOKING_ID, tripId: TRIP_ID, seatsLeft: 2, updatedAt: WRITTEN_AT };
 const toEvent = (booking) => ({
     type: "booking.created",
     id: booking.bookingId,
+    occurredAt: booking.updatedAt,
     payload: { tripId: booking.tripId, seatsLeft: booking.seatsLeft },
 });
+const never = () => new Promise(() => {});
 
 describe("writeThenPublish", () => {
     it("writes to Cassandra first, then publishes the event built from the write result", async () => {
         const order = [];
-        const write = mock.fn(async () => {
+        const write = async () => {
             order.push("write");
             return BOOKED;
-        });
+        };
         const events = { publish: mock.fn(async () => order.push("publish")) };
 
-        const result = await writeThenPublish(write, toEvent, events);
+        assert.equal(await writeThenPublish(write, toEvent, { events }), BOOKED);
 
-        assert.equal(result, BOOKED);
         assert.deepEqual(order, ["write", "publish"]);
         assert.deepEqual(events.publish.mock.calls[0].arguments[0], {
             type: "booking.created",
             id: BOOKING_ID,
+            occurredAt: "2026-12-18T17:30:00.000Z",
             payload: { tripId: TRIP_ID, seatsLeft: 2 },
         });
     });
@@ -40,7 +43,7 @@ describe("writeThenPublish", () => {
         };
         const events = { publish: mock.fn(async () => assert.ok(writeDone, "published before the end of the write")) };
 
-        await writeThenPublish(write, toEvent, events);
+        await writeThenPublish(write, toEvent, { events });
         assert.equal(events.publish.mock.callCount(), 1);
     });
 
@@ -50,41 +53,110 @@ describe("writeThenPublish", () => {
         const events = { publish: mock.fn(async () => {}) };
 
         await assert.rejects(
-            writeThenPublish(() => Promise.reject(unavailable), builder, events),
+            writeThenPublish(() => Promise.reject(unavailable), builder, { events }),
             (err) => err === unavailable,
         );
         assert.equal(builder.mock.callCount(), 0);
         assert.equal(events.publish.mock.callCount(), 0);
     });
 
-    it("keeps the write a success and logs when the publication fails", async (t) => {
-        const logError = t.mock.method(console, "error", () => {});
-        const events = { publish: mock.fn(async () => Promise.reject(new Error("ECONNREFUSED"))) };
+    describe("Redis down or slow: the write stays a success", () => {
+        it("logs the Redis error with its stack", async (t) => {
+            const logError = t.mock.method(console, "error", () => {});
+            const refused = new Error("ECONNREFUSED");
+            const events = { publish: mock.fn(async () => Promise.reject(refused)) };
 
-        assert.equal(await writeThenPublish(async () => BOOKED, toEvent, events), BOOKED);
-        assert.match(
-            logError.mock.calls[0].arguments[0],
-            new RegExp(`booking\\.created ${BOOKING_ID} not published: ECONNREFUSED`),
-        );
+            assert.equal(await writeThenPublish(async () => BOOKED, toEvent, { events }), BOOKED);
+            assert.deepEqual(logError.mock.calls[0].arguments, [`Event booking.created ${BOOKING_ID} not published:`, refused]);
+        });
+
+        it("answers after the timeout when Redis never answers (command queued during an outage)", async (t) => {
+            const logError = t.mock.method(console, "error", () => {});
+            const events = { publish: mock.fn(never) };
+            const started = Date.now();
+
+            assert.equal(await writeThenPublish(async () => BOOKED, toEvent, { events, timeoutMs: 20 }), BOOKED);
+
+            assert.ok(Date.now() - started < 1000, "the request waited for Redis");
+            assert.match(logError.mock.calls[0].arguments[0], /not published within 20 ms .*left behind/);
+        });
+
+        it("waits 500 ms by default, like withRedis", async (t) => {
+            t.mock.timers.enable({ apis: ["setTimeout"] });
+            t.mock.method(console, "error", () => {});
+            const events = { publish: mock.fn(never) };
+            let done = false;
+
+            const pending = writeThenPublish(async () => BOOKED, toEvent, { events }).then(() => (done = true));
+            await new Promise((resolve) => setImmediate(resolve));
+            t.mock.timers.tick(499);
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(done, false);
+            t.mock.timers.tick(1);
+            await pending;
+            assert.equal(done, true);
+        });
+
+        it("logs a late publication, and a late failure without an unhandled rejection", async (t) => {
+            const logError = t.mock.method(console, "error", () => {});
+            let succeed;
+            let fail;
+            const late = { publish: () => new Promise((resolve) => (succeed = resolve)) };
+            const lateFailure = { publish: () => new Promise((_, reject) => (fail = reject)) };
+
+            await writeThenPublish(async () => BOOKED, toEvent, { events: late, timeoutMs: 5 });
+            await writeThenPublish(async () => BOOKED, toEvent, { events: lateFailure, timeoutMs: 5 });
+            succeed("1-0");
+            fail(new Error("socket closed"));
+            await new Promise((resolve) => setTimeout(resolve, 5));
+
+            const messages = logError.mock.calls.map((call) => call.arguments[0]);
+            assert.ok(messages.some((m) => /published late, after 5 ms/.test(m)));
+            assert.ok(messages.some((m) => /not published:$/.test(m)));
+        });
     });
 
-    it("keeps the write a success and logs when the event cannot be built", async (t) => {
-        const logError = t.mock.method(console, "error", () => {});
-        const events = { publish: mock.fn(async () => {}) };
-        const broken = () => {
-            throw new Error("no bookingId");
-        };
+    describe("a bug in the caller is thrown, not logged and lost", () => {
+        it("lets an error of toEvent through, without publishing", async () => {
+            const events = { publish: mock.fn(async () => {}) };
+            const broken = () => {
+                throw new TypeError("Cannot read properties of undefined (reading 'bookingId')");
+            };
 
-        assert.equal(await writeThenPublish(async () => BOOKED, broken, events), BOOKED);
-        assert.equal(events.publish.mock.callCount(), 0);
-        assert.match(logError.mock.calls[0].arguments[0], /\(not built\) {2}not published: no bookingId/);
+            await assert.rejects(
+                writeThenPublish(async () => BOOKED, broken, { events }),
+                TypeError,
+            );
+            assert.equal(events.publish.mock.callCount(), 0);
+        });
+
+        it("refuses an event that breaks the contract, without publishing", async () => {
+            const events = { publish: mock.fn(async () => {}) };
+            const typo = (booking) => ({ ...toEvent(booking), type: "booking.create" });
+
+            await assert.rejects(
+                writeThenPublish(async () => BOOKED, typo, { events }),
+                /Unknown event type: booking\.create/,
+            );
+            assert.equal(events.publish.mock.callCount(), 0);
+        });
+
+        it("refuses an event without the date of the write", async () => {
+            const events = { publish: mock.fn(async () => {}) };
+            const undated = (booking) => ({ ...toEvent(booking), occurredAt: undefined });
+
+            await assert.rejects(
+                writeThenPublish(async () => BOOKED, undated, { events }),
+                /occurredAt/,
+            );
+        });
     });
 
     it("publishes through the Redis model by default", async (t) => {
-        // No connectRedis in tests: the default model fails, which shows it was used, and the write stays a success
+        // No connectRedis in tests: the default model refuses, which shows it was used, and the write stays a success
         const logError = t.mock.method(console, "error", () => {});
 
         assert.equal(await writeThenPublish(async () => BOOKED, toEvent), BOOKED);
-        assert.match(logError.mock.calls[0].arguments[0], /booking\.created .* not published/);
+        assert.match(logError.mock.calls[0].arguments[1].message, /Redis is not connected/);
     });
 });

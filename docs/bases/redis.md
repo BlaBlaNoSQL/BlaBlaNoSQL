@@ -170,7 +170,7 @@ Chaque entrée a un seul champ, `data`, qui contient un objet JSON :
 {
   "type": "trip.created",
   "id": "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c",
-  "occurredAt": "2026-12-18T17:30:00Z",
+  "occurredAt": "2026-12-18T17:30:00.000Z",
   "payload": {}
 }
 ```
@@ -192,13 +192,28 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
   la casse, [AGENTS.md](../../AGENTS.md) §7).
 - Le `payload` porte l'**état après** le changement, pas la différence : rejouer un événement redonne le même résultat
   (idempotence).
+- **Champs requis**, vérifiés avant l'envoi : `trip.created` et `trip.updated` : `departureTime`, `price`, `seatsTotal`,
+  `seatsLeft`, `status` ; `booking.created` et `booking.cancelled` : `tripId`, `seatsLeft` ; `review.created` :
+  `targetUserId`, `rating`, `ratingCount` ; `trip.deleted` : aucun.
+- **`occurredAt` est l'instant de l'écriture Cassandra**, fourni par l'écriture (la même valeur que l'`updatedAt` écrit),
+  pas celui du `XADD`, en ISO 8601 avec millisecondes. Deux `XADD` concurrents peuvent arriver dans le désordre : le
+  consommateur **ignore un événement dont `occurredAt` est antérieur** à celui déjà appliqué à la copie. L'ordre est
+  donc tenu au mieux, dans la limite de l'accord des horloges des serveurs de l'API ; en dernier recours, le script de
+  reconstruction (issue #19) remet la copie d'accord avec Cassandra.
 
 **Publication** : toute écriture Cassandra sur un trajet, une réservation ou un avis passe par
 `writeThenPublish(write, toEvent)` (`backend/utils/writeThenPublish.js`), qui publie avec `tripEventModel`
-(`backend/models/tripEvent.model.js`) seulement après la réussite de l'écriture. Un type hors de ce tableau, un `id` qui
-n'est pas un UUID ou un `payload` qui n'est pas un objet est refusé avant l'envoi. Si l'écriture réussit mais que le
-`XADD` échoue, la requête reste un succès (Cassandra est la référence ; une erreur ferait réessayer une écriture déjà
-faite) : l'échec est journalisé et la copie se rattrape avec le script de reconstruction (issue #19).
+(`backend/models/tripEvent.model.js`) seulement après la réussite de l'écriture.
+
+- **Erreur de programmation** (`toEvent` qui lève, type hors de ce tableau, `id` qui n'est pas un UUID, `payload` qui
+  n'est pas un objet, champ requis manquant, `occurredAt` absent) : vérifiée avant l'envoi, elle remonte et donne une
+  500 journalisée. Le bug se voit, et les tests de chaque écriture le détectent.
+- **Redis en panne ou trop lent** : l'envoi est borné à 500 ms (`REDIS_TIMEOUT_MS`, comme `withRedis`). Au-delà, ou sur
+  une erreur Redis, la requête reste un succès (Cassandra est la référence ; une erreur ferait réessayer une écriture
+  déjà faite) et l'échec est journalisé. Un `XADD` mis en file pendant une coupure peut partir à la reconnexion :
+  l'événement arrive alors en retard, et la règle sur `occurredAt` l'empêche d'écraser un état plus récent.
+- Côté consommateur, reprendre `occurredAt` comme `updatedAt` de la copie relève du point ouvert « Source de
+  `updatedAt` » de [mongodb.md](mongodb.md), à trancher avec le Responsable base secondaire.
 
 **Lecture** : groupe de consommateurs `trip-indexer`, créé une fois au démarrage du consommateur.
 

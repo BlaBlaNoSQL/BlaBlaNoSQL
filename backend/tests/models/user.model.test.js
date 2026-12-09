@@ -195,8 +195,8 @@ describe("userModel", () => {
             assert.equal(client.execute.mock.callCount(), 1);
         });
 
-        // "d0000000-0000-4000-8000000-00000001" has 36 characters and 4 dashes, but in the wrong places
-        for (const badId of ["not-a-uuid", "", "d0000000-0000-4000-8000000-00000001", undefined, 42]) {
+        // "d00000000-000-4000-8000-000000000001" has 36 characters and 4 dashes, but in the wrong places
+        for (const badId of ["not-a-uuid", "", "d00000000-000-4000-8000-000000000001", undefined, 42]) {
             it(`throws an untyped error without writing anything for the id ${JSON.stringify(badId)}`, async () => {
                 const client = fakeClient();
 
