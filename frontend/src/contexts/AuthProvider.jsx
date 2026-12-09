@@ -45,7 +45,12 @@ export function AuthProvider({ children }) {
         }
     }, []);
 
-    const value = useMemo(() => ({ user, login, register, logout }), [user, login, register, logout]);
+    const getToken = useCallback(() => tokenRef.current, []);
+
+    const value = useMemo(
+        () => ({ user, login, register, logout, getToken }),
+        [user, login, register, logout, getToken],
+    );
 
     return <AuthContext value={value}>{children}</AuthContext>;
 }

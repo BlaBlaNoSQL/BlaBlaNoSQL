@@ -8,6 +8,7 @@ import { createContext } from "react";
  *   Creates the account, then logs the person in;
  *   throws an ApiError "REGISTERED_LOGIN_FAILED" when the account exists but the login failed
  * @property {() => Promise<void>} logout Always ends the session on this device, even if the API cannot be reached
+ * @property {() => string | null} getToken Access token of the session, to hand to src/services/ (never stored)
  */
 
 /** @type {import("react").Context<AuthContextValue | null>} */

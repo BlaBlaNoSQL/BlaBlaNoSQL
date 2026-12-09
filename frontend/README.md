@@ -33,6 +33,7 @@ Le site est alors servi sur <http://localhost:5173>.
 | -------------- | ----------------------------------------- | --------------------------- |
 | `VITE_API_URL` | Adresse de l'API, préfixe `/api` compris  | `http://localhost:3000/api` |
 | `VITE_USE_MOCK_AUTH` | `true` : l'authentification est simulée (voir plus bas), sans API ; absente ou autre : vraie API | `true` |
+| `VITE_USE_MOCK_TRIPS` | `true` : trajets et réservations simulés (voir plus bas), sans API ; absente ou autre : vraie API | `true` |
 
 Elle est lue dans le `.env` de la racine du dépôt, partagé avec le backend. Seules les variables préfixées `VITE_`
 arrivent dans le bundle, qui est public : ne jamais y mettre de secret.
@@ -85,9 +86,17 @@ envoyés avec `credentials: "include"` pour le cookie de refresh ([../docs/secur
 doit donc autoriser l'origine du front avec les identifiants (CORS).
 
 **Authentification simulée** : avec `VITE_USE_MOCK_AUTH=true` (à passer à `true` dans le `.env` de la racine, puis relancer
-`npm run dev`), `src/services/auth.mock.js` répond à la place de l'API, avec les mêmes formes et les mêmes erreurs. Compte de
-démonstration : `camille.martin@exemple.fr` / `motdepasse` ; les comptes créés par l'inscription n'existent qu'en mémoire.
+`npm run dev`), `src/services/auth.mock.js` répond à la place de l'API, avec les mêmes formes et les mêmes erreurs. Comptes de
+démonstration : `camille.martin@exemple.fr` (passagère) et `thomas.renard@exemple.fr` (conducteur), mot de passe
+`motdepasse` ; les comptes créés par l'inscription n'existent qu'en mémoire.
 Il n'est actif qu'avec `npm run dev` : un build de production ne l'embarque jamais, même avec la variable à `true`.
+
+**Trajets simulés (v0.3)** : avec `VITE_USE_MOCK_TRIPS=true`, `src/services/trips.mock.js` remplace les routes `/trips` et
+`/bookings`, que l'API n'a pas encore. Il contient des trajets Limoges → Bordeaux pour le lendemain, datés par rapport au jour
+du lancement. Les réservations restent en mémoire : un rechargement de la page les efface, et déconnecte aussi (le jeton
+n'existe qu'en mémoire). À utiliser avec `VITE_USE_MOCK_AUTH=true`. Le contrat d'API ne décrit pas encore le contenu des
+requêtes ni des réponses : les formes utilisées sont une **proposition** documentée en tête de `src/services/trips.service.js`,
+qui reprend les colonnes de `database/schema.cql`. Elle est à valider avec le pôle API.
 
 ## Structure
 
