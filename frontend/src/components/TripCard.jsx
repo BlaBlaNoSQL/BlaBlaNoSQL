@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import { formatPrice, formatSeatsLeft, formatTime } from "../format.js";
 import { tripPath } from "../routes.js";
 import { Avatar } from "./Avatar.jsx";
+import { RatingSummary } from "./RatingSummary.jsx";
 import { TripRoute } from "./TripRoute.jsx";
 import styles from "./TripCard.module.css";
 
@@ -28,10 +29,13 @@ export function TripCard({ trip }) {
 
             <div className={styles.driver}>
                 <Avatar name={trip.driver.name} />
-                <p>
-                    <span className="visually-hidden">Conducteur : </span>
-                    {trip.driver.name ?? "Nom non communiqué"}
-                </p>
+                <div>
+                    <p>
+                        <span className="visually-hidden">Conducteur : </span>
+                        {trip.driver.name ?? "Nom non communiqué"}
+                    </p>
+                    {trip.driver.rating && <RatingSummary rating={trip.driver.rating} />}
+                </div>
             </div>
 
             <div className={styles.offer}>

@@ -1,0 +1,19 @@
+.star {
+    flex-shrink: 0;
+    fill: none;
+    stroke: var(--color-star-outline);
+}
+
+.filled {
+    fill: var(--color-star);
+}
+
+.sm {
+    width: 1rem;
+    height: 1rem;
+}
+
+.lg {
+    width: 2rem;
+    height: 2rem;
+}
