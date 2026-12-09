@@ -97,6 +97,15 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
 - Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
   Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
   `GET /users/me/trips` restent à faire.
+- Entrées déjà validées par des middlewares de `backend/middlewares/validateTrip.js`, pas encore branchés sur une route :
+  - `PUT /trips/:id` : au moins un champ parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`,
+    `options`, avec les mêmes règles qu'à la publication ; `status` parmi les valeurs proposées ci-dessus ; les champs
+    inconnus et les champs absents sont écartés. Villes de départ et d'arrivée comparées seulement quand les deux sont
+    envoyées : si une seule l'est, le service compare avec la ville enregistrée.
+  - `GET /trips/nearby` : `lat`, `lon` et `radiusKm` obligatoires, `radiusKm` supérieur à 0 et au plus 100 km ; mêmes
+    filtres facultatifs que `/trips/search` (`date`, `priceMax`, `seatsMin`, `sort`), avec les mêmes refus pour `minRating`,
+    `pets`, `smoking`, `luggage`.
+  - `GET /users/me/trips` : pagination, voir Conventions.
 
 ## Réservations
 
@@ -155,7 +164,7 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
 | Route | Paramètres de requête (`query`) | Réponse | Erreurs |
 |---|---|---|---|
 | GET /trips/search | `from` (ville de départ), `to` (ville d'arrivée), `date` (`YYYY-MM-DD`, heure de Paris), `priceMax` (nombre ≥ 0), `seatsMin` (entier ≥ 1), `minRating` (nombre 0 à 5), `pets` (`true`/`false`), `smoking` (`true`/`false`), `luggage` (`small`/`medium`/`large`), `sort` (`departureTime`, `price`, `rating`), pagination | 200 : `{ items: [{ id, origin, destination, departureTime, price, seatsTotal, seatsLeft, status, driver: { id, name, rating, ratingCount }, options }], pagination }` | 400 (paramètre invalide), 503 |
-| GET /trips/nearby | `lat` (obligatoire, -90 à 90), `lon` (obligatoire, -180 à 180), `radiusKm` (nombre > 0, borné côté serveur), `date` (optionnel) et mêmes filtres facultatifs que `/trips/search`, pagination | 200 : même structure que `/trips/search`, avec `distanceKm` depuis le point demandé | 400 (`lat`/`lon` manquants ou hors bornes, `radiusKm` hors bornes), 503 |
+| GET /trips/nearby | `lat` (obligatoire, -90 à 90), `lon` (obligatoire, -180 à 180), `radiusKm` (obligatoire, nombre > 0 et ≤ 100), `date` (optionnel) et mêmes filtres facultatifs que `/trips/search`, pagination | 200 : même structure que `/trips/search`, avec `distanceKm` depuis le point demandé | 400 (`lat`/`lon` manquants ou hors bornes, `radiusKm` hors bornes), 503 |
 
 - Service nominal sur MongoDB `trips_search` (cache Redis 60 s pour `/trips/search`). Si MongoDB est indisponible,
   `/trips/search` peut basculer en mode dégradé sur Cassandra `trips_by_route_date` (Q10, sur `from` + `to` + `date`
@@ -242,7 +251,12 @@ Contrat détaillé (à implémenter en v0.4 ; requête Q26 de [bases/requetes.md
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).
 - Erreurs : `{ "error": { "code": "...", "message": "...", "details": ... } }`. `details` est facultatif : il liste par
   exemple les champs invalides d'une erreur de validation (400).
-- Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
+- Pagination des listes : en l'état du code, par curseur (choix à confirmer, AGENTS.md §7). `?limit=` (entier de 1 à 50,
+  20 par défaut) et `?cursor=` (valeur `nextCursor` de la page précédente, texte hexadécimal d'au plus 512 caractères) ;
+  la réponse porte `pagination: { limit, nextCursor }`, `nextCursor` valant `null` sur la dernière page. Un `limit` ou un
+  `cursor` invalide, ou répété (`?limit=1&limit=2`), répond 400. Un seul middleware, `validatePagination`
+  (`backend/middlewares/validate.js`), sert `GET /users/me/bookings` et `GET /users/me/trips`. La recherche n'est pas
+  encore paginée.
 - Les routes fixes sous `/trips` (`/trips/search`, `/trips/nearby`, `/trips/live`) sont déclarées **avant**
   `/trips/:id`, sinon Express les prend pour un identifiant.
 - Requête faite aux bases par chaque route : [bases/requetes.md](../bases/requetes.md).
