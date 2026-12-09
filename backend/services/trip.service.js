@@ -57,15 +57,18 @@ export function createTripService({ trips = tripModel, now = () => new Date() } 
         },
 
         /**
-         * Q10 fallback search: route and Paris day, then price and seats filters here.
+         * Q10 fallback search: route and Paris day, then departed trips, price and seats filtered out here.
          * @param {{ from: string, to: string, date: string, priceMax?: number, seatsMin?: number,
          *   sort: "departureTime" | "price" }} query Already validated
          */
         async search({ from, to, date, priceMax, seatsMin, sort }) {
             const keys = { originKey: cityKey(from), destinationKey: cityKey(to), day: date };
             const rows = await withCassandra(() => trips.findByRouteAndDay(keys, SCAN_LIMIT));
+            const departedBefore = now().getTime();
             const items = rows.filter(
                 (trip) =>
+                    // a search on today's date must not offer trips that have already left
+                    Date.parse(trip.departureTime) > departedBefore &&
                     (priceMax === undefined || trip.price <= priceMax) &&
                     (seatsMin === undefined || trip.seatsLeft >= seatsMin),
             );

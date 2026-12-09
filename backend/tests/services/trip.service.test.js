@@ -14,7 +14,8 @@ const INPUT = {
     seatsTotal: 3,
 };
 
-const item = (id, price, seatsLeft) => ({ id, price, seatsLeft });
+const LATER = "2026-12-18T08:00:00.000Z";
+const item = (id, price, seatsLeft, departureTime = LATER) => ({ id, price, seatsLeft, departureTime });
 const outage = () => new cassandra.errors.NoHostAvailableError({});
 
 function service(trips) {
@@ -90,6 +91,16 @@ describe("tripService", () => {
             assert.deepEqual(
                 ids.map((t) => t.id),
                 ["a", "b"],
+            );
+        });
+
+        it("leaves out the trips that have already left", async () => {
+            const rows = [item("gone", 10, 1, "2026-12-09T09:59:00.000Z"), item("now", 10, 1, NOW.toISOString())];
+            rows.push(item("later", 10, 1, "2026-12-09T10:01:00.000Z"));
+            const result = await service({ findByRouteAndDay: async () => rows }).search(QUERY);
+            assert.deepEqual(
+                result.map((t) => t.id),
+                ["later"],
             );
         });
 
