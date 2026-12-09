@@ -55,6 +55,11 @@ const SELECT_BOOKINGS_OF_USER = "SELECT created_at, booking_id, trip_id FROM boo
 const DELETE_BOOKING = "DELETE FROM bookings WHERE booking_id = ? IF EXISTS";
 const DELETE_BOOKING_BY_USER = "DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?";
 const DELETE_BOOKINGS_OF_TRIP = "DELETE FROM bookings_by_trip WHERE trip_id = ?";
+// Reviews of a trip (Q17, docs/bases/cassandra.md, "Avis et note moyenne"): reviews_by_trip is written by lightweight
+// transaction, so it is read in SERIAL (a Q17 left pending is settled first) and its rows are deleted the same way.
+const SELECT_REVIEWS_OF_TRIP = "SELECT author_id, target_id, review_id, created_at FROM reviews_by_trip WHERE trip_id = ?";
+const DELETE_REVIEW_BY_USER = "DELETE FROM reviews_by_user WHERE target_user_id = ? AND created_at = ? AND review_id = ?";
+const DELETE_REVIEW_OF_TRIP = "DELETE FROM reviews_by_trip WHERE trip_id = ? AND author_id = ? AND target_id = ? IF EXISTS";
 
 /** Values of a demo trip for INSERT_TRIP, in TRIP_COLUMNS order, with the driver types. */
 function tripParams(trip) {
@@ -107,10 +112,14 @@ export function toSearchDocument(row, driverName) {
 
 /**
  * Loads and removes the demo trips.
- * @param {{ client: { execute: Function, batch: Function }, collection: { replaceOne: Function, deleteOne: Function } }} deps
- *   Cassandra client and MongoDB trips_search collection; replaced in tests
+ * @param {{
+ *   client: { execute: Function, batch: Function },
+ *   collection: { replaceOne: Function, deleteOne: Function },
+ *   ratingReconciler?: { reconcileUser: Function },
+ * }} deps Cassandra client, MongoDB trips_search collection and, for reset, the rating reconciliation of
+ *   lib/ratingReconciler.js (issue #122); replaced in tests
  */
-export function createTripSeeder({ client, collection }) {
+export function createTripSeeder({ client, collection, ratingReconciler }) {
     const driverNames = new Map();
 
     async function driverName(driverId) {
@@ -218,14 +227,49 @@ export function createTripSeeder({ client, collection }) {
     }
 
     /**
-     * Removes one demo trip, its bookings, its copies and its MongoDB document, so that it can be loaded again with
-     * fresh dates. The trips row goes last: it holds the keys of the copies, so a reset that stops half way can be run
-     * again and still finds them. Only ever called with the fixed ids of the demo trips.
-     * @returns {Promise<{ removed: boolean, bookings: number }>}
+     * Removes the reviews of a trip and corrects the ratings of the people they rated (issue #121). A counter cannot be
+     * given a value, and subtracting the removed ratings would subtract them twice if a reset that stopped half way is
+     * run again. So the counters of each person rated are recomputed from the reviews left (reviews_by_user), the
+     * procedure "Recalculer une note" of docs/bases/cassandra.md, which gives the same result however many times it runs.
+     * Order: reviews_by_user rows, then the recomputation, then the reviews_by_trip rows last: they are the only way to
+     * find the people rated, so a reset that stops half way finds them again.
+     * @returns {Promise<{ reviews: number, ratings: number }>} Reviews removed, people whose rating was recomputed
+     */
+    async function removeReviews(id) {
+        const reviews = (await client.execute(SELECT_REVIEWS_OF_TRIP, [id], SERIAL_READ)).rows;
+        if (reviews.length === 0) return { reviews: 0, ratings: 0 };
+        if (!ratingReconciler) throw new Error(`trip ${id} has reviews: reset needs the rating reconciliation`);
+
+        for (const review of reviews) {
+            await client.execute(DELETE_REVIEW_BY_USER, [review.target_id, review.created_at, review.review_id], QUORUM);
+        }
+        const targets = new Map(reviews.map((review) => [review.target_id.toString(), review.target_id]));
+        for (const target of targets.values()) {
+            const result = await ratingReconciler.reconcileUser(target, { apply: true });
+            if (result.status !== "ok" && result.status !== "fixed") {
+                throw new Error(`rating of ${target} not recomputed (${result.status}: ${result.reason}): run the reset again`);
+            }
+        }
+        let removed = 0;
+        for (const review of reviews) {
+            const deleted = await client.execute(DELETE_REVIEW_OF_TRIP, [id, review.author_id, review.target_id], LWT);
+            if (deleted.wasApplied()) removed += 1;
+        }
+        return { reviews: removed, ratings: targets.size };
+    }
+
+    /**
+     * Removes one demo trip, its reviews, its bookings, its copies and its MongoDB document, so that it can be loaded
+     * again with fresh dates. The trips row goes last: it holds the keys of the copies, so a reset that stops half way
+     * can be run again and still finds them. Only ever called with the fixed ids of the demo trips.
+     * @returns {Promise<{ removed: boolean, bookings: number, reviews: number, ratings: number }>}
      */
     async function removeTrip(tripIdText) {
         const id = Uuid.fromString(tripIdText);
         const row = await readTrip(tripIdText);
+        // Reviews before bookings: neither step needs the other. A reset assumes a base without traffic: a review
+        // posted while it runs (Q17 still finds the participation in bookings_by_trip) would survive it, and be counted.
+        const { reviews, ratings } = await removeReviews(id);
         const bookings = await removeBookings(id);
         if (row) {
             await client.batch(
@@ -241,7 +285,7 @@ export function createTripSeeder({ client, collection }) {
         }
         await collection.deleteOne({ _id: tripIdText });
         if (row) await client.execute(DELETE_TRIP, [id], LWT);
-        return { removed: Boolean(row), bookings };
+        return { removed: Boolean(row), bookings, reviews, ratings };
     }
 
     return {
@@ -260,17 +304,19 @@ export function createTripSeeder({ client, collection }) {
 
         /**
          * @param {string[]} ids Fixed ids of the demo trips
-         * @returns {Promise<{ removed: number, bookings: number }>}
+         * @returns {Promise<{ removed: number, bookings: number, reviews: number, ratings: number }>} ratings: people
+         *   whose rating was recomputed (one person rated on two trips counts twice)
          */
         async reset(ids) {
-            let removed = 0;
-            let bookings = 0;
+            const total = { removed: 0, bookings: 0, reviews: 0, ratings: 0 };
             for (const id of ids) {
                 const result = await removeTrip(id);
-                if (result.removed) removed += 1;
-                bookings += result.bookings;
+                if (result.removed) total.removed += 1;
+                total.bookings += result.bookings;
+                total.reviews += result.reviews;
+                total.ratings += result.ratings;
             }
-            return { removed, bookings };
+            return total;
         },
     };
 }
