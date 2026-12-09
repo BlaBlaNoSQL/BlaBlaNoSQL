@@ -58,6 +58,8 @@ export function parseArgs(argv) {
 /** Fixed ids: loading again finds the same fixtures, and the clean-up only ever removes these. */
 export const userId = (n) => `e1000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 export const loadTripId = (n) => `c1000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+/** True for a trip created by the test: the scenario books no other trip, whatever a search finds. */
+export const isLoadTrip = (tripId) => tripId.startsWith("c1000000-0000-4000-8000-");
 export const RACE_TRIP_ID = "c2000000-0000-4000-8000-000000000001";
 /** Reserved domain: no real mailbox. */
 export const userEmail = (n) => `load-user-${n}@load.test`;

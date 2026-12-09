@@ -8,12 +8,11 @@ import { cityKey, parisDay, parisDayAfter } from "../../backend/utils/tripKeys.j
 
 const NOW = new Date("2026-12-09T10:30:00Z");
 const CITY_NAMES = {
-    lyon: "Lyon",
-    marseille: "Marseille",
-    paris: "Paris",
-    limoges: "Limoges",
-    bordeaux: "Bordeaux",
-    toulouse: "Toulouse",
+    alpha: "Test-Alpha",
+    bravo: "Test-Bravo",
+    charlie: "Test-Charlie",
+    delta: "Test-Delta",
+    echo: "Test-Echo",
 };
 
 describe("buildBulkTrips", () => {
@@ -62,6 +61,13 @@ describe("buildBulkTrips", () => {
         );
     });
 
+    it("only uses cities reserved to the test, so that no demo or real trip is found by the searches", () => {
+        for (const trip of [...trips, buildRaceTrip(NOW, 5)]) {
+            assert.match(trip.origin_city, /^Test-/);
+            assert.match(trip.destination_city, /^Test-/);
+        }
+    });
+
     it("leaves in the future, with a driver of the demo accounts", () => {
         const drivers = Object.values(DRIVERS);
         for (const trip of trips) {
@@ -80,16 +86,16 @@ describe("buildBulkTrips", () => {
 });
 
 describe("buildRaceTrip", () => {
-    it("is the Paris to Nantes trip of the race, tomorrow, with the given seats", () => {
+    it("is the Test-Alpha to Test-Foxtrot trip of the race, tomorrow, with the given seats", () => {
         const trip = buildRaceTrip(NOW, 5);
         assert.deepEqual(Object.keys(trip).sort(), [...TRIP_COLUMNS].sort());
         assert.equal(trip.trip_id, RACE_TRIP_ID);
         assert.equal(trip.seats_total, 5);
         assert.equal(trip.seats_left, 5);
-        assert.equal(trip.origin_city, "Paris");
-        assert.equal(trip.destination_city, "Nantes");
-        assert.equal(trip.origin_key, cityKey("Paris"));
-        assert.equal(trip.destination_key, cityKey("Nantes"));
+        assert.equal(trip.origin_city, "Test-Alpha");
+        assert.equal(trip.destination_city, "Test-Foxtrot");
+        assert.equal(trip.origin_key, cityKey("Test-Alpha"));
+        assert.equal(trip.destination_key, cityKey("Test-Foxtrot"));
         assert.equal(parisDay(trip.departure_time), parisDayAfter(NOW, 1));
         assert.equal(trip.status, "planned");
         assert.equal(trip.version, 1);

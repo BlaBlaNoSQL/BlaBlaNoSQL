@@ -22,12 +22,13 @@ import { userModel } from "../backend/models/user.model.js";
 import { bookingService } from "../backend/services/booking.service.js";
 import { tripService } from "../backend/services/trip.service.js";
 import { parisDayAfter, parisTime } from "../backend/utils/tripKeys.js";
-import { AXES, buildBulkTrips, buildRaceTrip, buildUsers, DAY_OFFSETS } from "./lib/loadFixtures.js";
+import { AXES, buildBulkTrips, buildRaceTrip, buildUsers, cityName, DAY_OFFSETS } from "./lib/loadFixtures.js";
 import { createTripSeeder } from "./lib/tripSeeder.js";
 import {
     checkRace,
     createRecorder,
     isExpectedRefusal,
+    isLoadTrip,
     loadTripId,
     parseArgs,
     RACE_TRIP_ID,
@@ -102,8 +103,8 @@ async function searchMongo({ from, to, date, priceMax }) {
 function randomCriteria(now) {
     const [from, to] = pick(AXES);
     return {
-        from: from[0].toUpperCase() + from.slice(1),
-        to: to[0].toUpperCase() + to.slice(1),
+        from: cityName(from),
+        to: cityName(to),
         date: parisDayAfter(now, pick(DAY_OFFSETS)),
         priceMax: pick([15, 20, 25, 30, 35, 40, 50, 60]),
     };
@@ -150,7 +151,8 @@ function createVisit({ recorder, options, now }) {
         );
         await think();
 
-        const candidates = found.length > 0 ? found : (fallback ?? []);
+        // Only trips of the test are booked: a trip of the demo or of a developer must never be filled by the load
+        const candidates = (found.length > 0 ? found : (fallback ?? [])).filter((trip) => isLoadTrip(trip.id));
         const tripId = candidates.length > 0 ? pick(candidates).id : loadTripId(1 + Math.floor(Math.random() * options.trips));
         await timed(recorder, "Q7 trip detail", () => tripService.getById(tripId));
         await think();

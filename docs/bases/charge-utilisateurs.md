@@ -24,17 +24,21 @@ Entre deux requêtes, l'utilisateur attend un temps de réflexion aléatoire (50
 Les utilisateurs démarrent étalés sur un temps de réflexion, pas tous à la même milliseconde.
 
 - **Données générées** : autant d'utilisateurs que le plus grand palier (`load-user-<n>@load.test`, domaine réservé,
-  **sans mot de passe** : aucune connexion n'est possible avec ces comptes) et 120 trajets sur 4 axes et 3 jours, de **5
-  000 places** chacun (au-delà du maximum de l'API, 8, exprès : le scénario ne remplit jamais un trajet). Ids fixes,
-  donc rejouable : le script retire d'abord ce qu'un passage interrompu a laissé, puis charge tout.
+  **sans mot de passe** : aucune connexion n'est possible avec ces comptes) et 120 trajets sur 4 axes et 3 jours, entre
+  des villes réservées au test (`Test-Alpha`, `Test-Bravo`…), de **5 000 places** chacun (au-delà du maximum de l'API,
+  8, exprès : le scénario ne remplit jamais un trajet). Ids fixes, donc rejouable : le script retire d'abord ce qu'un
+  passage interrompu a laissé (dans la limite des `--trips` et `--steps` du passage en cours : après un arrêt brutal,
+  relancer avec les mêmes options), puis charge tout. Les recherches ne peuvent trouver que ces trajets, et le script ne
+  réserve que des trajets du test : les trajets de démo ou d'un développeur ne sont jamais remplis.
 - **Course aux dernières places** : à la fin, 300 utilisateurs réservent au même instant un trajet de 5 places. Le
   script lit ensuite `trips.seats_left` (en `SERIAL`) et `bookings_by_trip` et exige : `seats_left` jamais négatif,
   jamais plus de places réservées que de places, `seats_left` + places réservées = places du trajet, aucune réservation
   restée `pending`, et au moins une réservation réussie.
-- **Nettoyage** : à la fin, même sur Ctrl+C, retrait des utilisateurs, des trajets, de leurs copies, de leurs
-  réservations et de leurs documents `trips_search`. Les événements publiés dans le flux Redis `events:trips` restent
-  (le flux est borné). **Bases de développement uniquement** : le script écrit des milliers de lignes et de
-  réservations, et les suppressions laissent des *tombstones* pendant `gc_grace_seconds`.
+- **Nettoyage** : à la fin, y compris après un premier Ctrl+C (un second quitte sans nettoyer), retrait des
+  utilisateurs, des trajets, de leurs copies, de leurs réservations et de leurs documents `trips_search`. Les événements
+  publiés dans le flux Redis `events:trips` restent (le flux est borné). **Bases de développement uniquement** : le
+  script écrit des milliers de lignes et de réservations, et les suppressions laissent des *tombstones* pendant
+  `gc_grace_seconds`.
 - **Code de sortie** : 1 si une requête échoue **jusqu'à 1 000 utilisateurs** (la cible), si la course montre un
   problème, si une visite s'arrête sur une exception, ou si le nettoyage est incomplet ; 130 après un Ctrl+C. Au-delà de
   1 000, les erreurs sont ce que le test cherche (la limite) et n'échouent pas le passage.
@@ -138,3 +142,4 @@ trajet complet : le 503 est correct, mais la réponse attendue pour ces utilisat
   requête du script suit [requetes.md](requetes.md) (axe, jour, prix, places, hors trajets supprimés), sans le filtre de
   note ni les options. À remplacer par `tripSearchService` une fois fusionné.
 - **Courses** : le script ne mesure pas l'annulation (Q14) ni la publication de trajets (Q6) sous charge.
+

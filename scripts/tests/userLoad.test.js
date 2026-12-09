@@ -6,6 +6,7 @@ import {
     DEFAULT_OPTIONS,
     formatMs,
     isExpectedRefusal,
+    isLoadTrip,
     loadTripId,
     OPERATIONS,
     parseArgs,
@@ -239,6 +240,15 @@ describe("renderTable", () => {
 
     it("keeps only the header when nothing was recorded", () => {
         assert.equal(renderTable(createRecorder().summary(1000)).split("\n").length, 2);
+    });
+});
+
+describe("isLoadTrip", () => {
+    it("recognises the ids of the trips of the test, and only them", () => {
+        assert.equal(isLoadTrip(loadTripId(1)), true);
+        assert.equal(isLoadTrip(loadTripId(120)), true);
+        assert.equal(isLoadTrip("d1000000-0000-4000-8000-000000000001"), false);
+        assert.equal(isLoadTrip(crypto.randomUUID()), false);
     });
 });
 
