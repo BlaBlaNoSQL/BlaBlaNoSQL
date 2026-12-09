@@ -5,7 +5,14 @@
 export const MAX_POSITION_TTL_SECONDS = 600;
 
 /** Default option values: the peak of docs/architecture/analyse-bdd.md ("Estimation de la charge"). */
-export const DEFAULT_OPTIONS = Object.freeze({ trips: 2000, interval: 5, steps: [400, 800, 2000], duration: 60, followers: 4 });
+export const DEFAULT_OPTIONS = Object.freeze({
+    trips: 2000,
+    interval: 5,
+    steps: [400, 800, 2000],
+    duration: 60,
+    followers: 4,
+    cassandra: false,
+});
 
 /** Saves allowed in flight at once, so that a slow Redis slows the test down instead of filling the memory. */
 export const DEFAULT_MAX_IN_FLIGHT = 256;
@@ -19,7 +26,10 @@ const LYON = { lat: 45.764, lon: 4.8357 };
 /** A trip of about 2 h with one point every 5 s ends after this many points (then the position stays at Lyon). */
 const POINTS_PER_TRIP = 1440;
 
-const OPTION_NAMES = ["trips", "interval", "steps", "duration", "followers"];
+const OPTION_NAMES = ["trips", "interval", "steps", "duration", "followers", "cassandra"];
+
+/** Options without a value: present means true. */
+const FLAG_NAMES = ["cassandra"];
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
 
 /** @param {string} name @param {string} value */
@@ -47,6 +57,11 @@ export function parseArgs(argv) {
         const name = flag.startsWith("--") ? flag.slice(2) : "";
         if (!OPTION_NAMES.includes(name))
             throw new Error(`unknown argument ${argv[i]} (accepted: ${OPTION_NAMES.map((n) => `--${n}`).join(", ")})`);
+        if (FLAG_NAMES.includes(name)) {
+            if (inlineValue !== undefined) throw new Error(`--${name} takes no value`);
+            options[name] = true;
+            continue;
+        }
         const value = inlineValue ?? argv[++i];
         if (value === undefined) throw new Error(`missing value for --${name}`);
         options[name] = name === "steps" ? parseRates(value) : parsePositiveInteger(name, value);
@@ -73,6 +88,27 @@ export function countSends(rate, durationMs) {
  */
 export function planSend(k, rate, trips) {
     return { offsetMs: (k * 1000) / rate, tripIndex: k % trips };
+}
+
+/**
+ * The write path of the API for one position (docs/bases/cassandra.md, Q20): the history in Cassandra first
+ * (`saveMany` of positionHistory.model.js), then the live position in Redis. A Cassandra failure rejects before Redis,
+ * like the API, which answers 503 and lets the simulator send the point again. The Cassandra time is kept apart.
+ * @param {{ save: (tripId: string, position: object) => Promise<boolean> }} live position.model.js
+ * @param {{ saveMany: (tripId: string, positions: object[]) => Promise<void> }} history positionHistory.model.js
+ * @param {() => number} now
+ * @param {(ms: number) => void} onHistoryWrite Receives the duration of each Cassandra write that succeeded
+ */
+export function createApiWritePath(live, history, now, onHistoryWrite) {
+    return {
+        async save(tripId, position) {
+            const { lat, lon, speed, ts } = position;
+            const startedAt = now();
+            await history.saveMany(tripId, [{ lat, lon, speed, ts }]);
+            onHistoryWrite(now() - startedAt);
+            return live.save(tripId, position);
+        },
+    };
 }
 
 /**
@@ -317,7 +353,8 @@ export async function checkTtl(readTtl, maxSeconds = MAX_POSITION_TTL_SECONDS) {
     }
 }
 
-const formatMs = (value) => (value === null ? "n/a" : `${value.toFixed(1)} ms`);
+/** One duration in ms with one decimal, "n/a" when there is none. */
+export const formatMs = (value) => (value === null ? "n/a" : `${value.toFixed(1)} ms`);
 
 function formatErrors(result) {
     if (result.errors === 0) return "0";
