@@ -19,13 +19,17 @@ function makeDeps(overrides = {}) {
         departureTime: new Date("2026-12-18T17:30:00.000Z"),
         seatsLeft: 3,
         status: "planned",
+        version: 1,
     };
 
     const calls = {
-        released: 0,
+        released: [],
         restored: [],
+        cancelledBookings: [],
+        userBookingWrites: [],
         copiesUpdated: [],
-        eventsPublished: [],
+        createdEvents: [],
+        cancelledEvents: [],
     };
 
     const bookings = {
@@ -35,17 +39,26 @@ function makeDeps(overrides = {}) {
         async claimPassengerSlot() {
             return true;
         },
-        async releasePassengerSlot() {
-            calls.released += 1;
+        async releasePassengerSlot(args) {
+            calls.released.push(args);
+            return { outcome: "released" };
         },
-        async decrementTripSeats({ expectedSeatsLeft, seats }) {
-            return { applied: true, seatsLeft: expectedSeatsLeft - seats };
+        async decrementTripSeats({ expectedSeatsLeft, expectedVersion, seats }) {
+            return { applied: true, seatsLeft: expectedSeatsLeft - seats, version: (expectedVersion ?? 0) + 1 };
         },
         async restoreTripSeats(args) {
             calls.restored.push(args);
-            return true;
+            return { applied: true, seatsLeft: args.expectedSeatsLeft + args.seats, version: (args.expectedVersion ?? 0) + 1 };
         },
-        async writeBookingTables() {},
+        async insertBooking({ createdAt }) {
+            return { status: "confirmed", createdAt };
+        },
+        async cancelBooking(args) {
+            calls.cancelledBookings.push(args);
+        },
+        async writeBookingByUser(args) {
+            calls.userBookingWrites.push(args);
+        },
         async confirmPassengerSlot() {
             return true;
         },
@@ -53,7 +66,10 @@ function makeDeps(overrides = {}) {
             calls.copiesUpdated.push(args);
         },
         async publishBookingCreated(args) {
-            calls.eventsPublished.push(args);
+            calls.createdEvents.push(args);
+        },
+        async publishBookingCancelled(args) {
+            calls.cancelledEvents.push(args);
         },
         ...overrides.bookings,
     };
@@ -76,7 +92,7 @@ function makeDeps(overrides = {}) {
 }
 
 describe("bookingService.reserve", () => {
-    it("reserves seats, updates display copies, publishes booking.created and returns the booking", async () => {
+    it("reserves seats, bumps version, publishes booking.created with version and returns the booking", async () => {
         const { service, calls } = makeDeps();
 
         const booking = await service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 2 });
@@ -91,13 +107,9 @@ describe("bookingService.reserve", () => {
         });
         assert.equal(calls.copiesUpdated.length, 1);
         assert.equal(calls.copiesUpdated[0].seatsLeft, 1);
-        assert.equal(calls.eventsPublished.length, 1);
-        assert.deepEqual(calls.eventsPublished[0], {
-            bookingId: BOOKING_ID,
-            tripId: TRIP_ID,
-            seatsLeft: 1,
-            occurredAt: NOW,
-        });
+        assert.deepEqual(calls.createdEvents, [
+            { bookingId: BOOKING_ID, tripId: TRIP_ID, seatsLeft: 1, version: 2, occurredAt: NOW },
+        ]);
     });
 
     it("throws 404 TRIP_NOT_FOUND when trip does not exist", async () => {
@@ -126,6 +138,7 @@ describe("bookingService.reserve", () => {
                     driverId: DRIVER_ID,
                     seatsLeft: 2,
                     status: "cancelled",
+                    version: 1,
                 }),
             },
         });
@@ -154,17 +167,24 @@ describe("bookingService.reserve", () => {
         );
     });
 
-    it("retries decrementTripSeats on concurrent modification and succeeds when seats remain", async () => {
+    it("retries decrementTripSeats on concurrent version/seat updates and succeeds", async () => {
         let attempts = 0;
         const { service } = makeDeps({
             bookings: {
-                async decrementTripSeats({ expectedSeatsLeft, seats }) {
+                async decrementTripSeats({ expectedSeatsLeft, expectedVersion, seats }) {
                     attempts += 1;
                     if (attempts === 1) {
-                        return { applied: false, currentSeatsLeft: 2, currentStatus: "planned" };
+                        return {
+                            applied: false,
+                            exists: true,
+                            currentSeatsLeft: 2,
+                            currentStatus: "planned",
+                            currentVersion: 2,
+                        };
                     }
                     assert.equal(expectedSeatsLeft, 2);
-                    return { applied: true, seatsLeft: expectedSeatsLeft - seats };
+                    assert.equal(expectedVersion, 2);
+                    return { applied: true, seatsLeft: expectedSeatsLeft - seats, version: expectedVersion + 1 };
                 },
             },
         });
@@ -174,35 +194,144 @@ describe("bookingService.reserve", () => {
         assert.equal(booking.status, "confirmed");
     });
 
-    it("releases the pending slot when seats run out during LWT contention", async () => {
+    it("retries up to 5 times on LWT contention then releases slot and throws 503", async () => {
+        let attempts = 0;
         const { service, calls } = makeDeps({
             bookings: {
                 async decrementTripSeats() {
-                    return { applied: false, currentSeatsLeft: 0, currentStatus: "planned" };
+                    attempts += 1;
+                    return {
+                        applied: false,
+                        exists: true,
+                        currentSeatsLeft: 3,
+                        currentStatus: "planned",
+                        currentVersion: attempts + 1,
+                    };
                 },
             },
         });
 
         await assert.rejects(
             () => service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 1 }),
-            (err) => err instanceof AppError && err.status === 409 && err.code === "NO_SEATS_LEFT",
+            (err) => err instanceof AppError && err.status === 503 && err.code === "SERVICE_UNAVAILABLE",
         );
-        assert.equal(calls.released, 1);
+        assert.equal(attempts, 5);
+        assert.equal(calls.released.length, 1);
+        assert.equal(calls.released[0].bookingId, BOOKING_ID);
     });
 
-    it("compensates both seats and pending slot when batch write fails", async () => {
+    it("releases the pending slot when the database goes down while taking the seats", async () => {
         const { service, calls } = makeDeps({
             bookings: {
-                async writeBookingTables() {
-                    throw new Error("batch write boom");
+                async decrementTripSeats() {
+                    throw new cassandra.errors.NoHostAvailableError({});
                 },
             },
         });
 
-        await assert.rejects(() => service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 2 }), /batch write boom/);
-        assert.equal(calls.restored.length, 1);
-        assert.deepEqual(calls.restored[0], { tripId: TRIP_ID, expectedSeatsLeft: 1, seats: 2 });
-        assert.equal(calls.released, 1);
+        const originalError = console.error;
+        console.error = () => {};
+        try {
+            await assert.rejects(
+                () => service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 1 }),
+                (err) => err instanceof AppError && err.status === 503 && err.code === "SERVICE_UNAVAILABLE",
+            );
+        } finally {
+            console.error = originalError;
+        }
+        assert.equal(calls.released.length, 1);
+        assert.deepEqual(calls.released[0], { tripId: TRIP_ID, userId: USER_ID, bookingId: BOOKING_ID });
+    });
+
+    it("compensates in order (slot -> retry restore seats -> booking.cancelled -> cancel bookings) when step 4 fails", async () => {
+        const order = [];
+        let restoreAttempt = 0;
+        const { service, calls } = makeDeps({
+            bookings: {
+                async confirmPassengerSlot() {
+                    return false;
+                },
+                async releasePassengerSlot(args) {
+                    order.push("release");
+                    calls.released.push(args);
+                    return { outcome: "released" };
+                },
+                async restoreTripSeats(args) {
+                    order.push("restore");
+                    calls.restored.push(args);
+                    restoreAttempt += 1;
+                    if (restoreAttempt === 1) {
+                        return { applied: false, exists: true, currentSeatsLeft: 0, currentVersion: 3 };
+                    }
+                    return { applied: true, seatsLeft: args.expectedSeatsLeft + args.seats, version: args.expectedVersion + 1 };
+                },
+                async publishBookingCancelled(args) {
+                    order.push("event");
+                    calls.cancelledEvents.push(args);
+                },
+                async cancelBooking(args) {
+                    order.push("cancelBooking");
+                    calls.cancelledBookings.push(args);
+                },
+                async writeBookingByUser(args) {
+                    if (args.status === "cancelled") order.push("cancelUserBooking");
+                    calls.userBookingWrites.push(args);
+                },
+            },
+        });
+
+        await assert.rejects(() => service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 2 }));
+
+        assert.deepEqual(order, ["release", "restore", "restore", "event", "cancelBooking", "cancelUserBooking"]);
+        assert.deepEqual(calls.cancelledEvents, [
+            { bookingId: BOOKING_ID, tripId: TRIP_ID, seatsLeft: 2, version: 4, occurredAt: NOW },
+        ]);
+        assert.deepEqual(calls.cancelledBookings, [{ bookingId: BOOKING_ID }]);
+    });
+
+    it("returns 201 without restoring seats when step 4 failed after actually confirming the slot", async () => {
+        const { service, calls } = makeDeps({
+            bookings: {
+                async confirmPassengerSlot() {
+                    throw new cassandra.errors.OperationTimedOutError("timeout");
+                },
+                async releasePassengerSlot(args) {
+                    calls.released.push(args);
+                    return { outcome: "already_confirmed" };
+                },
+            },
+        });
+
+        const originalError = console.error;
+        console.error = () => {};
+        let booking;
+        try {
+            booking = await service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 2 });
+        } finally {
+            console.error = originalError;
+        }
+
+        assert.equal(booking.status, "confirmed");
+        assert.equal(calls.restored.length, 0);
+        assert.equal(calls.cancelledBookings.length, 0);
+        assert.equal(calls.createdEvents.length, 1);
+    });
+
+    it("does not compensate when insertBooking times out with unknown outcome (503)", async () => {
+        const { service, calls } = makeDeps({
+            bookings: {
+                async insertBooking() {
+                    throw AppError.serviceUnavailable();
+                },
+            },
+        });
+
+        await assert.rejects(
+            () => service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 1 }),
+            (err) => err instanceof AppError && err.status === 503,
+        );
+        assert.equal(calls.released.length, 0);
+        assert.equal(calls.restored.length, 0);
     });
 
     it("turns a Cassandra outage into 503 SERVICE_UNAVAILABLE", async () => {
@@ -278,7 +407,7 @@ describe("bookingService.listByUser", () => {
                                 createdAt: NOW,
                             },
                         ],
-                        nextCursor: "cursor-2",
+                        nextCursor: "0001ab",
                     };
                 },
                 async findTripDetailsById(id) {
@@ -310,7 +439,7 @@ describe("bookingService.listByUser", () => {
                     trip: null,
                 },
             ],
-            pagination: { limit: 20, nextCursor: "cursor-2" },
+            pagination: { limit: 20, nextCursor: "0001ab" },
         });
     });
 

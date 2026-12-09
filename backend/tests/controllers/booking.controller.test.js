@@ -126,21 +126,23 @@ describe("POST /api/trips/:id/bookings", () => {
 
     it("GET /api/users/me/bookings returns 200 with paginated bookings for any authenticated user", async () => {
         currentRole = "passager";
-        const res = await fetch(`${baseUrl}/api/users/me/bookings?limit=5&cursor=abc`, {
+        const res = await fetch(`${baseUrl}/api/users/me/bookings?limit=5&cursor=0001ab`, {
             headers: { Authorization: "Bearer fake" },
         });
         assert.equal(res.status, 200);
         const body = await res.json();
         assert.equal(body.items.length, 1);
-        assert.deepEqual(body.pagination, { limit: 5, nextCursor: "abc" });
+        assert.deepEqual(body.pagination, { limit: 5, nextCursor: "0001ab" });
     });
 
-    it("GET /api/users/me/bookings returns 400 when limit is invalid", async () => {
+    it("GET /api/users/me/bookings returns 400 when limit or cursor is invalid", async () => {
         currentRole = "passager";
-        const res = await fetch(`${baseUrl}/api/users/me/bookings?limit=100`, {
+        const res = await fetch(`${baseUrl}/api/users/me/bookings?limit=100&cursor=zzz`, {
             headers: { Authorization: "Bearer fake" },
         });
         assert.equal(res.status, 400);
-        assert.equal((await res.json()).error.code, "VALIDATION_ERROR");
+        const body = await res.json();
+        assert.equal(body.error.code, "VALIDATION_ERROR");
+        assert.equal(body.error.details.length, 2);
     });
 });

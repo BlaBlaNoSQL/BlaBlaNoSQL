@@ -100,13 +100,13 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/reque
 | GET | /users/me/bookings | connecté | Mes réservations |
 | GET | /trips/:id/bookings | conducteur (propriétaire) | Passagers d'un trajet |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (`POST /trips/:id/bookings` et `GET /users/me/bookings` implémentés ; `DELETE /bookings/:id` et `GET /trips/:id/bookings` à implémenter ; requêtes Q13 à Q16 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
-| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps optionnel `{ seats }` (entier ≥ 1, `1` par défaut) | 201 : `{ id, tripId, userId, seats, status, createdAt }` (`status: "confirmed"`) | 400, 401, 403 (réservation de son propre trajet), 404 `TRIP_NOT_FOUND`, 409 (`ALREADY_BOOKED`, `NO_SEATS_LEFT` ou trajet non `planned`), 503 |
+| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps optionnel `{ seats }` (entier ≥ 1, `1` par défaut) | 201 : `{ id, tripId, userId, seats, status, createdAt }` (`status: "confirmed"`) | 400 (`VALIDATION_ERROR`), 401, 403 (réservation de son propre trajet ou rôle `admin`), 404 (`TRIP_NOT_FOUND`, `USER_NOT_FOUND`), 409 (`ALREADY_BOOKED`, `NO_SEATS_LEFT`, `TRIP_NOT_PLANNED`), 503 (`SERVICE_UNAVAILABLE`, dont 5 essais LWT épuisés) |
 | DELETE /bookings/:id | Paramètre d'URL `id` (UUID de la réservation) | 204 (annulation idempotente : renvoie aussi 204 si déjà `cancelled`) | 400, 401, 403 (non propriétaire), 404 `BOOKING_NOT_FOUND`, 503 |
-| GET /users/me/bookings | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination }` triés par `createdAt DESC` (`trip` peut être `null` si le trajet a été supprimé) | 400, 401, 503 |
+| GET /users/me/bookings | `query` optionnels `limit` (entier `1` à `50`, défaut `20`) et `cursor` (chaîne hexadécimale, `pageState` Cassandra, max 512 car. ; choix global de pagination encore à valider, voir [AGENTS.md](../../AGENTS.md) §7) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }` triés par `createdAt DESC` (`trip` peut être `null` si le trajet a été supprimé) | 400 (`VALIDATION_ERROR`), 401, 503 |
 | GET /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) | 200 : `{ items: [{ bookingId, userId, firstName, lastName, seats, createdAt }] }` (réservations `confirmed` uniquement, **sans l'e-mail**) | 400, 401, 403 (non propriétaire du trajet ; pas d'accès admin), 404 `TRIP_NOT_FOUND`, 503 |
 
 - Une seule réservation active par passager et par trajet : si le passager annule puis réserve de nouveau, la ligne

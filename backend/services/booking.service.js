@@ -4,10 +4,10 @@ import { userModel } from "../models/user.model.js";
 import { AppError } from "../utils/AppError.js";
 import { withCassandra } from "../utils/withCassandra.js";
 
-const MAX_SEAT_RETRIES = 3;
+const MAX_SEAT_RETRIES = 5;
 
 /**
- * Business logic for trip bookings (Q13 in docs/bases/requetes.md).
+ * Business logic for trip bookings (Q13 and Q15 in docs/bases/requetes.md).
  * @param {object} [deps] Replaced in tests
  * @param {typeof bookingModel} [deps.bookings]
  * @param {typeof userModel} [deps.users]
@@ -20,52 +20,72 @@ export function createBookingService({
     generateId = () => crypto.randomUUID(),
     now = () => new Date(),
 } = {}) {
-    async function safeReleaseSlot(tripId, userId) {
+    async function safeReleaseSlot(tripId, userId, bookingId) {
         try {
-            await bookings.releasePassengerSlot({ tripId, userId });
+            return await bookings.releasePassengerSlot({ tripId, userId, bookingId });
         } catch (err) {
-            // Deliberate exception: preserve the original booking error instead of masking it with cleanup failure
+            // Preserve the original booking error instead of masking it with a cleanup failure
             console.error(`Cassandra: failed to release pending slot (${tripId}, ${userId}): ${err.message}`);
+            return { outcome: "failed" };
         }
     }
 
-    async function safeRestoreSeats(tripId, expectedSeatsLeft, seats) {
-        try {
-            await bookings.restoreTripSeats({ tripId, expectedSeatsLeft, seats });
-        } catch (err) {
-            console.error(`Cassandra: failed to restore ${seats} seat(s) on trip ${tripId}: ${err.message}`);
-        }
-    }
-
-    async function takeSeatsWithRetry(trip, userId, seats) {
+    async function takeSeatsWithRetry(trip, seats) {
         let expectedSeatsLeft = trip.seatsLeft;
+        let expectedVersion = trip.version ?? null;
 
         for (let attempt = 0; attempt < MAX_SEAT_RETRIES; attempt += 1) {
             const result = await withCassandra(() =>
-                bookings.decrementTripSeats({ tripId: trip.tripId, expectedSeatsLeft, seats }),
+                bookings.decrementTripSeats({
+                    tripId: trip.tripId,
+                    expectedSeatsLeft,
+                    expectedVersion,
+                    seats,
+                }),
             );
-            if (result.applied) return result.seatsLeft;
+            if (result.applied) return { seatsLeft: result.seatsLeft, version: result.version };
 
-            if (result.currentStatus === null) {
-                await safeReleaseSlot(trip.tripId, userId);
-                throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
-            }
+            if (!result.exists) throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
             if (result.currentStatus !== "planned") {
-                await safeReleaseSlot(trip.tripId, userId);
                 throw AppError.conflict("Trip is not open for booking", "TRIP_NOT_PLANNED");
             }
             if (result.currentSeatsLeft < seats) {
-                await safeReleaseSlot(trip.tripId, userId);
                 throw AppError.conflict("Not enough seats left", "NO_SEATS_LEFT");
             }
             expectedSeatsLeft = result.currentSeatsLeft;
+            expectedVersion = result.currentVersion;
         }
 
-        await safeReleaseSlot(trip.tripId, userId);
-        throw AppError.conflict("Could not reserve seats due to concurrent bookings");
+        throw AppError.serviceUnavailable("Could not reserve seats due to concurrent updates");
     }
 
-    async function syncSideEffects(trip, bookingId, seatsLeft, createdAt) {
+    async function restoreSeatsWithRetry(tripId, initialSeatsLeft, initialVersion, seats) {
+        let expectedSeatsLeft = initialSeatsLeft;
+        let expectedVersion = initialVersion;
+
+        for (let attempt = 0; attempt < MAX_SEAT_RETRIES; attempt += 1) {
+            try {
+                const result = await bookings.restoreTripSeats({
+                    tripId,
+                    expectedSeatsLeft,
+                    expectedVersion,
+                    seats,
+                });
+                if (result.applied) return { seatsLeft: result.seatsLeft, version: result.version };
+                if (!result.exists) return null;
+                expectedSeatsLeft = result.currentSeatsLeft;
+                expectedVersion = result.currentVersion;
+            } catch (err) {
+                console.error(`Cassandra: failed to restore ${seats} seat(s) on trip ${tripId}: ${err.message}`);
+                return null;
+            }
+        }
+
+        console.error(`Cassandra: exhausted ${MAX_SEAT_RETRIES} retries restoring ${seats} seat(s) on trip ${tripId}`);
+        return null;
+    }
+
+    async function syncSideEffects(eventType, trip, bookingId, seatsLeft, version, occurredAt) {
         try {
             await bookings.updateTripSeatsCopies({
                 tripId: trip.tripId,
@@ -80,15 +100,46 @@ export function createBookingService({
         }
 
         try {
-            await bookings.publishBookingCreated({
-                bookingId,
-                tripId: trip.tripId,
-                seatsLeft,
-                occurredAt: createdAt,
-            });
+            const publish = eventType === "cancelled" ? bookings.publishBookingCancelled : bookings.publishBookingCreated;
+            await publish({ bookingId, tripId: trip.tripId, seatsLeft, version, occurredAt });
         } catch (err) {
-            console.error(`Redis: failed to publish booking.created for booking ${bookingId}: ${err.message}`);
+            console.error(`Redis: failed to publish booking.${eventType} for booking ${bookingId}: ${err.message}`);
         }
+    }
+
+    /**
+     * Compensates Q13 steps 3/4 in the contract order (docs/bases/requetes.md):
+     * 1. Release pending slot in bookings_by_trip first; if already confirmed, return true (do not undo).
+     * 2. Only if released: restore seats (with retry, no status condition) and publish booking.cancelled.
+     * 3. If step 3 had written bookings: cancel bookings and bookings_by_user.
+     * @returns {Promise<boolean>} true if the booking was already confirmed (caller should answer 201)
+     */
+    async function compensateAfterSeatsTaken({ trip, bookingId, userId, seats, taken, bookingWritten, bookingCreatedAt }) {
+        const release = await safeReleaseSlot(trip.tripId, userId, bookingId);
+        if (release.outcome === "already_confirmed") return true;
+        if (release.outcome !== "released") return false;
+
+        const restored = await restoreSeatsWithRetry(trip.tripId, taken.seatsLeft, taken.version, seats);
+        if (restored) {
+            await syncSideEffects("cancelled", trip, bookingId, restored.seatsLeft, restored.version, now());
+        }
+
+        if (bookingWritten) {
+            try {
+                await bookings.cancelBooking({ bookingId });
+                await bookings.writeBookingByUser({
+                    userId,
+                    createdAt: bookingCreatedAt,
+                    bookingId,
+                    tripId: trip.tripId,
+                    seats,
+                    status: "cancelled",
+                });
+            } catch (err) {
+                console.error(`Cassandra: failed to cancel booking ${bookingId} during compensation: ${err.message}`);
+            }
+        }
+        return false;
     }
 
     return {
@@ -123,37 +174,71 @@ export function createBookingService({
             );
             if (!claimed) throw AppError.conflict("You already have a booking for this trip", "ALREADY_BOOKED");
 
-            // Step 2: decrement seats_left with LWT (compensates step 1 on refusal)
-            let newSeatsLeft;
+            // Step 2: decrement seats_left and bump version (release pending slot on ANY failure, including 503)
+            let taken;
             try {
-                newSeatsLeft = await takeSeatsWithRetry(trip, userId, seats);
+                taken = await takeSeatsWithRetry(trip, seats);
             } catch (err) {
-                if (!(err instanceof AppError)) await safeReleaseSlot(tripId, userId);
+                await safeReleaseSlot(tripId, userId, bookingId);
                 throw err;
             }
 
-            // Steps 3 & 4: persist booking tables and confirm slot (compensates steps 1 & 2 on failure)
+            // Step 3a: insert into bookings (LWT). Unknown timeout outcome after 3 retries leaves slot pending (no compensation).
+            let bookingRow;
+            try {
+                bookingRow = await bookings.insertBooking({ bookingId, tripId, userId, seats, createdAt });
+            } catch (err) {
+                if (err instanceof AppError && err.status === 503) throw err;
+                await compensateAfterSeatsTaken({
+                    trip,
+                    bookingId,
+                    userId,
+                    seats,
+                    taken,
+                    bookingWritten: false,
+                    bookingCreatedAt: createdAt,
+                });
+                await withCassandra(() => {
+                    throw err;
+                });
+            }
+
+            // Step 3b & Step 4: write bookings_by_user and confirm bookings_by_trip
             try {
                 await withCassandra(async () => {
-                    await bookings.writeBookingTables({ bookingId, tripId, userId, seats, createdAt });
-                    const confirmed = await bookings.confirmPassengerSlot({ tripId, userId });
+                    await bookings.writeBookingByUser({
+                        userId,
+                        createdAt: bookingRow.createdAt,
+                        bookingId,
+                        tripId,
+                        seats,
+                        status: bookingRow.status,
+                    });
+                    const confirmed = await bookings.confirmPassengerSlot({ tripId, userId, bookingId });
                     if (!confirmed) throw new Error(`bookings_by_trip slot (${tripId}, ${userId}) could not be confirmed`);
                 });
             } catch (err) {
-                await safeRestoreSeats(tripId, newSeatsLeft, seats);
-                await safeReleaseSlot(tripId, userId);
-                throw err;
+                const alreadyConfirmed = await compensateAfterSeatsTaken({
+                    trip,
+                    bookingId,
+                    userId,
+                    seats,
+                    taken,
+                    bookingWritten: true,
+                    bookingCreatedAt: bookingRow.createdAt,
+                });
+                if (!alreadyConfirmed) throw err;
             }
 
-            await syncSideEffects(trip, bookingId, newSeatsLeft, createdAt);
+            await syncSideEffects("created", trip, bookingId, taken.seatsLeft, taken.version, bookingRow.createdAt);
 
             return {
                 id: bookingId,
                 tripId,
                 userId,
                 seats,
-                status: "confirmed",
-                createdAt: createdAt.toISOString(),
+                status: bookingRow.status,
+                createdAt: bookingRow.createdAt.toISOString(),
             };
         },
 

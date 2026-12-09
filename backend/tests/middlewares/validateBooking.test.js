@@ -72,8 +72,8 @@ describe("validateListMyBookings", () => {
         assert.deepEqual(req.pagination, { limit: 20, cursor: undefined });
     });
 
-    it("accepts a valid limit and cursor", () => {
-        const req = { query: { limit: "10", cursor: "opaque-page-state" } };
+    it("accepts a valid limit and hexadecimal cursor", () => {
+        const req = { query: { limit: "10", cursor: "0001ab23ef" } };
         let nextCalled = false;
 
         validateListMyBookings(req, {}, () => {
@@ -81,7 +81,7 @@ describe("validateListMyBookings", () => {
         });
 
         assert.equal(nextCalled, true);
-        assert.deepEqual(req.pagination, { limit: 10, cursor: "opaque-page-state" });
+        assert.deepEqual(req.pagination, { limit: 10, cursor: "0001ab23ef" });
     });
 
     for (const invalidLimit of ["0", "51", "-1", "abc", "1.5"]) {
@@ -99,16 +99,18 @@ describe("validateListMyBookings", () => {
         });
     }
 
-    it("rejects an empty cursor with 400", () => {
-        const req = { query: { cursor: "   " } };
+    for (const invalidCursor of ["", "   ", "zzz", "not-hex!"]) {
+        it(`rejects non-hex cursor ${JSON.stringify(invalidCursor)} with 400`, () => {
+            const req = { query: { cursor: invalidCursor } };
 
-        assert.throws(
-            () => validateListMyBookings(req, {}, () => {}),
-            (err) =>
-                err instanceof AppError &&
-                err.status === 400 &&
-                err.code === "VALIDATION_ERROR" &&
-                err.details[0].field === "cursor",
-        );
-    });
+            assert.throws(
+                () => validateListMyBookings(req, {}, () => {}),
+                (err) =>
+                    err instanceof AppError &&
+                    err.status === 400 &&
+                    err.code === "VALIDATION_ERROR" &&
+                    err.details[0].field === "cursor",
+            );
+        });
+    }
 });

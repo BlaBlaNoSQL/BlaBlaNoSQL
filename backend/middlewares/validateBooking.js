@@ -1,6 +1,7 @@
 import { AppError } from "../utils/AppError.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CURSOR_PATTERN = /^[0-9a-f]+$/i;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const MAX_CURSOR_LENGTH = 512;
@@ -55,7 +56,7 @@ export function validateListMyBookings(req, res, next) {
     const rawCursor = req.query?.cursor;
     let cursor;
     if (rawCursor !== undefined) {
-        if (typeof rawCursor !== "string" || rawCursor.trim() === "" || rawCursor.length > MAX_CURSOR_LENGTH) {
+        if (typeof rawCursor !== "string" || rawCursor.length > MAX_CURSOR_LENGTH || !CURSOR_PATTERN.test(rawCursor)) {
             details.push({ field: "cursor", message: "Invalid pagination cursor" });
         } else {
             cursor = rawCursor;

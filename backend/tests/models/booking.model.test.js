@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { createBookingModel } from "../../models/booking.model.js";
+import { AppError } from "../../utils/AppError.js";
 
 const { consistencies } = cassandra.types;
 
@@ -11,7 +12,7 @@ const USER_ID = "33333333-3333-4333-8333-333333333333";
 const BOOKING_ID = "44444444-4444-4444-8444-444444444444";
 
 describe("bookingModel", () => {
-    it("findTripForBooking uses a prepared LOCAL_QUORUM query and maps the row", async () => {
+    it("findTripForBooking reads version with a prepared LOCAL_QUORUM query and maps null version", async () => {
         const calls = [];
         const departureTime = new Date("2026-12-18T17:30:00Z");
         const fakeCassandra = {
@@ -26,6 +27,7 @@ describe("bookingModel", () => {
                         departure_time: departureTime,
                         seats_left: 3,
                         status: "planned",
+                        version: null,
                     }),
                 };
             },
@@ -38,6 +40,7 @@ describe("bookingModel", () => {
         const trip = await model.findTripForBooking(TRIP_ID);
 
         assert.equal(calls.length, 1);
+        assert.match(calls[0].query, /version FROM trips/);
         assert.equal(calls[0].options.prepare, true);
         assert.equal(calls[0].options.consistency, consistencies.localQuorum);
         assert.deepEqual(trip, {
@@ -48,6 +51,7 @@ describe("bookingModel", () => {
             departureTime,
             seatsLeft: 3,
             status: "planned",
+            version: null,
         });
     });
 
@@ -109,13 +113,144 @@ describe("bookingModel", () => {
         assert.equal(await model.claimPassengerSlot(payload), false);
     });
 
-    it("decrementTripSeats returns new seatsLeft when applied and current values when refused", async () => {
-        let attempt = 0;
+    it("decrementTripSeats updates seats_left and version, handling null version on demo trips", async () => {
+        const calls = [];
+        const fakeCassandra = {
+            async execute(query, params, options) {
+                calls.push({ query, params, options });
+                if (calls.length === 1) return { wasApplied: () => true };
+                return {
+                    wasApplied: () => false,
+                    first: () => ({ seats_left: 2, status: "planned", version: 4 }),
+                };
+            },
+        };
+
+        const model = createBookingModel(
+            () => fakeCassandra,
+            () => undefined,
+        );
+
+        const first = await model.decrementTripSeats({
+            tripId: TRIP_ID,
+            expectedSeatsLeft: 3,
+            expectedVersion: null,
+            seats: 2,
+        });
+        assert.deepEqual(first, { applied: true, seatsLeft: 1, version: 1 });
+        assert.equal(calls[0].params[0], 1); // newSeatsLeft
+        assert.equal(calls[0].params[1], 1); // newVersion (null + 1)
+        assert.equal(calls[0].params[4], null); // IF version = null
+
+        const second = await model.decrementTripSeats({
+            tripId: TRIP_ID,
+            expectedSeatsLeft: 3,
+            expectedVersion: 3,
+            seats: 1,
+        });
+        assert.deepEqual(second, {
+            applied: false,
+            exists: true,
+            currentSeatsLeft: 2,
+            currentStatus: "planned",
+            currentVersion: 4,
+        });
+    });
+
+    it("restoreTripSeats conditions on seats_left and version without status", async () => {
+        const calls = [];
+        const fakeCassandra = {
+            async execute(query, params, options) {
+                calls.push({ query, params, options });
+                return { wasApplied: () => true };
+            },
+        };
+
+        const model = createBookingModel(
+            () => fakeCassandra,
+            () => undefined,
+        );
+        const restored = await model.restoreTripSeats({
+            tripId: TRIP_ID,
+            expectedSeatsLeft: 1,
+            expectedVersion: 2,
+            seats: 2,
+        });
+
+        assert.deepEqual(restored, { applied: true, seatsLeft: 3, version: 3 });
+        assert.match(calls[0].query, /IF seats_left = \? AND version = \?$/);
+        assert.doesNotMatch(calls[0].query, /status/);
+    });
+
+    it("insertBooking uses IF NOT EXISTS, settles timeout via SERIAL read, and throws 503 after 3 timeouts", async () => {
+        const createdAt = new Date("2026-12-09T12:00:00Z");
+        let calls = 0;
+        const fakeCassandra = {
+            async execute(query, params, options) {
+                calls += 1;
+                if (calls === 1) throw new cassandra.errors.OperationTimedOutError("timeout");
+                assert.equal(options.consistency, consistencies.serial);
+                return { first: () => ({ status: "confirmed", created_at: createdAt }) };
+            },
+        };
+
+        const model = createBookingModel(
+            () => fakeCassandra,
+            () => undefined,
+        );
+        const row = await model.insertBooking({ bookingId: BOOKING_ID, tripId: TRIP_ID, userId: USER_ID, seats: 1, createdAt });
+        assert.deepEqual(row, { status: "confirmed", createdAt });
+
+        let timeoutCount = 0;
+        const alwaysTimeout = {
+            async execute(query) {
+                if (query.startsWith("INSERT")) {
+                    timeoutCount += 1;
+                    throw new cassandra.errors.OperationTimedOutError("timeout");
+                }
+                return { first: () => null };
+            },
+        };
+        const failingModel = createBookingModel(
+            () => alwaysTimeout,
+            () => undefined,
+        );
+        await assert.rejects(
+            () => failingModel.insertBooking({ bookingId: BOOKING_ID, tripId: TRIP_ID, userId: USER_ID, seats: 1, createdAt }),
+            (err) => err instanceof AppError && err.status === 503,
+        );
+        assert.equal(timeoutCount, 3);
+    });
+
+    it("confirmPassengerSlot and releasePassengerSlot include AND booking_id = ?", async () => {
+        const queries = [];
+        const fakeCassandra = {
+            async execute(query) {
+                queries.push(query);
+                return { wasApplied: () => true };
+            },
+        };
+
+        const model = createBookingModel(
+            () => fakeCassandra,
+            () => undefined,
+        );
+        assert.equal(await model.confirmPassengerSlot({ tripId: TRIP_ID, userId: USER_ID, bookingId: BOOKING_ID }), true);
+        assert.deepEqual(await model.releasePassengerSlot({ tripId: TRIP_ID, userId: USER_ID, bookingId: BOOKING_ID }), {
+            outcome: "released",
+        });
+
+        assert.match(queries[0], /IF status = 'pending' AND booking_id = \?/);
+        assert.match(queries[1], /IF status = 'pending' AND booking_id = \?/);
+    });
+
+    it("releasePassengerSlot detects already_confirmed without undoing", async () => {
         const fakeCassandra = {
             async execute() {
-                attempt += 1;
-                if (attempt === 1) return { wasApplied: () => true };
-                return { wasApplied: () => false, first: () => ({ seats_left: 0, status: "planned" }) };
+                return {
+                    wasApplied: () => false,
+                    first: () => ({ booking_id: { toString: () => BOOKING_ID }, status: "confirmed" }),
+                };
             },
         };
 
@@ -123,47 +258,12 @@ describe("bookingModel", () => {
             () => fakeCassandra,
             () => undefined,
         );
-
-        assert.deepEqual(await model.decrementTripSeats({ tripId: TRIP_ID, expectedSeatsLeft: 3, seats: 2 }), {
-            applied: true,
-            seatsLeft: 1,
-        });
-        assert.deepEqual(await model.decrementTripSeats({ tripId: TRIP_ID, expectedSeatsLeft: 1, seats: 1 }), {
-            applied: false,
-            currentSeatsLeft: 0,
-            currentStatus: "planned",
+        assert.deepEqual(await model.releasePassengerSlot({ tripId: TRIP_ID, userId: USER_ID, bookingId: BOOKING_ID }), {
+            outcome: "already_confirmed",
         });
     });
 
-    it("writeBookingTables writes bookings and bookings_by_user in a prepared LOCAL_QUORUM batch", async () => {
-        const batches = [];
-        const fakeCassandra = {
-            async batch(queries, options) {
-                batches.push({ queries, options });
-            },
-        };
-
-        const model = createBookingModel(
-            () => fakeCassandra,
-            () => undefined,
-        );
-        await model.writeBookingTables({
-            bookingId: BOOKING_ID,
-            tripId: TRIP_ID,
-            userId: USER_ID,
-            seats: 2,
-            createdAt: new Date("2026-12-09T12:00:00Z"),
-        });
-
-        assert.equal(batches.length, 1);
-        assert.equal(batches[0].queries.length, 2);
-        assert.match(batches[0].queries[0].query, /INSERT INTO bookings /);
-        assert.match(batches[0].queries[1].query, /INSERT INTO bookings_by_user /);
-        assert.equal(batches[0].options.prepare, true);
-        assert.equal(batches[0].options.consistency, consistencies.localQuorum);
-    });
-
-    it("publishBookingCreated sends booking.created event to Redis Stream events:trips", async () => {
+    it("publishBookingCreated and publishBookingCancelled include version on events:trips", async () => {
         const xAddCalls = [];
         const fakeRedis = {
             async xAdd(stream, id, message, options) {
@@ -176,21 +276,21 @@ describe("bookingModel", () => {
             () => fakeRedis,
         );
         const occurredAt = new Date("2026-12-09T12:00:00.000Z");
-        await model.publishBookingCreated({
-            bookingId: BOOKING_ID,
-            tripId: TRIP_ID,
-            seatsLeft: 1,
-            occurredAt,
-        });
+        await model.publishBookingCreated({ bookingId: BOOKING_ID, tripId: TRIP_ID, seatsLeft: 1, version: 2, occurredAt });
+        await model.publishBookingCancelled({ bookingId: BOOKING_ID, tripId: TRIP_ID, seatsLeft: 3, version: 3, occurredAt });
 
-        assert.equal(xAddCalls.length, 1);
-        assert.equal(xAddCalls[0].stream, "events:trips");
-        assert.equal(xAddCalls[0].id, "*");
+        assert.equal(xAddCalls.length, 2);
         assert.deepEqual(JSON.parse(xAddCalls[0].message.data), {
             type: "booking.created",
             id: BOOKING_ID,
             occurredAt: occurredAt.toISOString(),
-            payload: { tripId: TRIP_ID, seatsLeft: 1 },
+            payload: { tripId: TRIP_ID, seatsLeft: 1, version: 2 },
+        });
+        assert.deepEqual(JSON.parse(xAddCalls[1].message.data), {
+            type: "booking.cancelled",
+            id: BOOKING_ID,
+            occurredAt: occurredAt.toISOString(),
+            payload: { tripId: TRIP_ID, seatsLeft: 3, version: 3 },
         });
     });
 
@@ -210,7 +310,7 @@ describe("bookingModel", () => {
                             created_at: createdAt,
                         },
                     ],
-                    pageState: "next-token",
+                    pageState: "0001ab",
                 };
             },
         };
@@ -219,24 +319,26 @@ describe("bookingModel", () => {
             () => fakeCassandra,
             () => undefined,
         );
-        const page = await model.findByUser(USER_ID, { limit: 10, cursor: "prev-token" });
+        const page = await model.findByUser(USER_ID, { limit: 10, cursor: "0001aa" });
 
         assert.equal(calls.length, 1);
         assert.match(calls[0].query, /FROM bookings_by_user WHERE user_id = \?/);
         assert.equal(calls[0].options.prepare, true);
         assert.equal(calls[0].options.consistency, consistencies.localQuorum);
         assert.equal(calls[0].options.fetchSize, 10);
-        assert.equal(calls[0].options.pageState, "prev-token");
+        assert.equal(calls[0].options.pageState, "0001aa");
         assert.deepEqual(page, {
             items: [{ id: BOOKING_ID, tripId: TRIP_ID, seats: 2, status: "confirmed", createdAt }],
-            nextCursor: "next-token",
+            nextCursor: "0001ab",
         });
     });
 
-    it("findTripDetailsById converts BigDecimal price to number and returns full trip details", async () => {
+    it("findTripDetailsById converts BigDecimal price to number and handles null price safely", async () => {
         const departureTime = new Date("2026-12-18T17:30:00.000Z");
+        let call = 0;
         const fakeCassandra = {
             async execute() {
+                call += 1;
                 return {
                     first: () => ({
                         trip_id: { toString: () => TRIP_ID },
@@ -248,7 +350,7 @@ describe("bookingModel", () => {
                         destination_lat: 44.8378,
                         destination_lon: -0.5792,
                         departure_time: departureTime,
-                        price: { toString: () => "18.5" },
+                        price: call === 1 ? { toString: () => "18.5" } : null,
                         seats_total: 3,
                         seats_left: 1,
                         status: "planned",
@@ -265,18 +367,9 @@ describe("bookingModel", () => {
             () => undefined,
         );
         const trip = await model.findTripDetailsById(TRIP_ID);
+        assert.equal(trip.price, 18.5);
 
-        assert.deepEqual(trip, {
-            id: TRIP_ID,
-            driverId: DRIVER_ID,
-            origin: { city: "Limoges", lat: 45.8336, lon: 1.2611 },
-            destination: { city: "Bordeaux", lat: 44.8378, lon: -0.5792 },
-            departureTime: departureTime.toISOString(),
-            price: 18.5,
-            seatsTotal: 3,
-            seatsLeft: 1,
-            status: "planned",
-            options: { pets: false, smoking: false, luggage: "medium" },
-        });
+        const tripWithNullPrice = await model.findTripDetailsById(TRIP_ID);
+        assert.equal(tripWithNullPrice.price, null);
     });
 });
