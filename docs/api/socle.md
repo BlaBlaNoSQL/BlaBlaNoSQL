@@ -205,6 +205,7 @@ En plus du model factice des trajets, `models/` contient :
 | `models/position.model.js`      | Dernière position d'un trajet, carte des trajets en circulation, canal en direct                       |
 | `models/tripEvent.model.js`     | Publication des événements `events:trips` après une écriture Cassandra ([redis.md](../bases/redis.md)) |
 | `models/booking.model.js`       | Une méthode par requête de Q13 (réserver), Q14 (annuler) et Q15 (mes réservations) : `trips` et ses copies de `seats_left`, `bookings_by_trip`, `bookings`, `bookings_by_user` ([requetes.md](../bases/requetes.md)) |
+| `models/review.model.js`        | Une méthode par requête de Q17 (noter), Q18 (avis reçus) et Q19 (note moyenne) : `reviews_by_trip`, `reviews_by_user`, `user_rating` ([cassandra.md](../bases/cassandra.md)) |
 
 `services/booking.service.js` enchaîne les étapes de Q13 et Q14 (« Réserver et annuler, étape par étape » dans
 [requetes.md](../bases/requetes.md)) : nouveaux essais bornés, compensations, erreurs du contrat (`TRIP_NOT_FOUND`,
@@ -213,6 +214,13 @@ En plus du model factice des trajets, `models/` contient :
 `book({ tripId, userId, seats })` (nom et prénom lus dans le profil du passager), `cancel({ bookingId, userId })` et
 `listByUser({ userId, limit, cursor })`. `controllers/booking.controller.js` et `routes/booking.routes.js` les
 exposent : `POST /trips/:id/bookings`, `DELETE /bookings/:id` et `GET /users/me/bookings`.
+
+`services/review.service.js` enchaîne les étapes de Q17 (« Avis et note moyenne » dans
+[cassandra.md](../bases/cassandra.md)) : participation de l'auteur et de la personne notée, avis réclamé par transaction
+légère, compteurs de `user_rating` envoyés une seule fois, puis `review.created`. Erreurs du contrat :
+`TRIP_NOT_FOUND`, `TRIP_NOT_DONE`, `ALREADY_REVIEWED`, `USER_NOT_FOUND`, 400 (se noter soi-même), 403 (non
+participant) et 503. Il expose `create`, `getRating` et `listByUser`, et attend des entrées déjà validées : la route, le
+middleware de validation et le controller restent à écrire par le pôle API.
 
 Deux utilitaires partagés : `utils/writeThenPublish.js` fait l'écriture Cassandra puis publie
 l'événement qui la décrit (à utiliser pour toute écriture de trajet, de réservation ou d'avis), et `utils/isUuid.js`

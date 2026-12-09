@@ -208,7 +208,7 @@ arrêt, ne les rendent qu'une fois.
 
 | #   | Besoin                                       | Route                              | Base et structure                                         | Accès                                                         | Cohérence      |
 | --- | -------------------------------------------- | ---------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
-| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` et `trips` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Participation, pour l'auteur comme pour la cible : passager `confirmed` (Q16) ou conducteur du trajet (`trips.driver_id`, Q7) ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** ; événement `review.created` | `SERIAL` + `LOCAL_QUORUM` |
+| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` et `trips` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Trajet `done` seulement (sinon 409 `TRIP_NOT_DONE`) ; participation, pour l'auteur comme pour la cible : passager `confirmed` (Q16) ou conducteur du trajet (`trips.driver_id`, Q7), sinon 403 ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` (déjà là : 409 `ALREADY_REVIEWED` ; délai dépassé : relecture `SERIAL`, trois envois au plus puis 503) ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** (un échec est journalisé, l'avis reste et la réponse est 201, sans événement) ; puis relecture des compteurs en `LOCAL_QUORUM` et événement `review.created` | `SERIAL` + `LOCAL_QUORUM` |
 | Q18 | Avis reçus par un utilisateur                | `GET /users/:id/reviews`           | Cassandra `reviews_by_user`                               | Partition `target_user_id`, tri `created_at DESC`, paginé     | `LOCAL_ONE`    |
 | Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id` ; moyenne = somme / nombre, à la lecture   | `LOCAL_ONE`    |
 | Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; progression calculée le long de l'itinéraire (Q27) ; puis un script Redis en un aller-retour, ignoré si une position plus récente est déjà enregistrée ([redis.md](redis.md)) | `ONE`          |
@@ -223,7 +223,8 @@ arrêt, ne les rendent qu'une fois.
 ## Ce que cette liste change pour les tables
 
 À valider par les responsables de la base principale, puis à reporter dans [cassandra.md](cassandra.md) avant d'être codé.
-`bookings` et `bookings_by_trip` y sont depuis la #70 (tables des trajets et des réservations) ; restent :
+`bookings` et `bookings_by_trip` y sont depuis la #70 (tables des trajets et des réservations), `reviews_by_trip`,
+`reviews_by_user` et `user_rating` depuis la #34 ; restent :
 
 | Table proposée     | Clé de partition | Clustering                 | Pourquoi                                                                                              |
 | ------------------ | ---------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -233,8 +234,9 @@ arrêt, ne les rendent qu'une fois.
 
 Limite des compteurs de `user_rating` : un incrément rejoué (nouvel essai après un délai dépassé) compte deux fois, et
 Cassandra ne permet pas de le détecter. D'où la règle de Q17 : pas de nouvel essai automatique. Si la note s'écarte des
-avis, on la recalcule depuis `reviews_by_user` (une partition par utilisateur). Autre option à trancher avec les
-responsables : ne pas avoir de compteurs et calculer la moyenne depuis `reviews_by_user` à la lecture, mise en cache.
+avis, on la recalcule depuis `reviews_by_user` (une partition par utilisateur). Option écartée le 09/12/2026 (issue
+#34) : ne pas avoir de compteurs et calculer la moyenne depuis `reviews_by_user` à la lecture, mise en cache ; l'issue
+demande des compteurs, lus sans calcul.
 
 À noter aussi pour [cassandra.md](cassandra.md) : le keyspace donné en exemple (`'dc1': 3`) ne fonctionne pas en local. Le
 datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc créé par le service `cassandra-init` de

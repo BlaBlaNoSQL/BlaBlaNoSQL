@@ -177,11 +177,14 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
 | GET | /users/:id/reviews | public | Avis reçus par un utilisateur |
 | GET | /users/:id/rating | public | Note moyenne |
 
+Routes encore à implémenter (pôle API) ; le model (`models/review.model.js`) et le service (`services/review.service.js`)
+existent ([socle.md](socle.md)).
+
 Contrat détaillé (à implémenter en v0.4 ; requêtes Q17 à Q19 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
-| POST /trips/:id/reviews | Paramètre d'URL `id` (UUID du trajet) ; corps `{ targetUserId, rating, comment? }` (`rating` entier 1 à 5, `comment` texte borné) | 201 : `{ id, tripId, authorId, targetUserId, authorRole, rating, comment, createdAt }` | 400 (auto-notation ou champ invalide), 401, 403 (non participant au trajet), 404 `TRIP_NOT_FOUND`, 409 `ALREADY_REVIEWED`, 503 |
+| POST /trips/:id/reviews | Paramètre d'URL `id` (UUID du trajet) ; corps `{ targetUserId, rating, comment? }` (`rating` entier 1 à 5, `comment` texte borné) | 201 : `{ id, tripId, authorId, targetUserId, authorRole, rating, comment, createdAt }` | 400 (auto-notation ou champ invalide), 401, 403 (auteur ou personne notée non participant au trajet), 404 `TRIP_NOT_FOUND`, 409 `ALREADY_REVIEWED` ou `TRIP_NOT_DONE` (trajet pas encore terminé), 503 |
 | GET /users/:id/reviews | Paramètre d'URL `id` (UUID) ; pagination | 200 : `{ items: [{ id, tripId, authorId, authorRole, rating, comment, createdAt }], pagination }` triés par `createdAt DESC` | 400, 404 `USER_NOT_FOUND`, 503 |
 | GET /users/:id/rating | Paramètre d'URL `id` (UUID) | 200 : `{ userId, average, count }` (`average: null` si `count === 0`) | 400, 404 `USER_NOT_FOUND`, 503 |
 
