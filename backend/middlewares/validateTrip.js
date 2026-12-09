@@ -161,6 +161,24 @@ function checkNumericQueryIn(value, min, max, label, { exclusiveMin = false } = 
 // shortcut: minRating, pets, smoking, luggage and sort=rating need MongoDB trips_search; refused until it is plugged in
 const notSupportedYet = (value) => (value === undefined ? null : "Not supported yet");
 
+/** Filters shared by /trips/search and /trips/nearby: checked as query strings, converted by toFilters. */
+const FILTER_RULES = {
+    priceMax: optional((v) => (typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? null : "Must be a number ≥ 0")),
+    seatsMin: optional((v) => (typeof v === "string" && /^[1-9]\d{0,2}$/.test(v) ? null : "Must be an integer ≥ 1")),
+    sort: optional((v) => (SORTS.includes(v) ? null : `Must be one of: ${SORTS.join(", ")}`)),
+    minRating: notSupportedYet,
+    pets: notSupportedYet,
+    smoking: notSupportedYet,
+    luggage: notSupportedYet,
+};
+
+/** @param {Record<string, string | undefined>} raw Query already checked by FILTER_RULES @returns the converted filters */
+const toFilters = (raw) => ({
+    priceMax: raw.priceMax === undefined ? undefined : Number(raw.priceMax),
+    seatsMin: raw.seatsMin === undefined ? undefined : Number(raw.seatsMin),
+    sort: raw.sort ?? "departureTime",
+});
+
 /**
  * GET /trips/search. Query values are strings: they are checked, then converted. Unknown parameters are ignored.
  * Express 5 makes req.query a getter, hence the own property that replaces it.
@@ -171,22 +189,9 @@ export const validateSearchTrips = (req, res, next) => {
         from: checkCity,
         to: checkCity,
         date: checkDay,
-        priceMax: optional((v) => (typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? null : "Must be a number ≥ 0")),
-        seatsMin: optional((v) => (typeof v === "string" && /^[1-9]\d{0,2}$/.test(v) ? null : "Must be an integer ≥ 1")),
-        sort: optional((v) => (SORTS.includes(v) ? null : `Must be one of: ${SORTS.join(", ")}`)),
-        minRating: notSupportedYet,
-        pets: notSupportedYet,
-        smoking: notSupportedYet,
-        luggage: notSupportedYet,
+        ...FILTER_RULES,
     });
-    const query = {
-        from: raw.from,
-        to: raw.to,
-        date: raw.date,
-        priceMax: raw.priceMax === undefined ? undefined : Number(raw.priceMax),
-        seatsMin: raw.seatsMin === undefined ? undefined : Number(raw.seatsMin),
-        sort: raw.sort ?? "departureTime",
-    };
+    const query = { from: raw.from, to: raw.to, date: raw.date, ...toFilters(raw) };
     Object.defineProperty(req, "query", { value: query });
     next();
 };
@@ -204,22 +209,14 @@ export const validateNearbyTrips = (req, res, next) => {
                 exclusiveMin: true,
             }),
         date: optional(checkDay),
-        priceMax: optional((v) => (typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? null : "Must be a number ≥ 0")),
-        seatsMin: optional((v) => (typeof v === "string" && /^[1-9]\d{0,2}$/.test(v) ? null : "Must be an integer ≥ 1")),
-        sort: optional((v) => (SORTS.includes(v) ? null : `Must be one of: ${SORTS.join(", ")}`)),
-        minRating: notSupportedYet,
-        pets: notSupportedYet,
-        smoking: notSupportedYet,
-        luggage: notSupportedYet,
+        ...FILTER_RULES,
     });
     const query = {
         lat: Number(raw.lat),
         lon: Number(raw.lon),
         radiusKm: Number(raw.radiusKm),
         date: raw.date,
-        priceMax: raw.priceMax === undefined ? undefined : Number(raw.priceMax),
-        seatsMin: raw.seatsMin === undefined ? undefined : Number(raw.seatsMin),
-        sort: raw.sort ?? "departureTime",
+        ...toFilters(raw),
     };
     Object.defineProperty(req, "query", { value: query });
     next();

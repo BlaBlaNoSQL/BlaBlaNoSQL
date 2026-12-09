@@ -97,6 +97,15 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
 - Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
   Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
   `GET /users/me/trips` restent à faire.
+- Entrées déjà validées par des middlewares de `backend/middlewares/validateTrip.js`, pas encore branchés sur une route :
+  - `PUT /trips/:id` : au moins un champ parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`,
+    `options`, avec les mêmes règles qu'à la publication ; `status` parmi les valeurs proposées ci-dessus ; les champs
+    inconnus et les champs absents sont écartés. Villes de départ et d'arrivée comparées seulement quand les deux sont
+    envoyées : si une seule l'est, le service compare avec la ville enregistrée.
+  - `GET /trips/nearby` : `lat`, `lon` et `radiusKm` obligatoires, `radiusKm` supérieur à 0 et au plus 100 km ; mêmes
+    filtres facultatifs que `/trips/search` (`date`, `priceMax`, `seatsMin`, `sort`), avec les mêmes refus pour `minRating`,
+    `pets`, `smoking`, `luggage`.
+  - `GET /users/me/trips` : pagination, voir Conventions.
 
 ## Réservations
 
@@ -242,7 +251,12 @@ Contrat détaillé (à implémenter en v0.4 ; requête Q26 de [bases/requetes.md
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).
 - Erreurs : `{ "error": { "code": "...", "message": "...", "details": ... } }`. `details` est facultatif : il liste par
   exemple les champs invalides d'une erreur de validation (400).
-- Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
+- Pagination des listes : en l'état du code, par curseur (choix à confirmer, AGENTS.md §7). `?limit=` (entier de 1 à 50,
+  20 par défaut) et `?cursor=` (valeur `nextCursor` de la page précédente, texte hexadécimal d'au plus 512 caractères) ;
+  la réponse porte `pagination: { limit, nextCursor }`, `nextCursor` valant `null` sur la dernière page. Un `limit` ou un
+  `cursor` invalide, ou répété (`?limit=1&limit=2`), répond 400. Un seul middleware, `validatePagination`
+  (`backend/middlewares/validate.js`), sert `GET /users/me/bookings` et `GET /users/me/trips`. La recherche n'est pas
+  encore paginée.
 - Les routes fixes sous `/trips` (`/trips/search`, `/trips/nearby`, `/trips/live`) sont déclarées **avant**
   `/trips/:id`, sinon Express les prend pour un identifiant.
 - Requête faite aux bases par chaque route : [bases/requetes.md](../bases/requetes.md).
