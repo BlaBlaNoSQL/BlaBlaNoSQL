@@ -258,6 +258,10 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   pas implémentée, et aucun passage automatique n'est prévu. À décider avec le pôle API, pour `planned → in_progress`
   **et** `in_progress → done`. En attendant, le suivi du front déduit le statut d'un trajet `planned` de ses positions :
   règle et limites dans [frontend/README.md](../../frontend/README.md), section « Règles ».
+- Avant le départ (trajet `planned` sans position), le front n'ouvre pas le flux (5 flux ouverts au plus par personne) :
+  il lit `/positions/current` toutes les 10 s jusqu'à la première position (détail dans
+  [frontend/README.md](../../frontend/README.md), section « Règles »). Un événement, ou le passage à `in_progress`, rendrait
+  cette interrogation inutile.
 
 Suivi en direct (`/trips/:id/positions/stream`, implémenté) :
 

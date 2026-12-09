@@ -23,6 +23,8 @@ const MIN_RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;
 /** A stream that stayed open this long, or brought a position, worked: the next cut waits the normal delay again. */
 const STEADY_MS = 30_000;
+/** Delay between two reads of the current position of a trip that has not left yet. */
+const POLL_MS = 10_000;
 
 /**
  * @param {number} retryMs Delay asked by the stream
@@ -73,9 +75,27 @@ function pause(delayMs, signal) {
     });
 }
 
+/** @param {AbortSignal} signal @returns {Promise<void>} Resolved when the tab is visible again, or on abort */
+function waitUntilVisible(signal) {
+    return new Promise((resolve) => {
+        const done = () => {
+            document.removeEventListener("visibilitychange", onChange);
+            signal.removeEventListener("abort", done);
+            resolve();
+        };
+        const onChange = () => {
+            if (!document.hidden) done();
+        };
+        document.addEventListener("visibilitychange", onChange);
+        signal.addEventListener("abort", done, { once: true });
+    });
+}
+
 /**
  * Follows a trip: its positions so far, then, while it is under way, each new one as it arrives (Server-Sent Events,
- * see positions.service.js). The stream is opened again after a cut, as EventSource would do.
+ * see positions.service.js). The stream is opened again after a cut, as EventSource would do. A "planned" trip with no
+ * position yet is not followed (the API allows few streams): its current position is read every POLL_MS, one request at
+ * a time and not while the tab is hidden, until the first one arrives; the trip is then "in_progress" and followed.
  * @param {string} tripId
  * @returns {object} The three states of the first load (`status`, `error`, `refresh`), then `trip`, `positions` and
  *   `connection`: "connecting", "live", "reconnecting", "closed" (arrived, or not under way) or "failed"
@@ -101,6 +121,43 @@ export function useTripTracking(tripId) {
         lastProgress < 1 &&
         !live.hasArrived &&
         !live.error;
+
+    const shouldPoll =
+        initial.status === "success" && initial.data.trip.status === "planned" && positions.length === 0 && !live.error;
+
+    const poll = useEffectEvent(async (signal) => {
+        let hasFailed = false;
+        while (!signal.aborted) {
+            if (document.hidden) {
+                await waitUntilVisible(signal);
+                continue;
+            }
+            try {
+                // No position yet (404 POSITION_NOT_FOUND) is the normal case: null
+                const position = await positionsService.getCurrentPosition(getToken(), tripId, { signal });
+                if (signal.aborted) return;
+                hasFailed = false;
+                if (position) {
+                    setLive((state) => ({
+                        ...state,
+                        positions: addPositions(state.positions, [position]),
+                        hasArrived: state.hasArrived || position.progress === 1,
+                    }));
+                    return;
+                }
+            } catch (error) {
+                if (signal.aborted) return;
+                if (FINAL_STATUSES.has(error?.status)) {
+                    setLive((state) => ({ ...state, connection: "failed", error }));
+                    return;
+                }
+                // Once per series of failures: not every POLL_MS
+                if (!hasFailed) console.warn("The current position could not be read, trying again", error);
+                hasFailed = true;
+            }
+            await pause(POLL_MS, signal);
+        }
+    });
 
     const follow = useEffectEvent(async (signal) => {
         const update = (changes) => {
@@ -156,6 +213,13 @@ export function useTripTracking(tripId) {
             await pause(reconnectDelay(retryMs, failures), signal);
         }
     });
+
+    useEffect(() => {
+        if (!shouldPoll) return undefined;
+        const controller = new AbortController();
+        poll(controller.signal);
+        return () => controller.abort();
+    }, [shouldPoll, tripId]);
 
     useEffect(() => {
         if (!shouldFollow) return undefined;
