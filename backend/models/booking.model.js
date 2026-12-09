@@ -1,85 +1,80 @@
 import cassandra from "cassandra-driver";
 import { cassandraClient } from "../config/cassandra.js";
-import { redisClient } from "../config/redis.js";
-import { AppError } from "../utils/AppError.js";
+import { isUuid } from "../utils/isUuid.js";
+import { parisDay } from "../utils/tripKeys.js";
 
-const { consistencies, responseErrorCodes, LocalDate, Uuid } = cassandra.types;
+const { consistencies, LocalDate, Uuid } = cassandra.types;
 
-/** Plain reads and writes (docs/bases/cassandra.md, "Trajets et réservations"). */
+/** Plain reads and writes, and the commit of lightweight transactions (docs/bases/cassandra.md, "Cohérence"). */
 const READ = { prepare: true, consistency: consistencies.localQuorum };
-const WRITE = { prepare: true, consistency: consistencies.localQuorum };
-/** Lightweight transactions: SERIAL, as for accounts. */
+const WRITE = READ;
+/** Lightweight transactions (docs/bases/requetes.md Q13, Q14: SERIAL + LOCAL_QUORUM). */
 const LWT = { prepare: true, consistency: consistencies.localQuorum, serialConsistency: consistencies.serial };
-/** Read that settles a lightweight transaction left in doubt by a timeout. */
+/** Read that settles a lightweight transaction left in doubt by a timeout, or reads the latest committed state. */
 const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
 
-const MAX_INSERT_BOOKING_ATTEMPTS = 3;
-
 const SELECT_TRIP =
-    "SELECT trip_id, driver_id, origin_key, destination_key, departure_time, seats_left, status, version FROM trips WHERE trip_id = ?";
+    "SELECT driver_id, origin_key, destination_key, departure_time, seats_left, status, version FROM trips WHERE trip_id = ?";
+const UPDATE_DRIVER_COPY =
+    "UPDATE trips_by_driver SET seats_left = ? WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
+const UPDATE_ROUTE_COPY =
+    "UPDATE trips_by_route_date SET seats_left = ? WHERE origin_key = ? AND destination_key = ? AND day = ? AND departure_time = ? AND trip_id = ?";
 const SELECT_TRIP_DETAILS =
     "SELECT trip_id, driver_id, origin_city, origin_lat, origin_lon, destination_city, destination_lat, destination_lon, departure_time, price, seats_total, seats_left, status, pets, smoking, luggage FROM trips WHERE trip_id = ?";
 const SELECT_BOOKINGS_BY_USER = "SELECT booking_id, trip_id, seats, status, created_at FROM bookings_by_user WHERE user_id = ?";
-const SELECT_BOOKING_BY_ID = "SELECT booking_id, status, created_at FROM bookings WHERE booking_id = ?";
-const SELECT_BOOKING_BY_TRIP = "SELECT booking_id, status FROM bookings_by_trip WHERE trip_id = ? AND user_id = ?";
 
-const INSERT_BOOKING_BY_TRIP =
-    "INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, first_name, last_name, seats, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?) IF NOT EXISTS";
-const RECLAIM_BOOKING_BY_TRIP =
-    "UPDATE bookings_by_trip SET booking_id = ?, first_name = ?, last_name = ?, seats = ?, status = 'pending', created_at = ? WHERE trip_id = ? AND user_id = ? IF status = 'cancelled'";
-const RELEASE_BOOKING_BY_TRIP =
-    "UPDATE bookings_by_trip SET status = 'cancelled' WHERE trip_id = ? AND user_id = ? IF status = 'pending' AND booking_id = ?";
-const CONFIRM_BOOKING_BY_TRIP =
-    "UPDATE bookings_by_trip SET status = 'confirmed' WHERE trip_id = ? AND user_id = ? IF status = 'pending' AND booking_id = ?";
-const UPDATE_TRIP_SEATS_PLANNED =
+const TAKE_SEATS =
     "UPDATE trips SET seats_left = ?, version = ? WHERE trip_id = ? IF seats_left = ? AND status = 'planned' AND version = ?";
-const RESTORE_TRIP_SEATS = "UPDATE trips SET seats_left = ?, version = ? WHERE trip_id = ? IF seats_left = ? AND version = ?";
+const GIVE_BACK_SEATS = "UPDATE trips SET seats_left = ?, version = ? WHERE trip_id = ? IF seats_left = ? AND version = ?";
+
+const CLAIM_ROW =
+    "INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, first_name, last_name, seats, status, created_at) " +
+    "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?) IF NOT EXISTS";
+const RECLAIM_ROW =
+    "UPDATE bookings_by_trip SET status = 'pending', booking_id = ?, seats = ?, first_name = ?, last_name = ?, " +
+    "created_at = ? WHERE trip_id = ? AND user_id = ? IF status = 'cancelled'";
+const SET_ROW_STATUS =
+    "UPDATE bookings_by_trip SET status = ? WHERE trip_id = ? AND user_id = ? IF status = ? AND booking_id = ?";
+const SELECT_ROW = "SELECT status, booking_id FROM bookings_by_trip WHERE trip_id = ? AND user_id = ?";
+
 const INSERT_BOOKING =
-    "INSERT INTO bookings (booking_id, trip_id, user_id, seats, status, created_at) VALUES (?, ?, ?, ?, 'confirmed', ?) IF NOT EXISTS";
+    "INSERT INTO bookings (booking_id, trip_id, user_id, seats, status, created_at) " +
+    "VALUES (?, ?, ?, ?, 'confirmed', ?) IF NOT EXISTS";
+const SELECT_BOOKING = "SELECT booking_id, trip_id, user_id, seats, status, created_at FROM bookings WHERE booking_id = ?";
 const CANCEL_BOOKING = "UPDATE bookings SET status = 'cancelled' WHERE booking_id = ? IF status = 'confirmed'";
-const INSERT_BOOKING_BY_USER =
+const WRITE_USER_BOOKING =
     "INSERT INTO bookings_by_user (user_id, created_at, booking_id, trip_id, seats, status) VALUES (?, ?, ?, ?, ?, ?)";
-const UPDATE_TRIP_BY_DRIVER_SEATS =
-    "UPDATE trips_by_driver SET seats_left = ? WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
-const UPDATE_TRIP_BY_ROUTE_SEATS =
-    "UPDATE trips_by_route_date SET seats_left = ? WHERE origin_key = ? AND destination_key = ? AND day = ? AND departure_time = ? AND trip_id = ?";
 
-const PARIS_DATE_FORMAT = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Paris",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
+/**
+ * @typedef {{ driverId: string, originKey: string, destinationKey: string, departureTime: Date, seatsLeft: number,
+ *   status: string, version: number | null }} TripSeats
+ *   version is null for a trip written before the column: the condition must then get null, never 0. The keys locate
+ *   the copies of seats_left
+ * @typedef {{ bookingId: string, tripId: string, userId: string, seats: number, status: string, createdAt: Date }} Booking
+ * @typedef {{ status: string, bookingId: string }} SeatRow The row of a passenger in bookings_by_trip
+ */
+
+/** Every id must be a uuid, checked by the caller: anything else is a bug, reported before any read or write. */
+function uuid(value, name) {
+    if (!isUuid(value)) throw new Error(`bookingModel expects ${name} to be a uuid`);
+    return Uuid.fromString(value);
+}
+
+/** A number of seats must be an integer ≥ 1, checked by the caller: a negative one would create seats. */
+function seatCount(value) {
+    if (!Number.isInteger(value) || value < 1) throw new Error("bookingModel expects seats to be an integer ≥ 1");
+    return value;
+}
+
+const toTripSeats = (row) => ({
+    driverId: row.driver_id.toString(),
+    originKey: row.origin_key,
+    destinationKey: row.destination_key,
+    departureTime: row.departure_time,
+    seatsLeft: row.seats_left,
+    status: row.status,
+    version: row.version ?? null,
 });
-
-const EVENTS_STREAM = "events:trips";
-const EVENTS_MAXLEN = 100000;
-
-/** Formats a departure Date as a Cassandra LocalDate in Europe/Paris timezone (docs/bases/cassandra.md). */
-function toParisLocalDate(date) {
-    const [year, month, day] = PARIS_DATE_FORMAT.format(date).split("-").map(Number);
-    return new LocalDate(year, month, day);
-}
-
-/** A write timeout or a client timeout leaves a lightweight transaction in doubt: it may have been applied. */
-export function isUnknownOutcome(err) {
-    return (
-        err instanceof cassandra.errors.OperationTimedOutError ||
-        (err instanceof cassandra.errors.ResponseError && err.code === responseErrorCodes.writeTimeout)
-    );
-}
-
-function toTripSummary(row) {
-    return {
-        tripId: row.trip_id.toString(),
-        driverId: row.driver_id.toString(),
-        originKey: row.origin_key,
-        destinationKey: row.destination_key,
-        departureTime: row.departure_time,
-        seatsLeft: row.seats_left,
-        status: row.status,
-        version: row.version ?? null,
-    };
-}
 
 function toTripDetails(row) {
     return {
@@ -106,228 +101,234 @@ function toUserBooking(row) {
     };
 }
 
-/**
- * Bookings in Cassandra (Q13, Q15) and booking events on Redis Stream `events:trips`.
- * Cassandra errors propagate unchanged so the service wraps them with withCassandra.
- * @param {() => import("cassandra-driver").Client | undefined} getCassandra
- * @param {() => import("redis").RedisClientType | undefined} getRedis
- */
-export function createBookingModel(getCassandra, getRedis) {
-    const execute = (query, params, options) => getCassandra().execute(query, params, options);
+const toBooking = (row) => ({
+    bookingId: row.booking_id.toString(),
+    tripId: row.trip_id.toString(),
+    userId: row.user_id.toString(),
+    seats: row.seats,
+    status: row.status,
+    createdAt: row.created_at,
+});
 
-    async function publishTripEvent(type, { bookingId, tripId, seatsLeft, version, occurredAt }) {
-        const redis = getRedis();
-        if (!redis) return;
-        const payload = JSON.stringify({
-            type,
-            id: bookingId,
-            occurredAt: occurredAt.toISOString(),
-            payload: { tripId, seatsLeft, version },
-        });
-        await redis.xAdd(
-            EVENTS_STREAM,
-            "*",
-            { data: payload },
-            { TRIM: { strategy: "MAXLEN", strategyModifier: "~", threshold: EVENTS_MAXLEN } },
-        );
-    }
+const toSeatRow = (row) => ({ status: row.status, bookingId: row.booking_id?.toString() ?? null });
+
+/**
+ * Answer of a refused transaction on trips: the current values, or null when the row does not exist (no seats_left
+ * in the answer; never read absence on version, which is null on an old trip that exists).
+ */
+const currentTrip = (row) =>
+    row.seats_left === undefined || row.seats_left === null
+        ? null
+        : { seatsLeft: row.seats_left, status: row.status, version: row.version ?? null };
+
+/**
+ * Bookings in Cassandra: one method per statement of Q13 (book) and Q14 (cancel), docs/bases/requetes.md "Réserver et
+ * annuler, étape par étape". The order of the steps, the retries and the compensations belong to booking.service.js.
+ * Cassandra errors propagate unchanged (the service turns an outage into 503 with withCassandra).
+ * @param {() => import("cassandra-driver").Client | undefined} getClient Read at call time
+ */
+export function createBookingModel(getClient) {
+    const execute = (query, params, options) => getClient().execute(query, params, options);
 
     return {
-        /** Reads the reference trip row (including version) needed to validate and execute a booking. */
-        async findTripForBooking(tripId) {
-            const row = (await execute(SELECT_TRIP, [Uuid.fromString(tripId)], READ)).first();
-            return row ? toTripSummary(row) : null;
-        },
-
-        /** Q15: lists a user's bookings (most recent first) using Cassandra pageState pagination. */
-        async findByUser(userId, { limit = 20, cursor } = {}) {
-            const options = cursor ? { ...READ, fetchSize: limit, pageState: cursor } : { ...READ, fetchSize: limit };
-            const result = await execute(SELECT_BOOKINGS_BY_USER, [Uuid.fromString(userId)], options);
-            return {
-                items: result.rows.map(toUserBooking),
-                nextCursor: result.pageState ?? null,
-            };
-        },
-
-        /** Reads full trip details to enrich a user's booking list (Q15 / Q7). */
-        async findTripDetailsById(tripId) {
-            const row = (await execute(SELECT_TRIP_DETAILS, [Uuid.fromString(tripId)], READ)).first();
-            return row ? toTripDetails(row) : null;
+        /**
+         * The trip as the booking steps need it, read in SERIAL so that it sees every committed transaction.
+         * @param {string} tripId
+         * @returns {Promise<TripSeats | null>}
+         */
+        async findTrip(tripId) {
+            const row = (await execute(SELECT_TRIP, [uuid(tripId, "tripId")], SERIAL_READ)).first();
+            return row ? toTripSeats(row) : null;
         },
 
         /**
-         * Q13 step 1: claims the (trip_id, user_id) slot as 'pending'.
-         * Reuses a previously cancelled row if one exists; returns false if already active/pending.
+         * Q13 step 2: takes `seats` seats if nothing changed since `trip` was read and the trip is still planned.
+         * @param {string} tripId
+         * @param {{ seatsLeft: number, version: number | null }} read Values read, put in the condition as they are
+         * @param {number} seats
+         * @returns {Promise<{ applied: boolean, seatsLeft: number, version: number, current: { seatsLeft: number, status: string, version: number | null } | null }>}
+         *   applied: seatsLeft and version written; refused: `current` holds the values now, or null if the trip is gone
          */
-        async claimPassengerSlot({ tripId, userId, bookingId, firstName, lastName, seats, createdAt }) {
-            const tId = Uuid.fromString(tripId);
-            const uId = Uuid.fromString(userId);
-            const bId = Uuid.fromString(bookingId);
-
-            const inserted = await execute(INSERT_BOOKING_BY_TRIP, [tId, uId, bId, firstName, lastName, seats, createdAt], LWT);
-            if (inserted.wasApplied()) return true;
-
-            const existing = inserted.first();
-            if (existing?.status !== "cancelled") return false;
-
-            const reclaimed = await execute(
-                RECLAIM_BOOKING_BY_TRIP,
-                [bId, firstName, lastName, seats, createdAt, tId, uId],
-                LWT,
-            );
-            return reclaimed.wasApplied();
+        async takeSeats(tripId, read, seats) {
+            return changeSeats(TAKE_SEATS, tripId, read, read.seatsLeft - seatCount(seats));
         },
 
         /**
-         * Compensation step 1: releases a 'pending' slot back to 'cancelled' for this bookingId only.
-         * On timeout (unknown outcome), re-reads in SERIAL to settle whether it was cancelled, confirmed, or still pending.
-         * @returns {Promise<{ outcome: "released" | "already_confirmed" | "not_owned" }>}
+         * Q14 step 4 and the compensation of Q13: gives `seats` seats back, without condition on the status.
+         * @param {string} tripId
+         * @param {{ seatsLeft: number, version: number | null }} read
+         * @param {number} seats
+         * @returns {Promise<{ applied: boolean, seatsLeft: number, version: number, current: object | null }>} See takeSeats
          */
-        async releasePassengerSlot({ tripId, userId, bookingId }) {
-            const tId = Uuid.fromString(tripId);
-            const uId = Uuid.fromString(userId);
-            const bId = Uuid.fromString(bookingId);
-
-            for (let attempt = 0; attempt < MAX_INSERT_BOOKING_ATTEMPTS; attempt += 1) {
-                try {
-                    const result = await execute(RELEASE_BOOKING_BY_TRIP, [tId, uId, bId], LWT);
-                    if (result.wasApplied()) return { outcome: "released" };
-                    const current = result.first();
-                    if (current?.booking_id?.toString() === bookingId && current?.status === "confirmed") {
-                        return { outcome: "already_confirmed" };
-                    }
-                    return { outcome: "not_owned" };
-                } catch (err) {
-                    if (!isUnknownOutcome(err)) throw err;
-                    const row = (await execute(SELECT_BOOKING_BY_TRIP, [tId, uId], SERIAL_READ)).first();
-                    const sameBooking = row?.booking_id?.toString() === bookingId;
-                    if (sameBooking && row.status === "cancelled") return { outcome: "released" };
-                    if (sameBooking && row.status === "confirmed") return { outcome: "already_confirmed" };
-                    if (!sameBooking || row.status !== "pending") return { outcome: "not_owned" };
-                }
-            }
-            throw AppError.serviceUnavailable();
-        },
-
-        /** Q13 step 2: atomically decrements seats_left and increments version on a planned trip. */
-        async decrementTripSeats({ tripId, expectedSeatsLeft, expectedVersion, seats }) {
-            const newSeatsLeft = expectedSeatsLeft - seats;
-            const newVersion = (expectedVersion ?? 0) + 1;
-            const result = await execute(
-                UPDATE_TRIP_SEATS_PLANNED,
-                [newSeatsLeft, newVersion, Uuid.fromString(tripId), expectedSeatsLeft, expectedVersion],
-                LWT,
-            );
-            if (result.wasApplied()) {
-                return { applied: true, seatsLeft: newSeatsLeft, version: newVersion };
-            }
-            const current = result.first();
-            return {
-                applied: false,
-                exists: current?.seats_left !== undefined,
-                currentSeatsLeft: current?.seats_left ?? null,
-                currentStatus: current?.status ?? null,
-                currentVersion: current?.version ?? null,
-            };
-        },
-
-        /** Compensation step 2: restores seats_left and increments version without condition on status. */
-        async restoreTripSeats({ tripId, expectedSeatsLeft, expectedVersion, seats }) {
-            const restored = expectedSeatsLeft + seats;
-            const newVersion = (expectedVersion ?? 0) + 1;
-            const result = await execute(
-                RESTORE_TRIP_SEATS,
-                [restored, newVersion, Uuid.fromString(tripId), expectedSeatsLeft, expectedVersion],
-                LWT,
-            );
-            if (result.wasApplied()) {
-                return { applied: true, seatsLeft: restored, version: newVersion };
-            }
-            const current = result.first();
-            return {
-                applied: false,
-                exists: current?.seats_left !== undefined,
-                currentSeatsLeft: current?.seats_left ?? null,
-                currentVersion: current?.version ?? null,
-            };
+        async giveBackSeats(tripId, read, seats) {
+            return changeSeats(GIVE_BACK_SEATS, tripId, read, read.seatsLeft + seatCount(seats));
         },
 
         /**
-         * Q13 step 3a: inserts into bookings with IF NOT EXISTS (LWT, separate from bookings_by_user).
-         * On timeout, re-reads in SERIAL: if present, returns its status and createdAt; if absent, retries up to 3 times.
+         * Q13 step 1: claims the row of the passenger, 'pending', once per passenger and trip.
+         * @param {{ tripId: string, userId: string, bookingId: string, firstName: string, lastName: string, seats: number, createdAt: Date }} claim
+         * @returns {Promise<{ applied: boolean, row: SeatRow | null }>} refused: the row that is already there
          */
-        async insertBooking({ bookingId, tripId, userId, seats, createdAt }) {
-            const bId = Uuid.fromString(bookingId);
-            const tId = Uuid.fromString(tripId);
-            const uId = Uuid.fromString(userId);
-
-            for (let attempt = 0; attempt < MAX_INSERT_BOOKING_ATTEMPTS; attempt += 1) {
-                try {
-                    const result = await execute(INSERT_BOOKING, [bId, tId, uId, seats, createdAt], LWT);
-                    if (result.wasApplied()) {
-                        return { status: "confirmed", createdAt };
-                    }
-                    const existing = result.first();
-                    return { status: existing?.status ?? "confirmed", createdAt: existing?.created_at ?? createdAt };
-                } catch (err) {
-                    if (!isUnknownOutcome(err)) throw err;
-                    const row = (await execute(SELECT_BOOKING_BY_ID, [bId], SERIAL_READ)).first();
-                    if (row) {
-                        return { status: row.status, createdAt: row.created_at };
-                    }
-                }
-            }
-            throw AppError.serviceUnavailable();
-        },
-
-        /** Q13 step 3b (and compensation step 3b): plain idempotent write to bookings_by_user. */
-        async writeBookingByUser({ userId, createdAt, bookingId, tripId, seats, status }) {
-            await execute(
-                INSERT_BOOKING_BY_USER,
-                [Uuid.fromString(userId), createdAt, Uuid.fromString(bookingId), Uuid.fromString(tripId), seats, status],
-                WRITE,
-            );
-        },
-
-        /** Compensation step 3a: cancels a confirmed row in bookings via LWT. */
-        async cancelBooking({ bookingId }) {
-            await execute(CANCEL_BOOKING, [Uuid.fromString(bookingId)], LWT);
-        },
-
-        /** Q13 step 4: confirms the passenger slot in bookings_by_trip for this bookingId only. */
-        async confirmPassengerSlot({ tripId, userId, bookingId }) {
+        async claimSeatRow({ tripId, userId, bookingId, firstName, lastName, seats, createdAt }) {
             const result = await execute(
-                CONFIRM_BOOKING_BY_TRIP,
-                [Uuid.fromString(tripId), Uuid.fromString(userId), Uuid.fromString(bookingId)],
+                CLAIM_ROW,
+                [
+                    uuid(tripId, "tripId"),
+                    uuid(userId, "userId"),
+                    uuid(bookingId, "bookingId"),
+                    firstName,
+                    lastName,
+                    seatCount(seats),
+                    createdAt,
+                ],
+                LWT,
+            );
+            const applied = result.wasApplied();
+            return { applied, row: applied ? null : toSeatRow(result.first()) };
+        },
+
+        /**
+         * Q13 step 1, second try: takes back a 'cancelled' row for a new booking.
+         * @param {{ tripId: string, userId: string, bookingId: string, firstName: string, lastName: string, seats: number, createdAt: Date }} claim
+         * @returns {Promise<boolean>} applied
+         */
+        async reclaimSeatRow({ tripId, userId, bookingId, firstName, lastName, seats, createdAt }) {
+            const result = await execute(
+                RECLAIM_ROW,
+                [
+                    uuid(bookingId, "bookingId"),
+                    seatCount(seats),
+                    firstName,
+                    lastName,
+                    createdAt,
+                    uuid(tripId, "tripId"),
+                    uuid(userId, "userId"),
+                ],
                 LWT,
             );
             return result.wasApplied();
         },
 
-        /** Updates display copies of seats_left in trips_by_driver and trips_by_route_date (docs/bases/cassandra.md). */
-        async updateTripSeatsCopies({ tripId, driverId, originKey, destinationKey, departureTime, seatsLeft }) {
-            const tId = Uuid.fromString(tripId);
-            const dId = Uuid.fromString(driverId);
-            const day = toParisLocalDate(departureTime);
+        /**
+         * Moves the row of a passenger from one status to another, for this booking only (Q13 steps 2 and 4, its
+         * compensation, Q14 step 3).
+         * @param {{ tripId: string, userId: string, bookingId: string }} key
+         * @param {"pending" | "confirmed"} from
+         * @param {"confirmed" | "cancelled"} to
+         * @returns {Promise<{ applied: boolean, row: SeatRow | null }>} refused: the row as it is (null if absent)
+         */
+        async setSeatRowStatus({ tripId, userId, bookingId }, from, to) {
+            const result = await execute(
+                SET_ROW_STATUS,
+                [to, uuid(tripId, "tripId"), uuid(userId, "userId"), from, uuid(bookingId, "bookingId")],
+                LWT,
+            );
+            const applied = result.wasApplied();
+            const row = result.first();
+            return { applied, row: applied || row?.status == null ? null : toSeatRow(row) };
+        },
+
+        /**
+         * The row of a passenger in SERIAL: settles a transaction on it left in doubt.
+         * @param {string} tripId
+         * @param {string} userId
+         * @returns {Promise<SeatRow | null>}
+         */
+        async findSeatRow(tripId, userId) {
+            const row = (await execute(SELECT_ROW, [uuid(tripId, "tripId"), uuid(userId, "userId")], SERIAL_READ)).first();
+            return row ? toSeatRow(row) : null;
+        },
+
+        /**
+         * Q13 step 3: writes the booking, 'confirmed', as a lightweight transaction (Q14 changes its status too).
+         * @param {{ bookingId: string, tripId: string, userId: string, seats: number, createdAt: Date }} booking
+         * @returns {Promise<boolean>} applied (false: a row with this id exists already)
+         */
+        async insertBooking({ bookingId, tripId, userId, seats, createdAt }) {
+            const result = await execute(
+                INSERT_BOOKING,
+                [uuid(bookingId, "bookingId"), uuid(tripId, "tripId"), uuid(userId, "userId"), seatCount(seats), createdAt],
+                LWT,
+            );
+            return result.wasApplied();
+        },
+
+        /**
+         * Q14 step 1, and the reads of Q13 that settle a doubt.
+         * @param {string} bookingId
+         * @param {{ serial?: boolean }} [options] serial: see every committed transaction (after a timeout, step 4)
+         * @returns {Promise<Booking | null>}
+         */
+        async findBooking(bookingId, { serial = false } = {}) {
+            const result = await execute(SELECT_BOOKING, [uuid(bookingId, "bookingId")], serial ? SERIAL_READ : READ);
+            const row = result.first();
+            return row ? toBooking(row) : null;
+        },
+
+        /**
+         * Q14 step 2 and the compensation of Q13: cancels a confirmed booking.
+         * @param {string} bookingId
+         * @returns {Promise<boolean>} applied (false: already cancelled, or absent)
+         */
+        async cancelBooking(bookingId) {
+            return (await execute(CANCEL_BOOKING, [uuid(bookingId, "bookingId")], LWT)).wasApplied();
+        },
+
+        /**
+         * Q13 step 3 and Q14 step 5: the booking in the list of the passenger. A plain write, idempotent.
+         * @param {Booking} booking
+         */
+        async writeUserBooking({ userId, createdAt, bookingId, tripId, seats, status }) {
+            await execute(
+                WRITE_USER_BOOKING,
+                [uuid(userId, "userId"), createdAt, uuid(bookingId, "bookingId"), uuid(tripId, "tripId"), seats, status],
+                WRITE,
+            );
+        },
+
+        /**
+         * The display copies of seats_left in trips_by_driver and trips_by_route_date (cassandra.md), plain writes.
+         * @param {string} tripId
+         * @param {Pick<TripSeats, "driverId" | "originKey" | "destinationKey" | "departureTime">} keys As read with the trip
+         * @param {number} seatsLeft
+         */
+        async updateSeatsCopies(tripId, { driverId, originKey, destinationKey, departureTime }, seatsLeft) {
+            const id = uuid(tripId, "tripId");
+            const day = LocalDate.fromString(parisDay(departureTime));
             await Promise.all([
-                execute(UPDATE_TRIP_BY_DRIVER_SEATS, [seatsLeft, dId, departureTime, tId], WRITE),
-                execute(UPDATE_TRIP_BY_ROUTE_SEATS, [seatsLeft, originKey, destinationKey, day, departureTime, tId], WRITE),
+                execute(UPDATE_DRIVER_COPY, [seatsLeft, uuid(driverId, "driverId"), departureTime, id], WRITE),
+                execute(UPDATE_ROUTE_COPY, [seatsLeft, originKey, destinationKey, day, departureTime, id], WRITE),
             ]);
         },
 
-        /** Publishes booking.created (with trip version) to Redis Stream `events:trips`. */
-        publishBookingCreated(params) {
-            return publishTripEvent("booking.created", params);
+        /**
+         * Q15: the bookings of a user, most recent first, one page at a time (Cassandra pageState).
+         * @param {string} userId
+         * @param {{ limit?: number, cursor?: string }} [page]
+         */
+        async findByUser(userId, { limit = 20, cursor } = {}) {
+            const options = cursor ? { ...READ, fetchSize: limit, pageState: cursor } : { ...READ, fetchSize: limit };
+            const result = await execute(SELECT_BOOKINGS_BY_USER, [uuid(userId, "userId")], options);
+            return { items: result.rows.map(toUserBooking), nextCursor: result.pageState ?? null };
         },
 
-        /** Publishes booking.cancelled (with trip version) to Redis Stream `events:trips` after compensation. */
-        publishBookingCancelled(params) {
-            return publishTripEvent("booking.cancelled", params);
+        /**
+         * Q15: the details of a booked trip, as Q7 gives them.
+         * @param {string} tripId
+         */
+        async findTripDetailsById(tripId) {
+            const row = (await execute(SELECT_TRIP_DETAILS, [uuid(tripId, "tripId")], READ)).first();
+            return row ? toTripDetails(row) : null;
         },
     };
+
+    /** One lightweight transaction on trips.seats_left that raises the version (docs/bases/requetes.md, "Version"). */
+    async function changeSeats(query, tripId, read, seatsLeft) {
+        const version = (read.version ?? 0) + 1;
+        const result = await execute(query, [seatsLeft, version, uuid(tripId, "tripId"), read.seatsLeft, read.version], LWT);
+        const applied = result.wasApplied();
+        return { applied, seatsLeft, version, current: applied ? null : currentTrip(result.first()) };
+    }
 }
 
-export const bookingModel = createBookingModel(
-    () => cassandraClient,
-    () => redisClient,
-);
+export const bookingModel = createBookingModel(() => cassandraClient);

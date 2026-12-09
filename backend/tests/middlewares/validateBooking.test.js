@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { validateCreateBooking, validateListMyBookings } from "../../middlewares/validateBooking.js";
+import { validateCancelBooking, validateCreateBooking, validateListMyBookings } from "../../middlewares/validateBooking.js";
 import { AppError } from "../../utils/AppError.js";
 
 const VALID_TRIP_ID = "11111111-1111-4111-8111-111111111111";
@@ -113,4 +113,23 @@ describe("validateListMyBookings", () => {
             );
         });
     }
+});
+
+describe("validateCancelBooking", () => {
+    it("lets a booking uuid through, in any case", () => {
+        for (const id of ["44444444-4444-4444-8444-444444444444", "ABCDEF00-4444-4444-8444-444444444444"]) {
+            let called = false;
+            validateCancelBooking({ params: { id } }, {}, () => (called = true));
+            assert.equal(called, true);
+        }
+    });
+
+    it("refuses anything else with 400 VALIDATION_ERROR", () => {
+        for (const id of ["not-a-uuid", "", undefined, "44444444-4444-4444-8444-44444444444"]) {
+            assert.throws(
+                () => validateCancelBooking({ params: { id } }, {}, () => {}),
+                (err) => err instanceof AppError && err.status === 400 && err.details[0].field === "id",
+            );
+        }
+    });
 });

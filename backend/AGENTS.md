@@ -18,6 +18,7 @@ backend/
   services/       logique métier
   models/         requêtes CQL / seconde base pour une table ou une collection
   utils/          helpers techniques
+  workers/        processus lancés à part de l'API (consommateur trip-indexer) : point d'entrée comme app.js
   tests/          en miroir de controllers/, services/, models/, middlewares/
 ```
 
@@ -30,7 +31,8 @@ backend/
 | `models`      | Requêtes préparées, passage des lignes de la base aux objets JS   | Logique métier, contrôle de droits    |
 
 - **Sens de dépendance** : `routes → middlewares → controllers → services → models → config`. Jamais l'inverse, jamais de saut
-  de couche : un controller n'importe ni model ni client de base.
+  de couche : un controller n'importe ni model ni client de base. Un worker, comme `app.js`, ouvre les connexions de
+  `config/` et passe par un service ; il ne contient pas de logique métier.
 - **Un fichier = une ressource = une responsabilité** (c'est le S de SOLID). Fichiers nommés `ressource.<couche>.js`, au
   singulier : `trip.routes.js`, `booking.service.js`. Les URL restent au pluriel (`/api/trips`).
 - Une couche reçoit ce dont elle dépend sous une forme qu'un test peut remplacer (instance exportée ou paramètre).

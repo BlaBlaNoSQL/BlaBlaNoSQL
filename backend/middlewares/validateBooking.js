@@ -2,6 +2,13 @@ import { AppError } from "../utils/AppError.js";
 import { validatePagination } from "./validate.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { isUuid } from "../utils/isUuid.js";
+
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 50;
+const MAX_CURSOR_LENGTH = 512;
+/** The Cassandra driver gives its page state as a hexadecimal string; anything else would make the driver fail (500). */
+const CURSOR_PATTERN = /^[0-9a-f]+$/i;
 
 /**
  * Validates path parameter `:id` (trip UUID) and optional body `{ seats }` (default 1, integer >= 1).
@@ -11,7 +18,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export function validateCreateBooking(req, res, next) {
     const details = [];
 
-    if (typeof req.params?.id !== "string" || !UUID_PATTERN.test(req.params.id)) {
+    if (!isUuid(req.params?.id)) {
         details.push({ field: "id", message: "Invalid trip id" });
     }
 
@@ -26,6 +33,17 @@ export function validateCreateBooking(req, res, next) {
     }
 
     req.body = { seats };
+    next();
+}
+
+/**
+ * Validates path parameter `:id` (booking UUID) of `DELETE /api/bookings/:id`.
+ * @type {import("express").RequestHandler}
+ */
+export function validateCancelBooking(req, res, next) {
+    if (!isUuid(req.params?.id)) {
+        throw AppError.validation("Invalid booking id", [{ field: "id", message: "Invalid booking id" }]);
+    }
     next();
 }
 
