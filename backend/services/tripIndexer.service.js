@@ -45,11 +45,15 @@ function toPlace(place, name) {
     return { city: place.city, location: { type: "Point", coordinates: [place.lon, place.lat] } };
 }
 
+/**
+ * Options given, as toSearchDocument of the reindex script copies them: the validation accepts a missing option, not
+ * null (an option the trip was published without). Undefined when none is given: `options` is then left out.
+ */
 function toOptions(options) {
+    if (options === undefined || options === null) return undefined;
     invalid(!isObject(options), "options must be an object");
-    // An undefined value would be stored as null, which the validation refuses: only the fields given are copied.
-    const fields = ["pets", "smoking", "luggage"].filter((field) => options[field] !== undefined);
-    return Object.fromEntries(fields.map((field) => [field, options[field]]));
+    const fields = ["pets", "smoking", "luggage"].filter((field) => options[field] !== undefined && options[field] !== null);
+    return fields.length === 0 ? undefined : Object.fromEntries(fields.map((field) => [field, options[field]]));
 }
 
 /**
@@ -60,6 +64,7 @@ function toSearchDocument(tripId, payload, updatedAt) {
     const { driver } = payload;
     invalid(!isObject(driver), "driver must be an object");
     const departureTime = new Date(payload.departureTime);
+    const options = toOptions(payload.options);
     invalid(typeof payload.departureTime !== "string" || Number.isNaN(departureTime.getTime()), "invalid departureTime");
     return {
         _id: tripId,
@@ -72,7 +77,7 @@ function toSearchDocument(tripId, payload, updatedAt) {
         seatsLeft: payload.seatsLeft,
         status: payload.status,
         driver: { id: driver.id, name: driver.name, rating: driver.rating ?? null, ratingCount: driver.ratingCount ?? 0 },
-        ...(payload.options === undefined ? {} : { options: toOptions(payload.options) }),
+        ...(options === undefined ? {} : { options }),
         updatedAt,
     };
 }

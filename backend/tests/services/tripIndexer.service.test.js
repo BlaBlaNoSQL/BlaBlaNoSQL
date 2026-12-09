@@ -182,6 +182,18 @@ describe("tripIndexer", () => {
             assert.deepEqual(copy().driver, { id: DRIVER_ID, name: "C", rating: null, ratingCount: 0 });
         });
 
+        it("leaves out null options, and options altogether when none is given", async () => {
+            const { copy, step } = setup([created(1, { options: { pets: true, smoking: null, luggage: null } })]);
+            await step();
+            assert.deepEqual(copy().options, { pets: true });
+
+            for (const options of [null, { pets: null, smoking: null, luggage: null }]) {
+                const other = setup([created(1, { options })]);
+                await other.step();
+                assert.equal("options" in other.copy(), false);
+            }
+        });
+
         it("applies a booking to the seats left, with the version of the trip", async () => {
             const { copy, step } = setup([created(1), booked(2, 1)]);
 
