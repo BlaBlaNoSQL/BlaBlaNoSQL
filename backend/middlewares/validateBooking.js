@@ -1,7 +1,6 @@
 import { AppError } from "../utils/AppError.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CURSOR_PATTERN = /^[0-9a-f]+$/i;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const MAX_CURSOR_LENGTH = 512;

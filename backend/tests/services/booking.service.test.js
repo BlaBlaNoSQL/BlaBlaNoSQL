@@ -213,9 +213,10 @@ describe("bookingService.reserve", () => {
 
         await assert.rejects(
             () => service.reserve({ tripId: TRIP_ID, userId: USER_ID, seats: 1 }),
-            (err) => err instanceof AppError && err.status === 409 && err.code === "NO_SEATS_LEFT",
+            (err) => err instanceof AppError && err.status === 503 && err.code === "SERVICE_UNAVAILABLE",
         );
-        assert.equal(calls.released, 1);
+        assert.equal(attempts, 5);
+        assert.equal(calls.released.length, 1);
     });
 
     it("releases the pending slot when the database goes down while taking the seats", async () => {
@@ -237,7 +238,7 @@ describe("bookingService.reserve", () => {
         } finally {
             console.error = originalError;
         }
-        assert.equal(calls.released, 1);
+        assert.equal(calls.released.length, 1);
     });
 
     it("compensates in order (slot -> retry restore seats -> booking.cancelled -> cancel bookings) when step 4 fails", async () => {
