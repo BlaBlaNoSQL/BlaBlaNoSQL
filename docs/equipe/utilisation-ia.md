@@ -10,12 +10,13 @@ Ce document dit, pour chaque séance du projet, **ce que l'équipe a confié à 
 | 1      | 27/11, 9 h – 12 h (112)     | Lancement  | 18      | 7 (39 %)     | 7           | 3                       |
 | 2      | 02/12, 17 h 30 – 19 h 30 (111) | v0.1 Socle | 51      | 25 (49 %)    | 17          | 8                       |
 | 3      | 04/12, 17 h 30 – 19 h 30 (111), relevé à 19 h 20 | v0.1 Socle | 45 | 27 (60 %) | 25          | 18                      |
-| 4      | 09/12, 13 h 30 – 15 h 30 (112) | v0.2 Comptes | à venir |            |             |                         |
-| 5      | 09/12, 17 h 30 – 19 h 30 (112) | v0.2 Comptes | à venir |            |             |                         |
+| 4      | 09/12, 13 h 30 – 15 h 30 (112) | v0.2 Comptes | 83 | 32 (39 %) | 19 | 8 |
+| 5      | 09/12, 17 h 30 – 19 h 30 (112), relevé à 19 h 22 | v0.3 à v1.0 | 72 | 46 (64 %) | 26 | 19 |
 
-**Ce qui ressort après trois séances** : la part des commits avec une trace d'IA monte à chaque séance (39 %, 49 %, 60 %).
-Aux deux premières, l'IA servait surtout à concevoir et à documenter. À la séance 3, elle écrit aussi le code de
-l'application : 10 commits `feat` sur 19 portent une trace d'IA, contre 1 sur 14 à la séance 2.
+**Ce qui ressort après cinq séances** : la part des commits signés par Claude Code change beaucoup d'une séance à
+l'autre (39 %, 49 %, 60 %, 39 %, 64 %). La baisse de la séance 4 vient de la mesure, pas de l'usage : en ajoutant les
+commits faits dans des sessions Claude Code sans la signature, on arrive à 71 % au moins. Depuis le 09/12, l'IA sert
+autant à relire qu'à écrire : plus de deux comptes rendus sur trois sont des relectures de PR.
 
 ## Méthode
 
@@ -33,6 +34,9 @@ temps de l'IUT, lu par BlaBlaBot) :
 - **Comptes rendus de session** : un fichier par session Claude Code, sur le dépôt privé `BlaBlaNoSQL/comptes-rendus`.
   L'outil est en place depuis la fusion de la PR 42, le 03/12 : il sert depuis la séance 3.
 - **Journal de pilotage** de l'assistant chef de projet, pour le travail hors dépôt (Discord, GitHub, BlaBlaBot).
+- **Relectures avec IA** : signées « Relecture préparée avec Claude Code » ou « Generated with Claude Code ».
+- **Branches supprimées** : leurs commits restent lisibles dans les PR
+  (`git fetch origin '+refs/pull/*/head:refs/pull/*/head'`). Les séances 4 et 5 ont été comptées ainsi.
 
 **Limite** : pas de trace ne veut pas dire pas d'IA. Une réponse copiée depuis ChatGPT, Copilot ou le chat claude.ai ne
 laisse rien dans Git. Les pourcentages sont donc des **minimums**.
@@ -234,3 +238,187 @@ dans des sessions Claude Code**. Au moins 7 commits comptés « sans IA » sont 
 - Avant de corriger un problème, regarder les branches ouvertes et SAGA, pour ne pas le corriger deux fois.
 - Garder la ligne `Co-Authored-By: Claude …` dans les commits faits avec Claude Code, et ouvrir Claude Code dans un clone à
   jour pour laisser un compte rendu.
+
+---
+
+## Séance 4 · 09/12 · v0.2 Comptes
+
+**Créneau** 13 h 30 – 15 h 30, salle 112. **Objectif** : livrer la v0.2 Comptes et lancer la v0.3 Trajets.
+
+### En chiffres
+
+| Domaine | Commits | dont avec IA |
+| ------- | ------- | ------------ |
+| API | 20 | 3 |
+| Bases de données | 47 | 26 |
+| Front React | 12 | 0 |
+| Sécurité JWT | 2 | 2 |
+| Qualité et documentation | 1 | 1 |
+| Organisation et outillage | 1 | 0 |
+| **Total** | **83** | **32** |
+
+- 11 personnes ont commité ; 5 ont au moins un commit signé par Claude Code.
+- 19 PR ouvertes, dont 8 avec une description rédigée par Claude Code ; 18 PR fusionnées pendant le créneau.
+- 65 relectures déposées (49 approbations, 16 demandes de changement) par 13 personnes, et 105 commentaires de
+  relecture.
+- Par type de commit : `docs` 19 sur 26 avec IA, `fix` 6 sur 26, `feat` 6 sur 25, `refactor` 1 sur 4.
+- 27 comptes rendus de session Claude Code, laissés par 7 personnes. Près de deux sur trois servent à relire une PR.
+
+**Par rapport à la séance 3** : presque deux fois plus de commits (83 contre 45), mais une part signée plus faible (39 %
+contre 60 %). L'usage de l'IA n'a pas baissé : trois personnes ont travaillé dans Claude Code sans que leurs commits
+portent la signature (voir « Fait sans trace d'IA »).
+
+### Ce qui a été confié à l'IA
+
+- **Bases de données** : tables des trajets et des réservations reportées dans la liste des requêtes, avec des
+  réservations sûres en cas de nouvel essai (PR 85), numérotation des requêtes Cassandra (PR 91), publication des
+  événements des trajets après chaque écriture (PR 92), colonne `version` qui ordonne ces écritures (PR 97), test de
+  charge Redis des positions (PR 99), réservation et annulation par transactions légères (PR 101).
+- **API** : service des réservations réparé après une fusion de `develop` qui l'avait cassé, place libérée sur toute
+  erreur de réservation (PR 100).
+- **Sécurité JWT** : renouvellement du jeton, déconnexion et cookie de refresh (PR 87).
+- **Qualité et documentation** : relectures Qualité de 7 PR (de la 96 à la 103) préparées avec Claude Code. L'agent
+  relance les tests dans une copie à part, essaie les cas limites, puis rend un avis, publié si la personne le décide.
+- **Relectures des pôles** : les PR des bases ont été relues avec Claude Code, parfois en cinq ou six passes sur la même
+  PR (PR 85). Plusieurs essais sur des bases jetables (Cassandra, Redis), supprimées ensuite.
+- **Pilotage** : suivi des PR depuis un clone (contrôle toutes les 3 minutes, un sous-chat par pôle), doublons repérés,
+  recette sur une copie neuve de `develop`, puis release v0.2.0 publiée à 14 h 28. Le correctif CORS qui bloquait la
+  connexion depuis le site (PR 84) a été préparé la nuit d'avant, hors séance. Depuis 15 h, l'écran mural relance seul
+  une base arrêtée.
+
+### Fait sans trace d'IA
+
+Le front des trajets (recherche, fiche, réservation, publication : PR 90) et les premiers écrans de la v0.4 (notation,
+suivi en direct : PR 104), les trajets de démo (PR 86), la documentation des routes et la première version des
+réservations côté API (PR 89 et 100).
+
+Les routes des trajets (PR 96), la correction du `--reset` (PR 98), l'historique GPS (PR 102), le script qui reconstruit
+la recherche MongoDB (PR 95) et le consommateur qui la tient à jour (PR 103) n'ont pas la signature de Claude sur leur
+code, **mais les comptes rendus montrent qu'ils ont été faits dans des sessions Claude Code**. Au moins 27 commits
+comptés « sans IA » sont dans ce cas : les 32 commits sont bien un minimum.
+
+### Contrôle humain et limites
+
+- **Erreurs vues en relecture** : la recherche des trajets (PR 96) ne renvoyait pas le format attendu par le front. Une
+  relecture Qualité préparée avec Claude l'a vu, l'auteur a corrigé avant la fusion. Sur la PR 92, l'heure de l'API ne
+  suffisait pas à ordonner les événements d'un trajet : d'où la colonne `version` (PR 97). Sur la PR 102, une plage de
+  dates énorme faisait planter le calcul des jours : corrigé.
+- **Travail en double** : la déconnexion a été écrite deux fois (PR 87 et 93, la 93 est fermée). Les PR 100 (API) et 101
+  (BDD) créaient le même model et le même service de réservation : la 100 a été fusionnée d'abord, la 101 adaptée
+  ensuite. Un verrou SAGA a en revanche évité d'écrire deux fois le même passage de `cassandra.md`.
+- **Fusions trop rapides** : la PR 88 (`AGENTS.md`) a été fusionnée sans l'accord du chef de projet que demandent les
+  règles, et la PR 100 sans relecture Qualité de ses derniers commits.
+- **Erreurs de l'IA** : un compte rendu donnait des heures inventées, corrigées dans la session. En lançant
+  l'application pour la montrer, un agent a démarré par erreur une seconde copie de l'écran mural. En se fermant, elle a
+  arrêté les bases de l'écran, relancées à 14 h 52 : c'est sans doute l'arrêt noté entre 14 h 47 et 14 h 51.
+- **Force-push** : un auteur a réécrit sa branche et effacé le correctif qu'un agent y avait poussé (PR 100). L'agent
+  l'a repris sans forcer à son tour.
+- **Recette de la v0.2** : déroulée par l'agent de pilotage, comme celle de la v0.1, et non par le pôle Qualité.
+- **Essais limités** : plusieurs postes n'avaient ni Docker ni `.env`. Une partie du code n'a été testée qu'avec des
+  doubles, pas sur de vraies bases.
+- **Trou dans la mesure** : trois personnes ont travaillé dans Claude Code sans la ligne `Co-Authored-By`, et trois
+  autres ont commité avec Claude sans laisser de compte rendu.
+
+### Pour la séance 5 (09/12, 17 h 30)
+
+- Régler le conflit de la PR 101 avec `develop`, puis la fusionner.
+- Relire et fusionner les PR 102, 103 et 104, puis publier la v0.3 Trajets après sa recette.
+- Avant de commencer une tâche, regarder les PR ouvertes et SAGA : deux doublons à cette séance.
+- Garder la ligne `Co-Authored-By: Claude …` dans les commits faits avec Claude Code.
+
+---
+
+## Séance 5 · 09/12 · v0.3 Trajets, v0.4 Complet et v1.0 Rendu
+
+**Créneau** 17 h 30 – 19 h 30, salle 112. **Objectif** : livrer la v0.3 Trajets, puis la v0.4 Complet et la v1.0 du rendu.
+**Chiffres provisoires, arrêtés à 19 h 22** : la séance n'était pas finie, ce qui a été fait ensuite n'est pas compté.
+
+Le travail fait entre les deux séances (15 h 30 – 17 h 30) n'est compté dans aucune : ni commit ni PR, seulement
+quelques relectures en local et un commentaire de suivi.
+
+### En chiffres
+
+| Domaine | Commits | dont avec IA |
+| ------- | ------- | ------------ |
+| API | 14 | 4 |
+| Bases de données | 41 | 30 |
+| Front React | 8 | 6 |
+| Sécurité JWT | 2 | 2 |
+| Qualité et documentation | 6 | 4 |
+| Organisation et outillage | 1 | 0 |
+| **Total** | **72** | **46** |
+
+- 14 personnes ont commité ; 9 ont au moins un commit signé par Claude Code.
+- 26 PR ouvertes, dont 19 avec une description rédigée par Claude Code ; 25 PR fusionnées pendant le créneau. Les PR 116
+  et 117 ont été fermées puis refaites aussitôt (PR 119 et 120).
+- 79 relectures déposées (64 approbations, 15 demandes de changement) par 14 personnes.
+- Par type de commit : `docs` 21 sur 30 avec IA, `feat` 12 sur 19, `fix` 12 sur 17, `refactor` 1 sur 4, `chore` 0 sur 2.
+- 20 comptes rendus de session Claude Code commencés pendant le créneau, par 4 personnes ; 9 sessions ouvertes à la
+  séance 4 ont continué. Trois nouveaux comptes rendus sur quatre sont des relectures de PR.
+
+**Par rapport à la séance 4** : un peu moins de commits (72 contre 83), mais la plus forte part signée jusqu'ici (64 %),
+plus de PR ouvertes (26 contre 19) et plus de relectures (79 contre 65).
+
+### Ce qui a été confié à l'IA
+
+- **Bases de données** : avis uniques par trajet et note par rôle (PR 115, écrite par trois agents en parallèle :
+  schéma, service, doc), recherche MongoDB par axe et autour d'un point avec cache Redis (PR 110), reconstruction de la
+  recherche avec les versions (PR 111), statistiques par agrégation (PR 118), recalcul des compteurs de notes (PR 126),
+  tests de charge avec l'historique Cassandra et 1 000 utilisateurs simulés (PR 107, 112 et 124), doc Redis et seconde
+  base alignée sur le code livré (PR 123).
+- **API** : routes des avis, reprises pour ne garder que les routes branchées sur le service des bases (PR 113).
+- **Sécurité JWT** : au plus 5 flux en direct par personne, flux fermé à l'expiration du jeton (PR 109), décisions de
+  sécurité et limites connues consignées (PR 119 et 120).
+- **Front React** : suivi d'un trajet planifié qui a déjà des positions et fin de trajet (PR 125), position lue avant le
+  départ (PR 130), deux corrections d'accessibilité sur la notation et la carte.
+- **Qualité et documentation** : audit de toute la documentation (35 fichiers) contre le code de `develop`, puis 13 docs
+  et les règles de l'équipe alignées (PR 127 et 129). 11 sessions de relecture Qualité préparées avec Claude Code.
+- **Pilotage** : recette sur une copie neuve de `develop`, puis release v0.3.0 publiée à 18 h 26.
+
+Après 19 h 22 (non compté dans les chiffres) :
+
+- **Bases de données** : preuves `explain()` de l'usage des index MongoDB (PR 134), documentation Cassandra (tables,
+  cohérence, CAP, volumétrie : PR 131, corrigée après relecture), publication des trajets partagée entre le model et le
+  chargeur de démo (PR 132).
+- **Relectures** : les PR 131, 132 et 134 relues par des agents en parallèle, chaque problème signalé contre-vérifié par
+  un second agent avant d'être retenu.
+- **Pilotage** : recette automatique de v0.1 à v0.4 (38 points sur 43, avis et suivi en direct de bout en bout), liste
+  des défauts, puis releases v0.4.0 et v1.0.0.
+
+### Fait sans trace d'IA
+
+La carte OpenStreetMap du suivi en direct, la première version de la validation des entrées de l'API (PR 105), l'import
+de trajets réels depuis le registre public du covoiturage (PR 114) et le nettoyage des avis au `--reset` (PR 128).
+
+Les routes des positions (PR 106), le simulateur GPS (PR 108), les dernières corrections du consommateur MongoDB (PR
+103) et des tests ajoutés à la validation des entrées (PR 105) n'ont pas la signature de Claude, **mais les comptes
+rendus les placent dans des sessions Claude Code** : au moins 10 commits.
+
+### Contrôle humain et limites
+
+- **Erreurs vues en relecture, corrigées avant la fusion** : le test de charge de 1 000 utilisateurs aurait réservé des
+  places sur les trajets de démo (PR 112) ; le nettoyage d'un test interrompu laissait des restes (PR 124) ; un trajet
+  terminé redevenait « En route » sur le site (PR 125) ; les routes des avis s'appuyaient sur des tables qui
+  n'existaient pas encore (PR 113).
+- **L'IA se trompe aussi en relecture** : une relecture préparée avec Claude citait le mauvais fichier et surestimait un
+  risque (PR 103). Une correction proposée par un agent sur la PR 101 avait un trou, repéré à la relecture suivante. Les
+  deux erreurs ont été signalées sur la PR.
+- **Travail en double, encore** : les PR 113 (API) et 115 (BDD) recréaient le même service des avis. Réglé comme à la
+  séance 4 : la base d'un côté, les routes de l'autre. Un correctif du front (PR 125) a été préparé deux fois ; le
+  second n'a pas été poussé.
+- **Garde-fous des agents** : des corrections automatiques ont visé la PR d'une autre personne, l'agent les a ignorées
+  comme le demandent les règles. Un agent coupé par la limite d'usage a été relancé ensuite.
+- **Recette de la v0.3** : faite depuis le pilotage avant la release ; aucun compte rendu ne montre une recette par le
+  pôle Qualité. La recette automatique de l'écran mural ne couvre encore que la v0.2.
+- **Trou dans la mesure** : une personne a demandé à Claude de ne plus mettre la ligne `Co-Authored-By` dans ses commits
+  ; au moins 3 de ses commits sont comptés « sans IA ». Quatre personnes ont commité avec Claude sans laisser de compte
+  rendu.
+
+### Après la v1.0
+
+- Faire passer un trajet « en cours » puis « terminé » côté API : sans cela, un trajet publié dans l'application ne peut
+  pas être noté.
+- Écrire les routes qui manquent : progression, passagers d'un trajet, trajets publiés, modification et suppression.
+- Rafraîchir le jeton côté site, pour ne plus être déconnecté au bout de 15 minutes.
+- Publier `trip.created` à la publication d'un trajet, pour que la recherche MongoDB le voie sans reconstruction.
+
