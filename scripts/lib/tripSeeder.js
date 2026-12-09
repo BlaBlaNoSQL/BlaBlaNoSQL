@@ -194,10 +194,10 @@ export function createTripSeeder({ client, collection }) {
                 );
                 removed.add(booking.booking_id.toString());
             }
-            // The current booking may be missing from bookings_by_user (a Q13 stopped before its step 3)
+            // A row taken back by step 1 of Q13 without its step 3 has nothing in bookings nor in bookings_by_user (both
+            // are written by the same BATCH): this delete is only kept in case, and is not counted as a booking removed
             if (!removed.has(passenger.booking_id.toString())) {
                 await client.execute(DELETE_BOOKING, [passenger.booking_id], QUORUM);
-                removed.add(passenger.booking_id.toString());
             }
         }
         await client.execute(DELETE_BOOKINGS_OF_TRIP, [id], QUORUM);

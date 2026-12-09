@@ -233,13 +233,13 @@ describe("tripSeeder", () => {
             assert.ok(!queries(client).includes("DELETE FROM bookings WHERE booking_id = ?"));
         });
 
-        it("still removes the current booking when it never reached bookings_by_user", async () => {
+        it("still deletes, without counting it, a booking id that never reached bookings_by_user", async () => {
             const passenger = { user_id: USER, booking_id: Uuid.random() };
             const { client, collection } = loggedFakes([passenger], []);
 
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 1,
-                bookings: 1,
+                bookings: 0,
             });
             const lone = client.execute.mock.calls.find((c) => c.arguments[0] === "DELETE FROM bookings WHERE booking_id = ?");
             assert.deepEqual(lone.arguments[1], [passenger.booking_id]);
