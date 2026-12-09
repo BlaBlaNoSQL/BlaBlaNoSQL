@@ -101,7 +101,10 @@ export function ReviewForm({ tripId, targetUserId, question, targetLabel, onSent
                                 id={`${id}-star-${value}`}
                                 value={value}
                                 checked={rating === value}
-                                onChange={() => setRating(value)}
+                                onChange={() => {
+                                    setRating(value);
+                                    setRatingError(null);
+                                }}
                                 className={styles.starInput}
                             />
                             <label htmlFor={`${id}-star-${value}`} className={styles.starLabel}>

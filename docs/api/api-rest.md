@@ -162,6 +162,16 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q17 à Q19 de [bases/req
 | GET /users/:id/reviews | Paramètre d'URL `id` (UUID) ; pagination | 200 : `{ items: [{ id, tripId, authorId, authorRole, rating, comment, createdAt }], pagination }` triés par `createdAt DESC` | 400, 404 `USER_NOT_FOUND`, 503 |
 | GET /users/:id/rating | Paramètre d'URL `id` (UUID) | 200 : `{ userId, average, count }` (`average: null` si `count === 0`) | 400, 404 `USER_NOT_FOUND`, 503 |
 
+Demandes du front au pôle API pour les avis (listées en tête de `frontend/src/services/reviews.service.js`, rien n'est
+inventé côté front en attendant) :
+
+- aucune route ne dit quels trajets la personne connectée a déjà notés : le front lit les avis reçus par l'autre
+  personne (`GET /users/:id/reviews`, première page seulement) et cherche son `authorId` ;
+- un avis donne `authorId` et `authorRole` sans le nom de l'auteur : les écrans écrivent « un passager » ou
+  « un conducteur » ;
+- la longueur maximale de `comment` n'est pas donnée : le formulaire s'arrête à 500 caractères ;
+- à partir de quand un trajet peut être noté n'est pas dit : le front l'offre quand le trajet est terminé et non annulé.
+
 ## Positions (géolocalisation simulée)
 
 | Méthode | Route | Accès | Description |
@@ -183,6 +193,15 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/req
 | GET /trips/:id/progress | Paramètre d'URL `id` (UUID) | 200 : `{ tripId, progress }` (`progress` entre 0 et 1, ou `0` avant la première position) | 400, 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /trips/live | `query` `lat`, `lon`, `radiusKm` (obligatoires, bornés) | 200 : `{ items: [{ tripId, lat, lon, speed, ts, progress }] }` | 400, 401, 403 (réservé `admin`), 503 |
 
+Demandes du front au pôle API pour les positions (listées en tête de `frontend/src/services/positions.service.js`) :
+
+- `GET /positions/current` répond 404 pour un trajet inconnu (`TRIP_NOT_FOUND`) comme pour un trajet sans position : le
+  front les distingue par l'absence du code `TRIP_NOT_FOUND`. Un code propre (par exemple `NO_POSITION`) serait plus sûr ;
+- le contrat ne donne que des coordonnées : pas de nom de lieu ni d'heure d'arrivée estimée (maquette 04). Les écrans
+  affichent les coordonnées et la vitesse ;
+- `GET /positions` : le front lit la première page et trie par `ts` ; `progress` n'y figure pas, il vient de `current` et
+  du flux.
+
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
 - Réponse `text/event-stream`, gardée ouverte. Chaque position arrive en événement `position`, sa donnée a les mêmes
@@ -198,6 +217,11 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 - Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
 - **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. À trancher avec le pôle
   Sécurité JWT : lire le flux avec `fetch` (en-tête possible), ou autre moyen d'authentifier la connexion.
+  Le front (`frontend/src/services/sse.js`) lit déjà le flux avec `fetch` et l'en-tête `Authorization: Bearer` : l'API
+  n'a qu'à accepter le jeton habituel sur cette route. Si l'équipe retient un autre moyen, le front est à adapter.
+- **Ce que fait le front** : si le flux se coupe (réseau, 503), il se reconnecte après le délai `retry`, puis relit la
+  position courante. Il s'arrête sur 401, 403 et 404 sans se reconnecter. Il ignore un événement `position` illisible
+  et les événements d'un autre nom.
 
 ## Statistiques
 

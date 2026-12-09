@@ -15,6 +15,16 @@
     font-family: var(--font-body);
 }
 
+/* Credit required by OpenStreetMap: the colours of Leaflet (blue on a see-through white) are below 4.5:1 on the map */
+.leaflet :global(.leaflet-control-attribution) {
+    background: rgba(255, 255, 255, 0.92);
+    color: var(--color-ink);
+}
+
+.leaflet :global(.leaflet-control-attribution a) {
+    color: var(--color-primary-strong);
+}
+
 /* The colours of the drawing are set here, over the attributes Leaflet writes on each line and circle */
 .remaining {
     fill: none;
