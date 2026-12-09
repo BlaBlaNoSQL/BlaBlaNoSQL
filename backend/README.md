@@ -41,7 +41,8 @@ Une variable absente est signalée au démarrage comme une base arrêtée :
 
 Processus à lancer à côté de l'API (`npm run indexer`, même `.env`) : il lit les événements du Stream Redis
 `events:trips` et tient à jour la copie MongoDB `trips_search` qui sert la recherche. Sans lui, les trajets publiés
-n'arrivent pas dans MongoDB. Fonctionnement, ordre des événements et reprise après panne :
+n'arrivent pas dans MongoDB. Il refuse de démarrer tant que `database/mongodb/trips-search.js` n'a pas été relancé
+depuis l'ajout de `version` à la validation. Fonctionnement, ordre des événements et reprise après panne :
 [../docs/bases/mongodb.md](../docs/bases/mongodb.md#le-consommateur-trip-indexer).
 
 ### Authentification

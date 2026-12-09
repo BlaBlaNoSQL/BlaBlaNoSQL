@@ -113,6 +113,10 @@ Processus à part de l'API (issue #18) : il lit `events:trips` dans le groupe `t
 npm run indexer
 ```
 
+- **Prérequis** : `trips-search.js` lancé en root **après** la dernière modification de la validation (elle doit
+  connaître `version`, ajouté par l'issue #18) : sur une base déjà créée, le relancer. Sinon chaque écriture d'un
+  trajet serait refusée (121) puis acquittée, donc perdue. Le consommateur le vérifie au démarrage (`listCollections`)
+  et **refuse de démarrer**, code de sortie 1, si `trips_search` manque ou si sa validation ne connaît pas `version`.
 - **Comptes** : ceux de l'API (`REDIS_URL`, `MONGODB_URI`, `MONGODB_DB`). Le rôle `readWrite` suffit. Il crée le groupe
   au premier lancement (`XGROUP CREATE … $ MKSTREAM`) : les événements publiés avant ne sont pas lus, la reconstruction
   ([plus bas](#reconstruire-la-copie)) les rattrape.
@@ -122,7 +126,7 @@ npm run indexer
 
 | Événement | Écriture dans `trips_search` |
 |---|---|
-| `trip.created`, `trip.updated` | Document entier, par `updateOne` en *upsert* avec un pipeline (`$replaceWith`, valeurs en `$literal`) : le `payload` porte l'état après l'écriture. Seule exception, `driver` : celui de la copie est gardé s'il compte plus d'avis (`ratingCount`), car un `trip.updated` peut porter une note relue avant un `review.created` déjà appliqué. `origin` et `destination` arrivent sous la forme du contrat d'API (`city`, `lat`, `lon`) et deviennent des points GeoJSON ; `departureTime` devient une date ; seuls les champs de la validation sont recopiés, une option `null` est omise |
+| `trip.created`, `trip.updated` | Document entier, par `updateOne` en *upsert* avec un pipeline (`$replaceWith`, valeurs en `$literal`) : le `payload` porte l'état après l'écriture. Seule exception, la note du conducteur (`driver.rating`, `driver.ratingCount`) : celle de la copie est gardée si elle compte plus d'avis du même conducteur, car un `trip.updated` peut porter une note relue avant un `review.created` déjà appliqué ; le prénom vient toujours de l'événement. `origin` et `destination` arrivent sous la forme du contrat d'API (`city`, `lat`, `lon`) et deviennent des points GeoJSON ; `departureTime` devient une date ; seuls les champs de la validation sont recopiés, une option `null` est omise |
 | `booking.created`, `booking.cancelled` | `updateOne` de `seatsLeft`, `version` et `updatedAt`, **sans** *upsert* |
 | `trip.deleted` | `updateOne` : `status: "deleted"`, `version` et `updatedAt`. Le document est **gardé** |
 | `review.created` | `updateMany` sur `driver.id` (index `driver_id`) de `driver.rating` et `driver.ratingCount`, seulement là où `driver.ratingCount` est plus petit |
@@ -212,8 +216,10 @@ npm run reindex:mongo -- --yes
 - **`version` et trajets supprimés** : `trips.version` existe ([cassandra.md](cassandra.md)) et la validation de
   `trips_search` accepte le champ `version` (issue #18), mais `toSearchDocument` ne le recopie pas encore : les
   documents reconstruits n'en ont pas (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un
-  trajet absent de `trips` sont supprimées. Au redémarrage du consommateur, un événement en attente plus ancien que la copie reconstruite peut donc encore
-  s'appliquer, jusqu'au prochain événement du trajet. **Reste à faire** : `toSearchDocument` recopie `version`, et
+  trajet absent de `trips` sont supprimées. Au redémarrage du consommateur, un événement en attente plus ancien que la
+  copie reconstruite peut donc encore s'appliquer, jusqu'au prochain événement du trajet ; et un `trip.updated` en
+  retard d'un trajet supprimé recrée sa copie, puisque la copie `deleted` qui le bloquait a été retirée. **Reste à
+  faire** (issue #19) : `toSearchDocument` recopie `version`, et
   l'écriture devient conditionnelle (seulement sur une copie absente ou de version plus petite), comme celle du
   consommateur ([redis.md](redis.md), « Ordre »).
 - **Trajet refusé** : conducteur sans prénom dans `users` (compte supprimé par exemple : tous ses trajets sont alors
