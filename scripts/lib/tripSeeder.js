@@ -10,7 +10,8 @@ const LWT = { ...QUORUM, serialConsistency: consistencies.serial };
 /** Read that settles a lightweight transaction on trips before the copies are written from it. */
 const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
 
-const TRIP_COLUMNS = [
+/** Columns of trips the scripts read: every one toSearchDocument uses is here (scripts/lib/mongoReindexer.js reads them too). */
+export const TRIP_COLUMNS = [
     "trip_id",
     "driver_id",
     "origin_city",
@@ -68,12 +69,21 @@ const dayOf = (row) => LocalDate.fromString(parisDay(row.departure_time));
 
 /**
  * Search copy of a trip in MongoDB (docs/bases/mongodb.md, "Un document"), built from the Cassandra row, as
- * scripts/reindex-mongo (issue #19) will build it. updatedAt is the creation date, so that loading again writes the same
+ * scripts/reindex-mongo.js builds it. updatedAt is the creation date, so that loading again writes the same
  * document; its real source is an open point of docs/bases/mongodb.md (consumer and API), to follow once settled.
+ * An option left empty in Cassandra (null: the API writes `?? null` for an option not given) is left out, and so is
+ * `options` when none is set: the validation accepts a missing option, never a null one.
  * @param {object} row Row of the trips table, as the driver returns it
  * @param {string} driverName First name of the driver
  */
 export function toSearchDocument(row, driverName) {
+    const options = Object.fromEntries(
+        [
+            ["pets", row.pets],
+            ["smoking", row.smoking],
+            ["luggage", row.luggage],
+        ].filter(([, value]) => value !== null && value !== undefined),
+    );
     return {
         _id: row.trip_id.toString(),
         origin: { city: row.origin_city, location: { type: "Point", coordinates: [row.origin_lon, row.origin_lat] } },
@@ -89,7 +99,7 @@ export function toSearchDocument(row, driverName) {
         status: row.status,
         // No review yet on demo trips: rating null, as the validation allows
         driver: { id: row.driver_id.toString(), name: driverName, rating: null, ratingCount: 0 },
-        options: { pets: row.pets, smoking: row.smoking, luggage: row.luggage },
+        ...(Object.keys(options).length > 0 && { options }),
         updatedAt: row.created_at,
     };
 }

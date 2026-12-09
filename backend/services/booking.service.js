@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { bookingModel } from "../models/booking.model.js";
 import { tripEventModel } from "../models/tripEvent.model.js";
-import { AppError, ErrorCodes } from "../utils/AppError.js";
+import { userModel } from "../models/user.model.js";
+import { AppError } from "../utils/AppError.js";
 import { isUnknownOutcome, withCassandra } from "../utils/withCassandra.js";
 import { writeThenPublish } from "../utils/writeThenPublish.js";
 
@@ -14,6 +15,8 @@ export const MAX_TRIP_TRIES = 5;
 export const MAX_GIVE_BACK_TRIES = 20;
 /** Sends of a lightweight transaction whose outcome stays unknown (Q13 steps 1 and 3, compensation step 1). */
 export const MAX_SENDS = 3;
+/** SERIAL reads of the booking once it is confirmed, before answering 201 anyway. */
+export const MAX_FINAL_READS = 3;
 
 const tooBusy = () => AppError.serviceUnavailable("Trip too busy, try again");
 const randomPause = () => new Promise((resolve) => setTimeout(resolve, Math.random() * 20));
@@ -35,11 +38,12 @@ async function orReadBack(write, readBack) {
  * Booking and cancellation (docs/api/api-rest.md "Réservations", docs/bases/requetes.md Q13 and Q14, step by step).
  * Every step that must count once is a lightweight transaction in bookingModel; this service orders them, retries them
  * and undoes them, then publishes booking.created or booking.cancelled with the version of the trip.
- * @param {{ bookings?: typeof bookingModel, events?: typeof tripEventModel, newId?: () => string, now?: () => Date,
- *   pause?: () => Promise<void> }} [deps] Replaced in tests
+ * @param {{ bookings?: typeof bookingModel, users?: typeof userModel, events?: typeof tripEventModel,
+ *   newId?: () => string, now?: () => Date, pause?: () => Promise<void> }} [deps] Replaced in tests
  */
 export function createBookingService({
     bookings = bookingModel,
+    users = userModel,
     events = tripEventModel,
     newId = randomUUID,
     now = () => new Date(),
@@ -68,15 +72,33 @@ export function createBookingService({
      */
     async function changeSeats(tripId, seats, change, { tries, refuse = () => {}, read, wait = async () => {} }) {
         let trip = read ?? (await bookings.findTrip(tripId));
+        const keys = trip;
         for (let attempt = 1; attempt <= tries; attempt++) {
             if (!trip) return null;
             refuse(trip);
             const result = await bookings[change](tripId, trip, seats);
-            if (result.applied) return { seatsLeft: result.seatsLeft, version: result.version };
+            if (result.applied) {
+                await updateCopies(tripId, keys, trip.version, result.seatsLeft);
+                return { seatsLeft: result.seatsLeft, version: result.version };
+            }
             trip = result.current;
             await wait();
         }
         throw tooBusy();
+    }
+
+    /**
+     * Display copies of seats_left in trips_by_driver and trips_by_route_date, best effort: Q7 is the reference and
+     * MongoDB is set right by the event (cassandra.md). Written only with the keys of the very version we changed: a
+     * trip moved by Q8 meanwhile would otherwise get a stale copy back under its old keys.
+     */
+    async function updateCopies(tripId, keys, version, seatsLeft) {
+        if (!keys?.originKey || keys.version !== version) return;
+        try {
+            await bookings.updateSeatsCopies(tripId, keys, seatsLeft);
+        } catch (err) {
+            console.error(`Trip ${tripId}: seats_left copies not updated:`, err);
+        }
     }
 
     /** Q14 step 4 and compensation step 2. A failure is logged with what to restore by hand, then thrown. */
@@ -87,8 +109,11 @@ export function createBookingService({
                 wait: pause,
             });
         } catch (err) {
+            const what = `booking ${booking.bookingId}, trip ${booking.tripId}, ${booking.seats} seat(s)`;
             console.error(
-                `Seats not given back: booking ${booking.bookingId}, trip ${booking.tripId}, ${booking.seats} seat(s) to restore by hand:`,
+                isUnknownOutcome(err)
+                    ? `Seats may not be given back: ${what}; check seats_left before restoring them by hand:`
+                    : `Seats not given back: ${what} to restore by hand:`,
                 err,
             );
             throw err;
@@ -98,7 +123,7 @@ export function createBookingService({
     /** Q13 step 2: the trip must still be planned and have the seats. */
     function refuseUnbookable(seats) {
         return (trip) => {
-            if (trip.status !== "planned") throw AppError.conflict("Trip is not open for booking", ErrorCodes.CONFLICT);
+            if (trip.status !== "planned") throw AppError.conflict("Trip is not open for booking", "TRIP_NOT_PLANNED");
             if (trip.seatsLeft < seats) throw AppError.conflict("Not enough seats left", "NO_SEATS_LEFT");
         };
     }
@@ -118,6 +143,8 @@ export function createBookingService({
             }, readRow);
             if (row?.status === "cancelled") {
                 row = await orReadBack(async () => ((await bookings.reclaimSeatRow(claim)) ? mine : readRow()), readRow);
+                // Still cancelled: the reclaim in doubt was not applied, send it again
+                if (row?.status === "cancelled") continue;
             }
             if (isMine(row)) return;
             if (row) throw AppError.conflict("You already booked this trip", "ALREADY_BOOKED");
@@ -143,6 +170,7 @@ export function createBookingService({
                 }
                 stored ??= await bookings.findBooking(booking.bookingId, { serial: true });
                 if (stored) {
+                    doubt = false; // settled: the row is written, a later failure may be undone
                     state.written = true;
                     await bookings.writeUserBooking(stored);
                     return stored;
@@ -190,13 +218,19 @@ export function createBookingService({
     async function undo(booking, written) {
         const released = await releaseRow(keyOf(booking));
         if (released === "confirmed") return true;
+        let giveBackError;
         if (released) {
-            const trip = await giveBack(booking);
-            if (trip) await publish("booking.cancelled", booking.bookingId, { tripId: booking.tripId, ...trip });
+            try {
+                const trip = await giveBack(booking);
+                if (trip) await publish("booking.cancelled", booking.bookingId, { tripId: booking.tripId, ...trip });
+            } catch (err) {
+                giveBackError = err; // already logged; step 3 still runs so the booking is not left confirmed
+            }
         }
         if (written && (await bookings.cancelBooking(booking.bookingId))) {
             await bookings.writeUserBooking({ ...booking, status: "cancelled" });
         }
+        if (giveBackError) throw giveBackError;
         return false;
     }
 
@@ -250,7 +284,7 @@ export function createBookingService({
                 refuse: refuseUnbookable(booking.seats),
                 read: trip,
             });
-            if (!taken) throw AppError.conflict("Trip is not open for booking", ErrorCodes.CONFLICT);
+            if (!taken) throw AppError.conflict("Trip is not open for booking", "TRIP_NOT_PLANNED");
             return taken;
         } catch (err) {
             if (!isUnknownOutcome(err)) {
@@ -260,6 +294,21 @@ export function createBookingService({
             }
             throw err;
         }
+    }
+
+    /**
+     * The SERIAL read that follows step 4, tried again on a failure. Still failing: the booking is confirmed, so 201;
+     * a cancellation made meanwhile finds a confirmed row in Q14 and gives the seats back itself.
+     */
+    async function readConfirmed(bookingId) {
+        for (let read = 1; read <= MAX_FINAL_READS; read++) {
+            try {
+                return await bookings.findBooking(bookingId, { serial: true });
+            } catch (err) {
+                if (read === MAX_FINAL_READS) console.error(`Booking ${bookingId}: SERIAL read failed, answering 201:`, err);
+            }
+        }
+        return null;
     }
 
     /** Q13 once the trip is checked: steps 1 to 4, the compensation if step 3 or 4 fails, then the SERIAL read. */
@@ -274,7 +323,7 @@ export function createBookingService({
             // Compensate only a certain failure (requetes.md, step 3); undo tells whether step 4 passed after all
             if (err.inDoubt || !(await undo(booking, state.written))) throw err;
         }
-        const stored = await bookings.findBooking(booking.bookingId, { serial: true });
+        const stored = await readConfirmed(booking.bookingId);
         if (stored?.status === "cancelled") {
             await finishCancellation({ ...booking, status: "cancelled" });
             throw AppError.conflict("The booking was cancelled while it was being made", "BOOKING_CANCELLED");
@@ -285,14 +334,14 @@ export function createBookingService({
     return {
         /**
          * POST /trips/:id/bookings (Q13).
-         * @param {{ tripId: string, userId: string, firstName: string, lastName: string, seats?: number }} request
-         *   Already validated: ids are uuids (any case), seats an integer ≥ 1; the names come from the profile
+         * @param {{ tripId: string, userId: string, seats?: number }} request Already validated: ids are uuids (any
+         *   case), seats an integer ≥ 1. The names written in bookings_by_trip come from the profile of the passenger
          * @returns {Promise<{ id: string, tripId: string, userId: string, seats: number, status: "confirmed", createdAt: Date }>}
-         * @throws {AppError} 404 TRIP_NOT_FOUND, 403 on one's own trip, 409 ALREADY_BOOKED, NO_SEATS_LEFT, CONFLICT
-         *   (trip no longer planned) or BOOKING_CANCELLED (cancelled by the passenger while it was being made),
+         * @throws {AppError} 404 TRIP_NOT_FOUND or USER_NOT_FOUND, 403 on one's own trip, 409 ALREADY_BOOKED,
+         *   NO_SEATS_LEFT, TRIP_NOT_PLANNED or BOOKING_CANCELLED (cancelled by the passenger while it was being made),
          *   503 when Cassandra is down or the trip too busy
          */
-        async book({ tripId, userId, firstName, lastName, seats = 1 }) {
+        async book({ tripId, userId, seats = 1 }) {
             return withCassandra(async () => {
                 // Lowercase, as the driver writes ids: events and copies key on them
                 const booking = { tripId: tripId.toLowerCase(), userId: userId.toLowerCase(), seats };
@@ -300,6 +349,9 @@ export function createBookingService({
                 if (!trip) throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
                 if (trip.driverId === booking.userId) throw AppError.forbidden("You cannot book your own trip");
                 refuseUnbookable(seats)(trip);
+                const user = await users.findById(booking.userId);
+                if (!user) throw AppError.notFound("User not found", "USER_NOT_FOUND");
+                const { firstName, lastName } = user;
 
                 Object.assign(booking, { bookingId: newId(), createdAt: now() });
                 await book(booking, trip, { firstName, lastName });
@@ -321,6 +373,31 @@ export function createBookingService({
                 // Not applied (already cancelled): go on, to end a cancellation cut by an API stop
                 await bookings.cancelBooking(booking.bookingId);
                 await finishCancellation(booking);
+            });
+        },
+
+        /**
+         * GET /users/me/bookings (Q15), each booking with the details of its trip (null once the trip is deleted).
+         * @param {{ userId: string, limit?: number, cursor?: string }} request Already validated
+         */
+        async listByUser({ userId, limit = 20, cursor } = {}) {
+            return withCassandra(async () => {
+                const { items, nextCursor } = await bookings.findByUser(userId, { limit, cursor });
+                const tripIds = [...new Set(items.map((booking) => booking.tripId))];
+                const trips = new Map(
+                    await Promise.all(tripIds.map(async (id) => [id, await bookings.findTripDetailsById(id)])),
+                );
+                return {
+                    items: items.map((booking) => ({
+                        id: booking.id,
+                        tripId: booking.tripId,
+                        seats: booking.seats,
+                        status: booking.status,
+                        createdAt: booking.createdAt.toISOString(),
+                        trip: trips.get(booking.tripId) ?? null,
+                    })),
+                    pagination: { limit, nextCursor: items.length === 0 ? null : nextCursor },
+                };
             });
         },
     };

@@ -1,7 +1,13 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
-import { createBookingService, MAX_GIVE_BACK_TRIES, MAX_SENDS, MAX_TRIP_TRIES } from "../../services/booking.service.js";
+import {
+    createBookingService,
+    MAX_FINAL_READS,
+    MAX_GIVE_BACK_TRIES,
+    MAX_SENDS,
+    MAX_TRIP_TRIES,
+} from "../../services/booking.service.js";
 import { AppError } from "../../utils/AppError.js";
 
 const TRIP = "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c";
@@ -10,6 +16,7 @@ const ALICE = "a0000000-0000-4000-8000-000000000001";
 const BOB = "a0000000-0000-4000-8000-000000000002";
 const NOW = new Date("2026-12-18T17:30:00.000Z");
 
+const KEYS = { originKey: "paris", destinationKey: "lyon", departureTime: new Date("2026-12-20T08:00:00.000Z") };
 const timeout = () => new cassandra.errors.OperationTimedOutError("Client timeout");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -19,7 +26,8 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
  */
 function fakeCassandra({ seatsLeft = 3, status = "planned", version = 1 } = {}) {
     const db = {
-        trip: { driverId: DRIVER, seatsLeft, status, version },
+        trip: { driverId: DRIVER, ...KEYS, seatsLeft, status, version },
+        copies: [],
         rows: new Map(),
         bookings: new Map(),
         byUser: new Map(),
@@ -94,6 +102,11 @@ function fakeCassandra({ seatsLeft = 3, status = "planned", version = 1 } = {}) 
         writeUserBooking: mock.fn(async (booking) => {
             db.byUser.set(booking.bookingId, { ...booking });
         }),
+        updateSeatsCopies: mock.fn(async (tripId, keys, seatsLeft) => {
+            db.copies.push(seatsLeft);
+        }),
+        findByUser: mock.fn(async () => ({ items: [], nextCursor: null })),
+        findTripDetailsById: mock.fn(async () => null),
     };
     return { db, model };
 }
@@ -103,11 +116,13 @@ function setup(state) {
     const events = { publish: mock.fn(async () => "1-0") };
     let n = 0;
     const newId = () => `b0000000-0000-4000-8000-00000000000${++n}`;
-    const service = createBookingService({ bookings: model, events, newId, now: () => NOW, pause: async () => {} });
-    return { db, model, events, service };
+    const users = { findById: mock.fn(async (id) => (id === GHOST ? null : { firstName: "Alice", lastName: "Martin" })) };
+    const service = createBookingService({ bookings: model, users, events, newId, now: () => NOW, pause: async () => {} });
+    return { db, model, users, events, service };
 }
 
-const ask = (userId, seats = 1) => ({ tripId: TRIP, userId, firstName: "Alice", lastName: "Martin", seats });
+const GHOST = "a0000000-0000-4000-8000-0000000000ff";
+const ask = (userId, seats = 1) => ({ tripId: TRIP, userId, seats });
 const published = (events) => events.publish.mock.calls.map((call) => call.arguments[0]);
 
 describe("bookingService.book (Q13)", () => {
@@ -195,7 +210,7 @@ describe("bookingService.book (Q13)", () => {
         ["a missing trip", null, ask(ALICE), { status: 404, code: "TRIP_NOT_FOUND" }],
         ["one's own trip", {}, ask(DRIVER), { status: 403 }],
         ["more seats than left", { seatsLeft: 1 }, ask(ALICE, 2), { status: 409, code: "NO_SEATS_LEFT" }],
-        ["a trip no longer planned", { status: "started" }, ask(ALICE), { status: 409, code: "CONFLICT" }],
+        ["a trip no longer planned", { status: "started" }, ask(ALICE), { status: 409, code: "TRIP_NOT_PLANNED" }],
     ]) {
         it(`refuses ${label} before writing anything`, async () => {
             const { db, model, events, service } = setup(state ?? {});
@@ -662,7 +677,8 @@ describe("bookingService: cases raised in review (PR #101)", () => {
         const logError = quiet(t);
         const { db, model } = setup();
         const pause = mock.fn(async () => {});
-        const busy = createBookingService({ bookings: model, events: { publish: async () => {} }, pause });
+        const users = { findById: async () => ({ firstName: "Alice", lastName: "Martin" }) };
+        const busy = createBookingService({ bookings: model, users, events: { publish: async () => {} }, pause });
         const booking = await busy.book(ask(ALICE, 2));
         model.giveBackSeats.mock.mockImplementation(async () => ({
             applied: false,
@@ -685,5 +701,173 @@ describe("bookingService: cases raised in review (PR #101)", () => {
 
         await assert.rejects(service.cancel({ bookingId: booking.id, userId: ALICE }), { status: 503 });
         assert.ok(logError.mock.calls.some((c) => /row release in doubt/.test(c.arguments[0])));
+    });
+});
+
+describe("bookingService: second review round and merge with #100", () => {
+    const quiet = (t) => t.mock.method(console, "error", () => {});
+    const rowOf = (db, user = ALICE) => db.rows.get(`${TRIP}/${user}`);
+    const FIRST = "b0000000-0000-4000-8000-000000000001";
+
+    it("answers 404 USER_NOT_FOUND without a profile, before writing anything", async () => {
+        const { model, service } = setup();
+        await assert.rejects(service.book(ask(GHOST)), { status: 404, code: "USER_NOT_FOUND" });
+        assert.equal(model.claimSeatRow.mock.callCount(), 0);
+    });
+
+    it("writes the names of the profile in bookings_by_trip", async () => {
+        const { model, service } = setup();
+        await service.book(ask(ALICE));
+        const claim = model.claimSeatRow.mock.calls[0].arguments[0];
+        assert.deepEqual([claim.firstName, claim.lastName], ["Alice", "Martin"]);
+    });
+
+    it("updates the seats_left copies after booking and after cancelling", async () => {
+        const { db, model, service } = setup();
+        const booking = await service.book(ask(ALICE, 2));
+        await service.cancel({ bookingId: booking.id, userId: ALICE });
+
+        assert.deepEqual(db.copies, [1, 3]);
+        assert.deepEqual(model.updateSeatsCopies.mock.calls[0].arguments.slice(0, 2), [
+            TRIP,
+            { ...db.trip, seatsLeft: 3, version: 1 },
+        ]);
+    });
+
+    it("leaves the copies alone when the trip changed between the read and the write (keys may be stale)", async () => {
+        const { db, service } = setup();
+        const other = setup();
+        other.model.claimSeatRow.mock.mockImplementationOnce(async (claim) => {
+            other.db.trip.version = 9; // Q8 moved the trip meanwhile
+            other.db.rows.set(`${claim.tripId}/${claim.userId}`, { ...claim, status: "pending" });
+            return { applied: true, row: null };
+        });
+
+        await other.service.book(ask(ALICE));
+        assert.deepEqual(other.db.copies, []);
+        await service.book(ask(ALICE));
+        assert.deepEqual(db.copies, [2]);
+    });
+
+    it("books anyway when the copies cannot be written, and logs it", async (t) => {
+        const logError = quiet(t);
+        const { model, service } = setup();
+        model.updateSeatsCopies.mock.mockImplementation(async () => Promise.reject(new Error("copy down")));
+
+        assert.equal((await service.book(ask(ALICE))).status, "confirmed");
+        assert.ok(logError.mock.calls.some((c) => /copies not updated/.test(c.arguments[0])));
+    });
+
+    it("step 1: sends the reclaim again when it timed out without being applied", async () => {
+        const { db, model, service } = setup();
+        db.rows.set(`${TRIP}/${ALICE}`, { status: "cancelled", bookingId: "b0000000-0000-4000-8000-000000000099" });
+        model.reclaimSeatRow.mock.mockImplementationOnce(async () => Promise.reject(timeout()));
+
+        assert.equal((await service.book(ask(ALICE))).status, "confirmed");
+        assert.equal(model.reclaimSeatRow.mock.callCount(), 2);
+    });
+
+    it("compensation: cancels the booking even when giving the seats back fails", async (t) => {
+        quiet(t);
+        const { db, model, service } = setup();
+        model.setSeatRowStatus.mock.mockImplementationOnce(async () => Promise.reject(new Error("confirm refused")));
+        model.giveBackSeats.mock.mockImplementation(async () => Promise.reject(new Error("give back failed")));
+
+        await assert.rejects(service.book(ask(ALICE)), /give back failed/);
+        assert.equal(db.bookings.get(FIRST).status, "cancelled");
+        assert.equal(db.byUser.get(FIRST).status, "cancelled");
+        assert.equal(rowOf(db).status, "cancelled");
+    });
+
+    it("says the seats may already be back when giving them back timed out", async (t) => {
+        const logError = quiet(t);
+        const { model, service } = setup();
+        const booking = await service.book(ask(ALICE));
+        model.giveBackSeats.mock.mockImplementation(async () => Promise.reject(timeout()));
+
+        await assert.rejects(service.cancel({ bookingId: booking.id, userId: ALICE }), { status: 503 });
+        const message = logError.mock.calls.map((c) => c.arguments[0]).find((m) => /seat/.test(m));
+        assert.match(message, /may not be given back.*check seats_left/);
+    });
+
+    it("step 3: a doubt settled by the read is no longer a doubt, a later failure is undone", async () => {
+        const { db, model, service } = setup();
+        model.insertBooking.mock.mockImplementationOnce(async (booking) => {
+            db.bookings.set(booking.bookingId, { ...booking, status: "confirmed" });
+            throw timeout();
+        });
+        model.writeUserBooking.mock.mockImplementationOnce(async () => Promise.reject(new Error("list down")));
+
+        await assert.rejects(service.book(ask(ALICE)), /list down/);
+        assert.equal(rowOf(db).status, "cancelled");
+        assert.equal(db.trip.seatsLeft, 3);
+        assert.equal(db.bookings.get(FIRST).status, "cancelled");
+    });
+
+    it(`reads the booking again after step 4, then answers 201 after ${MAX_FINAL_READS} failed reads`, async (t) => {
+        const logError = quiet(t);
+        const { model, events, service } = setup();
+        model.findBooking.mock.mockImplementation(async () => Promise.reject(new cassandra.errors.NoHostAvailableError({})));
+
+        assert.equal((await service.book(ask(ALICE))).status, "confirmed");
+        assert.equal(model.findBooking.mock.callCount(), MAX_FINAL_READS);
+        assert.deepEqual(
+            published(events).map((e) => e.type),
+            ["booking.created"],
+        );
+        assert.ok(logError.mock.calls.some((c) => /answering 201/.test(c.arguments[0])));
+    });
+
+    it("goes on with the next read when one read after step 4 fails", async () => {
+        const { db, model, service } = setup();
+        model.findBooking.mock.mockImplementationOnce(async (bookingId) => {
+            db.bookings.get(bookingId).status = "cancelled"; // the passenger cancelled meanwhile
+            throw new Error("read failed");
+        });
+
+        await assert.rejects(service.book(ask(ALICE)), { status: 409, code: "BOOKING_CANCELLED" });
+        assert.equal(model.findBooking.mock.callCount(), 2);
+    });
+});
+
+describe("bookingService.listByUser (Q15)", () => {
+    const TRIP_2 = "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7d";
+    const item = (id, tripId) => ({ id, tripId, seats: 1, status: "confirmed", createdAt: NOW });
+
+    it("returns an empty page without reading any trip", async () => {
+        const { model, service } = setup();
+        assert.deepEqual(await service.listByUser({ userId: ALICE }), {
+            items: [],
+            pagination: { limit: 20, nextCursor: null },
+        });
+        assert.equal(model.findTripDetailsById.mock.callCount(), 0);
+    });
+
+    it("reads each trip once, null for a deleted trip, and passes the page through", async () => {
+        const { model, service } = setup();
+        model.findByUser.mock.mockImplementation(async () => ({
+            items: [item("b1", TRIP), item("b2", TRIP), item("b3", TRIP_2)],
+            nextCursor: "00ff",
+        }));
+        model.findTripDetailsById.mock.mockImplementation(async (id) => (id === TRIP ? { id } : null));
+
+        const page = await service.listByUser({ userId: ALICE, limit: 3, cursor: "00aa" });
+        assert.deepEqual(model.findByUser.mock.calls[0].arguments, [ALICE, { limit: 3, cursor: "00aa" }]);
+        assert.equal(model.findTripDetailsById.mock.callCount(), 2);
+        assert.deepEqual(
+            page.items.map((b) => [b.id, b.trip?.id ?? null, b.createdAt]),
+            [
+                ["b1", TRIP, NOW.toISOString()],
+                ["b2", TRIP, NOW.toISOString()],
+                ["b3", null, NOW.toISOString()],
+            ],
+        );
+        assert.deepEqual(page.pagination, { limit: 3, nextCursor: "00ff" });
+    });
+
+    it("answers 503 when Cassandra is down", async () => {
+        const { model, service } = setup();
+        model.findByUser.mock.mockImplementation(async () => Promise.reject(new cassandra.errors.NoHostAvailableError({})));
+        await assert.rejects(service.listByUser({ userId: ALICE }), { status: 503 });
     });
 });

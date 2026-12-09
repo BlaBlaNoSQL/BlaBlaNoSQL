@@ -1,4 +1,4 @@
-import { AppError } from "../utils/AppError.js";
+import { validateBody } from "./validate.js";
 
 const ROLES = ["passager", "conducteur"];
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -29,23 +29,6 @@ function checkName(name) {
         return `Must be 1 to ${NAME_MAX_LENGTH} characters long`;
     }
     return null;
-}
-
-/**
- * Builds a middleware that checks req.body field by field, then keeps only the checked fields (whitelist).
- * @param {Record<string, (value: unknown) => string | null>} rules
- * @returns {import("express").RequestHandler}
- */
-function validateBody(rules) {
-    return (req, res, next) => {
-        const body = req.body ?? {};
-        const details = Object.entries(rules)
-            .map(([field, check]) => ({ field, message: check(body[field]) }))
-            .filter(({ message }) => message !== null);
-        if (details.length > 0) throw AppError.validation("Invalid payload", details);
-        req.body = Object.fromEntries(Object.keys(rules).map((field) => [field, body[field]]));
-        next();
-    };
 }
 
 export const validateRegister = validateBody({

@@ -1,8 +1,9 @@
 import cassandra from "cassandra-driver";
 import { cassandraClient } from "../config/cassandra.js";
 import { isUuid } from "../utils/isUuid.js";
+import { parisDay } from "../utils/tripKeys.js";
 
-const { consistencies, Uuid } = cassandra.types;
+const { consistencies, LocalDate, Uuid } = cassandra.types;
 
 /** Plain reads and writes, and the commit of lightweight transactions (docs/bases/cassandra.md, "Cohérence"). */
 const READ = { prepare: true, consistency: consistencies.localQuorum };
@@ -12,7 +13,16 @@ const LWT = { prepare: true, consistency: consistencies.localQuorum, serialConsi
 /** Read that settles a lightweight transaction left in doubt by a timeout, or reads the latest committed state. */
 const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
 
-const SELECT_TRIP = "SELECT driver_id, seats_left, status, version FROM trips WHERE trip_id = ?";
+const SELECT_TRIP =
+    "SELECT driver_id, origin_key, destination_key, departure_time, seats_left, status, version FROM trips WHERE trip_id = ?";
+const UPDATE_DRIVER_COPY =
+    "UPDATE trips_by_driver SET seats_left = ? WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
+const UPDATE_ROUTE_COPY =
+    "UPDATE trips_by_route_date SET seats_left = ? WHERE origin_key = ? AND destination_key = ? AND day = ? AND departure_time = ? AND trip_id = ?";
+const SELECT_TRIP_DETAILS =
+    "SELECT trip_id, driver_id, origin_city, origin_lat, origin_lon, destination_city, destination_lat, destination_lon, departure_time, price, seats_total, seats_left, status, pets, smoking, luggage FROM trips WHERE trip_id = ?";
+const SELECT_BOOKINGS_BY_USER = "SELECT booking_id, trip_id, seats, status, created_at FROM bookings_by_user WHERE user_id = ?";
+
 const TAKE_SEATS =
     "UPDATE trips SET seats_left = ?, version = ? WHERE trip_id = ? IF seats_left = ? AND status = 'planned' AND version = ?";
 const GIVE_BACK_SEATS = "UPDATE trips SET seats_left = ?, version = ? WHERE trip_id = ? IF seats_left = ? AND version = ?";
@@ -36,8 +46,10 @@ const WRITE_USER_BOOKING =
     "INSERT INTO bookings_by_user (user_id, created_at, booking_id, trip_id, seats, status) VALUES (?, ?, ?, ?, ?, ?)";
 
 /**
- * @typedef {{ driverId: string, seatsLeft: number, status: string, version: number | null }} TripSeats
- *   version is null for a trip written before the column: the condition must then get null, never 0
+ * @typedef {{ driverId: string, originKey: string, destinationKey: string, departureTime: Date, seatsLeft: number,
+ *   status: string, version: number | null }} TripSeats
+ *   version is null for a trip written before the column: the condition must then get null, never 0. The keys locate
+ *   the copies of seats_left
  * @typedef {{ bookingId: string, tripId: string, userId: string, seats: number, status: string, createdAt: Date }} Booking
  * @typedef {{ status: string, bookingId: string }} SeatRow The row of a passenger in bookings_by_trip
  */
@@ -56,10 +68,38 @@ function seatCount(value) {
 
 const toTripSeats = (row) => ({
     driverId: row.driver_id.toString(),
+    originKey: row.origin_key,
+    destinationKey: row.destination_key,
+    departureTime: row.departure_time,
     seatsLeft: row.seats_left,
     status: row.status,
     version: row.version ?? null,
 });
+
+function toTripDetails(row) {
+    return {
+        id: row.trip_id.toString(),
+        driverId: row.driver_id.toString(),
+        origin: { city: row.origin_city, lat: row.origin_lat, lon: row.origin_lon },
+        destination: { city: row.destination_city, lat: row.destination_lat, lon: row.destination_lon },
+        departureTime: row.departure_time.toISOString(),
+        price: row.price == null ? null : Number(row.price.toString()),
+        seatsTotal: row.seats_total,
+        seatsLeft: row.seats_left,
+        status: row.status,
+        options: { pets: row.pets, smoking: row.smoking, luggage: row.luggage },
+    };
+}
+
+function toUserBooking(row) {
+    return {
+        id: row.booking_id.toString(),
+        tripId: row.trip_id.toString(),
+        seats: row.seats,
+        status: row.status,
+        createdAt: row.created_at,
+    };
+}
 
 const toBooking = (row) => ({
     bookingId: row.booking_id.toString(),
@@ -244,6 +284,41 @@ export function createBookingModel(getClient) {
                 [uuid(userId, "userId"), createdAt, uuid(bookingId, "bookingId"), uuid(tripId, "tripId"), seats, status],
                 WRITE,
             );
+        },
+
+        /**
+         * The display copies of seats_left in trips_by_driver and trips_by_route_date (cassandra.md), plain writes.
+         * @param {string} tripId
+         * @param {Pick<TripSeats, "driverId" | "originKey" | "destinationKey" | "departureTime">} keys As read with the trip
+         * @param {number} seatsLeft
+         */
+        async updateSeatsCopies(tripId, { driverId, originKey, destinationKey, departureTime }, seatsLeft) {
+            const id = uuid(tripId, "tripId");
+            const day = LocalDate.fromString(parisDay(departureTime));
+            await Promise.all([
+                execute(UPDATE_DRIVER_COPY, [seatsLeft, uuid(driverId, "driverId"), departureTime, id], WRITE),
+                execute(UPDATE_ROUTE_COPY, [seatsLeft, originKey, destinationKey, day, departureTime, id], WRITE),
+            ]);
+        },
+
+        /**
+         * Q15: the bookings of a user, most recent first, one page at a time (Cassandra pageState).
+         * @param {string} userId
+         * @param {{ limit?: number, cursor?: string }} [page]
+         */
+        async findByUser(userId, { limit = 20, cursor } = {}) {
+            const options = cursor ? { ...READ, fetchSize: limit, pageState: cursor } : { ...READ, fetchSize: limit };
+            const result = await execute(SELECT_BOOKINGS_BY_USER, [uuid(userId, "userId")], options);
+            return { items: result.rows.map(toUserBooking), nextCursor: result.pageState ?? null };
+        },
+
+        /**
+         * Q15: the details of a booked trip, as Q7 gives them.
+         * @param {string} tripId
+         */
+        async findTripDetailsById(tripId) {
+            const row = (await execute(SELECT_TRIP_DETAILS, [uuid(tripId, "tripId")], READ)).first();
+            return row ? toTripDetails(row) : null;
         },
     };
 

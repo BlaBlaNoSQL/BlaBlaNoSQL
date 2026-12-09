@@ -2,8 +2,8 @@
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
-Statut : `GET /health`, `POST /auth/register`, `POST /auth/login` et `GET /auth/me` sont implémentés ; le reste est à
-implémenter.
+Statut : `GET /health`, `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, `POST /trips/:id/bookings`,
+`DELETE /bookings/:id` et `GET /users/me/bookings` sont implémentés ; le reste est à implémenter.
 
 ## État du service
 
@@ -75,7 +75,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | DELETE | /trips/:id | conducteur (propriétaire), admin | Supprimer un trajet |
 | GET | /users/me/trips | conducteur | Mes trajets publiés |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
@@ -85,15 +85,18 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/reque
 | DELETE /trips/:id | Paramètre d'URL `id` (UUID) | 204 (aucun corps) | 400, 401, 403 (ni propriétaire ni admin), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /users/me/trips | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status }], pagination }` triés par `departureTime DESC` | 400, 401, 403, 503 |
 
-- Validation : `city` (1 à 100 caractères), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84), `departureTime` en
-  ISO 8601 UTC (dans le futur à la publication), `price` nombre ≥ 0 (converti depuis `BigDecimal` Cassandra),
-  `seatsTotal` entier ≥ 1 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens,
-  `options.luggage` parmi `small`, `medium`, `large`. Les champs inconnus sont ignorés.
+- Validation : `city` (1 à 100 caractères, au moins une lettre latine ou un chiffre), ville d'arrivée différente de la
+  ville de départ (comparées sur leur clé normalisée), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84),
+  `departureTime` en ISO 8601 UTC, date et heure qui existent (`2099-02-30` refusé), dans le futur à la publication,
+  `price` nombre de 0 à 1000 avec au plus 2 décimales (converti depuis `BigDecimal` Cassandra), `seatsTotal` entier de 1
+  à 8 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens, `options.luggage` parmi
+  `small`, `medium`, `large`. Les champs inconnus sont ignorés.
 - Valeurs proposées pour `status` : `planned`, `in_progress`, `done`, `cancelled` (voir
   [bases/cassandra.md](../bases/cassandra.md) et [bases/mongodb.md](../bases/mongodb.md), liste définitive à confirmer
   entre le pôle API et le pôle BDD).
-- Écart connu avec le model factice `backend/models/trip.model.js` (v0.1) : celui-ci utilise `from`, `to` et
-  `departureAt` ; il sera aligné sur ce contrat lors du passage à Cassandra en v0.3.
+- Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
+  Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
+  `GET /users/me/trips` restent à faire.
 
 ## Réservations
 
@@ -104,13 +107,36 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/reque
 | GET | /users/me/bookings | connecté | Mes réservations |
 | GET | /trips/:id/bookings | conducteur (propriétaire) | Passagers d'un trajet |
 
+Implémentées : `POST /trips/:id/bookings` (Q13), `DELETE /bookings/:id` (Q14) et `GET /users/me/bookings` (Q15) ;
+`GET /trips/:id/bookings` reste à faire.
+Corps des requêtes et réponses :
+
+| Route | Corps envoyé / paramètres | Réponse | Erreurs |
+|---|---|---|---|
+| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps `{ seats? }` (entier ≥ 1, 1 par défaut) | 201 : `{ id, tripId, userId, seats, status: "confirmed", createdAt }` | 400 (`VALIDATION_ERROR`), 401, 403 (réserver son propre trajet), 404 `TRIP_NOT_FOUND` ou `USER_NOT_FOUND`, 409 `TRIP_NOT_PLANNED`, `NO_SEATS_LEFT`, `ALREADY_BOOKED` (déjà une réservation active) ou `BOOKING_CANCELLED` (annulée par le passager pendant qu'elle se faisait), 503 (dont trajet trop demandé : 5 essais épuisés, réessayer) |
+| DELETE /bookings/:id | Paramètre d'URL `id` (UUID de la réservation) | 204, aussi pour une réservation déjà annulée | 400 (`VALIDATION_ERROR`), 401, 403 (réservation d'un autre), 404 `BOOKING_NOT_FOUND`, 503 |
+| GET /users/me/bookings | Query `limit` (1 à 50, 20 par défaut) et `cursor` (valeur `nextCursor` de la page précédente) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }`, plus récentes d'abord ; `trip` a les champs du détail d'un trajet, ou `null` si le trajet a été supprimé | 400 (`limit` ou `cursor` invalide), 401, 503 |
+
+- `POST /trips/:id/bookings` : le conducteur hérite des droits du passager, mais ne peut pas réserver son propre trajet.
+  Les champs inconnus du corps sont ignorés. Quand une étape de Q13 échoue de façon certaine, les étapes déjà faites sont
+  défaites (la ligne « en attente » de `bookings_by_trip` repasse à `cancelled`, les places sont rendues) avant la réponse
+  d'erreur ; un délai dépassé ne défait rien (503), voir [bases/requetes.md](../bases/requetes.md). Un 201 annonce
+  toujours une réservation `confirmed` : si le passager l'a annulée pendant qu'elle se faisait, la réponse est 409
+  `BOOKING_CANCELLED`. L'événement `booking.created` et les copies de `seats_left`
+  (`trips_by_route_date`, `trips_by_driver`) sont écrits ensuite : un échec à ce stade est journalisé mais ne fait pas
+  échouer la réservation, déjà confirmée.
+- `DELETE /bookings/:id` : tout utilisateur connecté, mais seulement pour sa propre réservation (403 sinon, vérifié par
+  le service). Annuler de nouveau répond 204 et termine une annulation coupée (places rendues une seule fois). Publie
+  `booking.cancelled`.
+- `cursor` est opaque pour le front : le renvoyer tel quel. `nextCursor` vaut `null` sur la dernière page.
+
 Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
-| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps optionnel `{ seats }` (entier ≥ 1, `1` par défaut) | 201 : `{ id, tripId, userId, seats, status, createdAt }` (`status: "confirmed"`) | 400, 401, 403 (réservation de son propre trajet), 404 `TRIP_NOT_FOUND`, 409 (`ALREADY_BOOKED`, `NO_SEATS_LEFT` ou trajet non `planned`), 503 |
+| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps optionnel `{ seats }` (entier ≥ 1, `1` par défaut) | 201 : `{ id, tripId, userId, seats, status, createdAt }` (`status: "confirmed"`) | 400 (`VALIDATION_ERROR`), 401, 403 (réservation de son propre trajet ou rôle `admin`), 404 (`TRIP_NOT_FOUND`, `USER_NOT_FOUND`), 409 (`ALREADY_BOOKED`, `NO_SEATS_LEFT`, `TRIP_NOT_PLANNED`, `BOOKING_CANCELLED`), 503 (`SERVICE_UNAVAILABLE`, dont 5 essais LWT épuisés) |
 | DELETE /bookings/:id | Paramètre d'URL `id` (UUID de la réservation) | 204 (annulation idempotente : renvoie aussi 204 si déjà `cancelled`) | 400, 401, 403 (non propriétaire), 404 `BOOKING_NOT_FOUND`, 503 |
-| GET /users/me/bookings | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination }` triés par `createdAt DESC` (`trip` peut être `null` si le trajet a été supprimé) | 400, 401, 503 |
+| GET /users/me/bookings | `query` optionnels `limit` (entier `1` à `50`, défaut `20`) et `cursor` (chaîne hexadécimale, `pageState` Cassandra, max 512 car. ; choix global de pagination encore à valider, voir [AGENTS.md](../../AGENTS.md) §7) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }` triés par `createdAt DESC` (`trip` peut être `null` si le trajet a été supprimé) | 400 (`VALIDATION_ERROR`), 401, 503 |
 | GET /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) | 200 : `{ items: [{ bookingId, userId, firstName, lastName, seats, createdAt }] }` (réservations `confirmed` uniquement, **sans l'e-mail**) | 400, 401, 403 (non propriétaire du trajet ; pas d'accès admin), 404 `TRIP_NOT_FOUND`, 503 |
 
 - Une seule réservation active par passager et par trajet : si le passager annule puis réserve de nouveau, la ligne
@@ -124,7 +150,7 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/req
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
 | GET | /trips/nearby | public | Trajets au départ d'un point (points de départ seulement) : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Paramètres de requête (`query`) | Réponse | Erreurs |
 |---|---|---|---|
@@ -134,6 +160,14 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/req
 - Service nominal sur MongoDB `trips_search` (cache Redis 60 s pour `/trips/search`). Si MongoDB est indisponible,
   `/trips/search` peut basculer en mode dégradé sur Cassandra `trips_by_route_date` (Q10, sur `from` + `to` + `date`
   uniquement, sans note conducteur). `/trips/nearby` renvoie 503 si MongoDB est indisponible.
+- **État actuel (v0.3, en attendant MongoDB)** : `/trips/search` est servie seulement par la recherche de repli
+  Cassandra (Q10). Paramètres acceptés : `from`, `to`, `date` (obligatoires), `priceMax`, `seatsMin`, `sort`
+  (`departureTime` par défaut, ou `price`). `minRating`, `pets`, `smoking`, `luggage` et `sort=rating` répondent 400
+  (« Not supported yet ») au lieu d'être ignorés en silence. Chaque résultat est complété par une lecture de `trips`
+  (Q7, 50 lectures au plus) : la réponse suit le contrat ci-dessus (`origin` et `destination` avec `lat` et `lon`,
+  `seatsTotal`, `status`, `options`), sauf `driver`, réduit à `{ id }` (ni nom ni note pour l'instant). Seuls les
+  trajets `planned` et pas encore partis sont renvoyés. Pas de `pagination` (à décider, AGENTS.md §7) : au plus
+  50 trajets. `/trips/nearby` n'est pas implémentée.
 
 ## Avis
 

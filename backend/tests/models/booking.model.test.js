@@ -29,25 +29,37 @@ const call = (execute, i = 0) => {
     return { query, params: params.map((p) => (p instanceof Uuid ? p.toString() : p)), options };
 };
 
+const DEPARTURE = new Date("2026-12-19T23:30:00.000Z"); // 00:30 on 20/12 in Paris
+const KEY_COLUMNS = { origin_key: "paris", destination_key: "lyon", departure_time: DEPARTURE };
+const KEYS = { originKey: "paris", destinationKey: "lyon", departureTime: DEPARTURE };
 const LWT = { prepare: true, consistency: consistencies.localQuorum, serialConsistency: consistencies.serial };
 const SERIAL = { prepare: true, consistency: consistencies.serial };
 const QUORUM = { prepare: true, consistency: consistencies.localQuorum };
 
 describe("bookingModel", () => {
     describe("findTrip", () => {
-        it("reads the seats, status and version of the trip in SERIAL", async () => {
-            const row = { driver_id: Uuid.fromString(DRIVER), seats_left: 3, status: "planned", version: 4 };
+        it("reads the keys, seats, status and version of the trip in SERIAL", async () => {
+            const row = { driver_id: Uuid.fromString(DRIVER), ...KEY_COLUMNS, seats_left: 3, status: "planned", version: 4 };
             const { execute, model } = setup(result([row]));
 
-            assert.deepEqual(await model.findTrip(TRIP), { driverId: DRIVER, seatsLeft: 3, status: "planned", version: 4 });
+            assert.deepEqual(await model.findTrip(TRIP), {
+                driverId: DRIVER,
+                ...KEYS,
+                seatsLeft: 3,
+                status: "planned",
+                version: 4,
+            });
             const { query, params, options } = call(execute);
-            assert.match(query, /^SELECT driver_id, seats_left, status, version FROM trips WHERE trip_id = \?$/);
+            assert.match(
+                query,
+                /^SELECT driver_id, origin_key, destination_key, departure_time, seats_left, status, version FROM trips WHERE trip_id = \?$/,
+            );
             assert.deepEqual(params, [TRIP]);
             assert.deepEqual(options, SERIAL);
         });
 
         it("keeps a missing version as null, and returns null for a missing trip", async () => {
-            const row = { driver_id: Uuid.fromString(DRIVER), seats_left: 3, status: "planned", version: null };
+            const row = { driver_id: Uuid.fromString(DRIVER), ...KEY_COLUMNS, seats_left: 3, status: "planned", version: null };
             const { model } = setup(result([row]), result([]));
 
             assert.equal((await model.findTrip(TRIP)).version, null);
@@ -275,5 +287,85 @@ describe("bookingModel", () => {
 
     it("exports a model bound to the shared client", () => {
         assert.equal(typeof bookingModel.takeSeats, "function");
+    });
+});
+
+describe("bookingModel: copies and Q15", () => {
+    it("updates seats_left in both copies, on the Paris day of the departure", async () => {
+        const { execute, model } = setup();
+        await model.updateSeatsCopies(TRIP, { driverId: DRIVER, ...KEYS }, 2);
+
+        assert.equal(execute.mock.callCount(), 2);
+        const driver = call(execute, 0);
+        assert.match(
+            driver.query,
+            /^UPDATE trips_by_driver SET seats_left = \? WHERE driver_id = \? AND departure_time = \? AND trip_id = \?$/,
+        );
+        assert.deepEqual(driver.params, [2, DRIVER, DEPARTURE, TRIP]);
+        assert.deepEqual(driver.options, QUORUM);
+        const route = call(execute, 1);
+        assert.match(
+            route.query,
+            /^UPDATE trips_by_route_date SET seats_left = \? WHERE origin_key = \? AND destination_key = \? AND day = \?/,
+        );
+        assert.equal(route.params[3].toString(), "2026-12-20");
+        assert.deepEqual([route.params[0], route.params[1], route.params[2], route.params[5]], [2, "paris", "lyon", TRIP]);
+    });
+
+    it("lists the bookings of a user one page at a time", async () => {
+        const created = new Date("2026-12-09T14:00:00.000Z");
+        const row = {
+            booking_id: Uuid.fromString(BOOKING),
+            trip_id: Uuid.fromString(TRIP),
+            seats: 2,
+            status: "confirmed",
+            created_at: created,
+        };
+        const { execute, model } = setup({ ...result([row]), rows: [row], pageState: "00ff" }, { ...result([]), rows: [] });
+
+        assert.deepEqual(await model.findByUser(ALICE, { limit: 5, cursor: "00aa" }), {
+            items: [{ id: BOOKING, tripId: TRIP, seats: 2, status: "confirmed", createdAt: created }],
+            nextCursor: "00ff",
+        });
+        assert.deepEqual(call(execute).options, { ...QUORUM, fetchSize: 5, pageState: "00aa" });
+        assert.deepEqual(await model.findByUser(ALICE), { items: [], nextCursor: null });
+        assert.deepEqual(call(execute, 1).options, { ...QUORUM, fetchSize: 20 });
+    });
+
+    it("reads the details of a booked trip, null once it is deleted", async () => {
+        const row = {
+            trip_id: Uuid.fromString(TRIP),
+            driver_id: Uuid.fromString(DRIVER),
+            origin_city: "Paris",
+            origin_lat: 48.85,
+            origin_lon: 2.35,
+            destination_city: "Lyon",
+            destination_lat: 45.76,
+            destination_lon: 4.83,
+            departure_time: DEPARTURE,
+            price: { toString: () => "12.50" },
+            seats_total: 3,
+            seats_left: 1,
+            status: "planned",
+            pets: false,
+            smoking: false,
+            luggage: true,
+        };
+        const { model } = setup(result([row]), result([]));
+
+        const trip = await model.findTripDetailsById(TRIP);
+        assert.deepEqual(
+            [trip.id, trip.price, trip.departureTime, trip.origin.city],
+            [TRIP, 12.5, DEPARTURE.toISOString(), "Paris"],
+        );
+        assert.equal(await model.findTripDetailsById(TRIP), null);
+    });
+
+    it("refuses ids that are not uuids before sending anything", async () => {
+        const { execute, model } = setup();
+        await assert.rejects(model.findByUser("nope"), /userId to be a uuid/);
+        await assert.rejects(model.findTripDetailsById("nope"), /tripId to be a uuid/);
+        await assert.rejects(model.updateSeatsCopies(TRIP, { driverId: "nope", ...KEYS }, 1), /driverId/);
+        assert.equal(execute.mock.callCount(), 0);
     });
 });

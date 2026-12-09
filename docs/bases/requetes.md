@@ -72,7 +72,11 @@ lue) à sa condition. Refusée parce que la version a changé : relire et recomm
 compensation de Q13) fait **20 essais au plus**, avec une courte pause aléatoire entre deux : un refus veut seulement
 dire qu'une autre écriture est passée, et abandonner perdrait les places pour de bon (la ligne du passager est déjà
 `cancelled`) ; après le dernier, l'API journalise la réservation, le trajet et le nombre de places à rendre à la main,
-puis répond 503. Une réservation peut donc aussi être
+puis répond 503. Si le dernier essai a dépassé son délai, les places ont pu être rendues : le journal le dit, et il faut
+relire `seats_left` avant de corriger. Après chaque écriture de `seats_left` appliquée, l'API met à jour ses copies
+(`trips_by_driver`, `trips_by_route_date`, écritures simples, échec journalisé sans faire échouer la requête), avec les
+clés lues pour cette même version : si le trajet a changé entre la lecture et l'écriture, les copies ne sont pas
+touchées (Q8 a pu déplacer le trajet, et une écriture simple recréerait une copie sous ses anciennes clés). Une réservation peut donc aussi être
 réessayée après une modification du trajet (prix changé, par exemple), plus seulement après une autre réservation.
 Les versions d'un trajet suivent l'ordre de ses écritures, et un événement de version `v` décrit l'état du trajet après
 l'écriture `v` : le consommateur **ignore une version strictement plus petite** que celle de sa copie et **applique une
@@ -98,7 +102,8 @@ la copie de ce trajet se rattrape avec le script de reconstruction (issue #19).
    `cancelled`, la reprendre avec `UPDATE … SET status = 'pending', booking_id = ?, seats = ?, first_name = ?,
    last_name = ?, created_at = ? IF status = 'cancelled'` (nom actuel du profil, date de cette réservation) ; sinon le
    passager a déjà réservé : 409. Délai dépassé sur l'une ou l'autre : relire la ligne en `SERIAL` ; `pending` avec notre
-   `booking_id`, continuer ; absente, renvoyer (**trois fois au plus**, puis 503) ; à un autre `booking_id` : 409.
+   `booking_id`, continuer ; absente, ou encore `cancelled` après une reprise, renvoyer (**trois fois au plus**, puis
+   503) ; à un autre `booking_id` : 409.
 2. **Prendre les places** : `UPDATE trips SET seats_left = ?, version = ? IF seats_left = ? AND status = 'planned'
    AND version = ?`, avec la valeur lue moins `seats` et la version lue plus 1 ; nouvel essai si `seats_left` ou
    `version` a changé. Moins de `seats` places restantes, ou trajet qui n'est plus `planned` (annulé, en cours, terminé,
@@ -109,7 +114,8 @@ la copie de ce trajet se rattrape avec le script de reconstruction (issue #19).
    en `SERIAL` ; absente, renvoyer l'`INSERT` (**trois fois au plus**, puis 503 : la ligne de l'étape 1 reste `pending`
    et relève du nettoyage des « Limites connues ») ; présente, continuer avec son `status`. Un renvoi ne peut donc
    jamais remettre `confirmed` une réservation que le passager vient d'annuler. Ne compenser que sur un échec certain
-   (requête refusée, aucun nœud joignable).
+   (requête refusée, aucun nœud joignable). Une relecture qui trouve la ligne lève le doute : un échec qui suit (sur
+   `bookings_by_user`, par exemple) se compense normalement.
    Dans les deux cas (ligne écrite, ou trouvée présente à la relecture), écrire ensuite `bookings_by_user` (écriture
    simple, idempotente) avec le `created_at` et le `status` de la ligne `bookings`. Après une reprise, c'est une
    nouvelle ligne (nouveau `booking_id`, nouveau `created_at`) : l'ancienne reste, `cancelled`, comme historique de
@@ -117,8 +123,10 @@ la copie de ce trajet se rattrape avec le script de reconstruction (issue #19).
 4. **Confirmer** : `UPDATE bookings_by_trip SET status = 'confirmed' … IF status = 'pending' AND booking_id = ?`, puis
    relire `bookings` en `SERIAL` : si le passager a annulé entre-temps (`cancelled`), terminer son annulation (étapes 3
    à 5 de Q14) et répondre 409 `BOOKING_CANCELLED` (le 201 annonce toujours une réservation `confirmed`), sinon
-   événement `booking.created`. Même relecture quand la compensation découvre que l'étape 4 est passée malgré l'erreur. Le nettoyage des lignes `pending` fait la même relecture après avoir
-   confirmé une ligne.
+   événement `booking.created`. Même relecture quand la compensation découvre que l'étape 4 est passée malgré l'erreur.
+   Relecture en échec : **trois essais**, puis 201 et `booking.created` quand même (la réservation est confirmée ; une
+   annulation faite entre-temps trouve la ligne `confirmed` à l'étape 3 de Q14 et rend elle-même les places). Le
+   nettoyage des lignes `pending` fait la même relecture après avoir confirmé une ligne.
 
 Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
 
@@ -131,7 +139,8 @@ Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
    entre-temps), puis événement `booking.cancelled` avec la version écrite et `seats_left`, pour que la copie de
    recherche récupère ces places.
 3. Si l'étape 3 était passée : `UPDATE bookings SET status = 'cancelled' … IF status = 'confirmed'`, puis
-   `bookings_by_user` en `cancelled`. Puis répondre une erreur.
+   `bookings_by_user` en `cancelled`, **même si l'étape 2 a échoué** (sinon « Mes réservations » montrerait une
+   réservation qu'aucune place ne couvre). Puis répondre une erreur (celle de l'étape 2 si elle a échoué).
 
 **Q14, annuler** :
 

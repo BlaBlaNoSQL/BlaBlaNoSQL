@@ -72,4 +72,50 @@ describe("app", () => {
         assert.equal(res.headers.get("access-control-allow-credentials"), "true");
         assert.equal(res.headers.get("access-control-allow-origin"), FRONT_ORIGIN);
     });
+
+    describe("trips", () => {
+        const publish = (headers = {}) =>
+            fetch(`${baseUrl}/api/trips`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: "Bearer token", ...headers },
+                body: "{}",
+            });
+
+        /** Replaces the token check (it needs Redis) by a token of the given role. */
+        async function loggedInAs(t, role) {
+            const { tokenService } = await import("../services/token.service.js");
+            t.mock.method(tokenService, "verify", async () => ({ sub: "u1", role, jti: "j1", exp: 0 }));
+        }
+
+        it("refuses to publish without a token (401)", async () => {
+            const res = await fetch(`${baseUrl}/api/trips`, { method: "POST" });
+            assert.equal(res.status, 401);
+        });
+
+        it("refuses to publish as a passenger or an admin (403)", async (t) => {
+            await loggedInAs(t, "passager");
+            assert.equal((await publish()).status, 403);
+            await loggedInAs(t, "admin");
+            assert.equal((await publish()).status, 403);
+        });
+
+        it("lets a driver through to the validation (400 for an empty body)", async (t) => {
+            await loggedInAs(t, "conducteur");
+            const res = await publish();
+            assert.equal(res.status, 400);
+            assert.equal((await res.json()).error.code, "VALIDATION_ERROR");
+        });
+
+        it("answers 400 for a trip id that is not a UUID", async () => {
+            const res = await fetch(`${baseUrl}/api/trips/not-a-uuid`);
+            assert.equal(res.status, 400);
+        });
+
+        it("routes /trips/search to the search, not to the detail of a trip called search", async () => {
+            const res = await fetch(`${baseUrl}/api/trips/search`);
+            assert.equal(res.status, 400);
+            const fields = (await res.json()).error.details.map((d) => d.field);
+            assert.deepEqual(fields, ["from", "to", "date"]);
+        });
+    });
 });
