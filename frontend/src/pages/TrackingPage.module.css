@@ -42,6 +42,15 @@
     gap: 0.75rem;
 }
 
+.mapLoading {
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-panel);
+    background: var(--color-tab-bg);
+    aspect-ratio: 4 / 3;
+    color: var(--color-text-muted);
+}
+
 /* Above the map on a wide screen, as on mock-up 04; under it on a phone, where the map is small */
 .live {
     display: inline-flex;
@@ -239,6 +248,7 @@
 
     .live {
         position: absolute;
+        z-index: 1;
         top: 1rem;
         left: 1rem;
     }

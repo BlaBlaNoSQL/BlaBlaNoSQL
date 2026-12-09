@@ -151,4 +151,9 @@ Pour un appel à l'API :
 - Le suivi en direct lit le flux SSE `GET /trips/:id/positions/stream` avec `fetch` (choix du pôle React, 09/12/2026) :
   `EventSource` ne peut pas envoyer l'en-tête `Authorization`. Le flux est découpé par `services/sse.js` ; en cas de
   coupure, le front se reconnecte après le délai `retry` du serveur et relit la position courante.
+- La carte du suivi utilise [Leaflet](https://leafletjs.com) (seule dépendance ajoutée en v0.4 : légère, sans clé d'API,
+  zoom par boutons et déplacement au clavier) avec les fonds d'[OpenStreetMap](https://www.openstreetmap.org). Leur
+  [règle d'usage](https://operations.osmfoundation.org/policies/tiles/) admet un usage léger comme celui du projet et
+  demande le crédit affiché sur la carte ; pour un vrai trafic, prendre un fournisseur de fonds de carte. Leaflet n'est
+  chargé qu'avec la page de suivi (`TripMap` est importé par `lazy`).
 - Responsables : pôle React ([équipe](../README.md#équipe-et-rôles)).

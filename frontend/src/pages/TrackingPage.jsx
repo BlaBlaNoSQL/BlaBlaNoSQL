@@ -1,10 +1,9 @@
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import { Link, useParams } from "react-router";
 import { DataState } from "../components/DataState.jsx";
 import { FormAlert } from "../components/FormAlert.jsx";
 import { PageTitle } from "../components/PageTitle.jsx";
 import { StatusBadge } from "../components/StatusBadge.jsx";
-import { TripMap } from "../components/TripMap.jsx";
 import { formatCoordinates, formatLongDay, formatPercent, formatTime } from "../format.js";
 import { useNow } from "../hooks/useNow.js";
 import { useTripTracking } from "../hooks/useTripTracking.js";
@@ -12,6 +11,9 @@ import { tripPath } from "../routes.js";
 import { describeTripStatus, isOver, isUnderway } from "../tripStatus.js";
 import { describeTripError } from "./tripErrors.js";
 import styles from "./TrackingPage.module.css";
+
+// The map and its library (Leaflet) are loaded with this screen only, not with the rest of the application
+const TripMap = lazy(() => import("../components/TripMap.jsx").then((module) => ({ default: module.TripMap })));
 
 /** Points of the history listed under the replay, evenly spread from the departure to the last one. */
 const HISTORY_LINES = 5;
@@ -88,16 +90,18 @@ function TrackingView({ tracking }) {
 
     return (
         <div className={styles.layout}>
-            <section className={styles.mapColumn} aria-label="Carte">
-                <TripMap
-                    label={mapLabel}
-                    origin={{ city: trip.originCity, point: trip.origin }}
-                    destination={{ city: trip.destinationCity, point: trip.destination }}
-                    travelled={positions.slice(0, shownIndex + 1)}
-                    marker={shown}
-                />
+            <div className={styles.mapColumn}>
+                <Suspense fallback={<div className={styles.mapLoading}>Chargement de la carte…</div>}>
+                    <TripMap
+                        label={mapLabel}
+                        origin={{ city: trip.originCity, point: trip.origin }}
+                        destination={{ city: trip.destinationCity, point: trip.destination }}
+                        travelled={positions.slice(0, shownIndex + 1)}
+                        marker={shown}
+                    />
+                </Suspense>
                 <LiveIndicator connection={connection} lastPosition={current} trip={trip} />
-            </section>
+            </div>
 
             <div className={styles.side}>
                 <section className={styles.card} aria-labelledby="tracking-summary">

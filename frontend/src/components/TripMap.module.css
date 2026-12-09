@@ -1,35 +1,28 @@
+/* isolation: the layers of Leaflet stack inside the map, under what the page puts over it (live indicator) */
 .map {
     position: relative;
+    isolation: isolate;
     overflow: hidden;
     border-radius: var(--radius-panel);
     background: var(--color-tab-bg);
     aspect-ratio: 4 / 3;
 }
 
-.svg {
+.leaflet {
     width: 100%;
     height: 100%;
+    background: var(--color-tab-bg);
+    font-family: var(--font-body);
 }
 
-.empty {
-    display: grid;
-    height: 100%;
-    place-items: center;
-    padding: 1rem;
-    color: var(--color-text-muted);
-    text-align: center;
-}
-
-.streets line {
-    stroke: var(--color-surface);
-    stroke-width: 10;
-}
-
+/* The colours of the drawing are set here, over the attributes Leaflet writes on each line and circle */
 .remaining {
+    fill: none;
     stroke: var(--color-ink);
-    stroke-dasharray: 14 12;
+    stroke-dasharray: 8 10;
     stroke-linecap: round;
-    stroke-width: 4;
+    stroke-opacity: 1;
+    stroke-width: 3;
 }
 
 .roadOutline {
@@ -37,7 +30,8 @@
     stroke: var(--color-ink);
     stroke-linecap: round;
     stroke-linejoin: round;
-    stroke-width: 22;
+    stroke-opacity: 1;
+    stroke-width: 11;
 }
 
 .road {
@@ -45,45 +39,51 @@
     stroke: var(--color-primary-tint);
     stroke-linecap: round;
     stroke-linejoin: round;
-    stroke-width: 6;
+    stroke-opacity: 1;
+    stroke-width: 4;
 }
 
 .departure {
     fill: var(--color-surface);
+    fill-opacity: 1;
     stroke: var(--color-primary);
-    stroke-width: 6;
+    stroke-opacity: 1;
+    stroke-width: 4;
 }
 
 .arrival {
     fill: var(--color-primary);
+    fill-opacity: 1;
     stroke: var(--color-surface);
-    stroke-width: 4;
-}
-
-.placeName {
-    fill: var(--color-ink);
-    font-family: var(--font-body);
-    font-size: 34px;
-    font-weight: 600;
-    paint-order: stroke;
-    stroke: var(--color-tab-bg);
-    stroke-width: 6;
+    stroke-opacity: 1;
+    stroke-width: 3;
 }
 
 .markerHalo {
-    fill: color-mix(in srgb, var(--color-primary) 22%, transparent);
+    fill: var(--color-primary);
+    fill-opacity: 0.22;
+    stroke: none;
 }
 
 .markerDot {
     fill: var(--color-primary);
+    fill-opacity: 1;
     stroke: var(--color-surface);
-    stroke-width: 4;
+    stroke-opacity: 1;
+    stroke-width: 3;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    .marker circle {
-        transition:
-            cx 400ms ease,
-            cy 400ms ease;
-    }
+/* City names: a tooltip of Leaflet, always shown */
+.placeName {
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--color-field-border);
+    border-radius: var(--radius-pill);
+    box-shadow: none;
+    color: var(--color-ink);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.placeName::before {
+    display: none;
 }
