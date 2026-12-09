@@ -53,7 +53,7 @@ Les règles sont dans [AGENTS.md](AGENTS.md) et dans le `AGENTS.md` du dossier c
 
 ## 7. Contrôles automatiques
 
-Dans chaque dossier touché (`backend/`, `frontend/`), quand les scripts existent :
+Dans chaque dossier touché (`backend/`, `frontend/`, `scripts/`), quand les scripts existent :
 
 - [ ] `npm run lint` passe sans erreur.
 - [ ] `npm run format:check` passe (sinon `npm run format`).

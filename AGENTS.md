@@ -54,7 +54,7 @@ Proposition de départ : chaque responsable de pôle la confirme ou l'ajuste ave
 | Sécurité        | JWT avec rôles, mots de passe hachés                                       |
 | Qualité         | ESLint, Prettier, tests back avec le runner natif `node:test`              |
 
-- Un `package-lock.json` versionné par dossier (`backend/`, `frontend/`). `npm ci` pour installer.
+- Un `package-lock.json` versionné par dossier (`backend/`, `frontend/`, `scripts/`). `npm ci` pour installer.
 - **Nouvelle dépendance = justification dans la PR.** Préférer ce que Node fait déjà (`node:test`, `node:crypto`, `fetch`).
 - La CI lance, s'ils existent, les scripts `lint`, `format:check`, `typecheck`, `test` et `build` du dossier modifié.
 
@@ -101,9 +101,9 @@ Le détail est dans [docs/equipe/organisation-git.md](docs/equipe/organisation-g
 | Sujet                    | État                                                                                                    |
 | ------------------------ | ------------------------------------------------------------------------------------------------------- |
 | Portée du `snake_case`   | Acquis : tables et colonnes Cassandra. Imposé par React : composants en `PascalCase`, hooks en `useXxx`. À décider : variables et fonctions JavaScript, noms de fichiers, champs JSON de l'API. En attendant : suivre le code voisin, ne pas renommer l'existant. |
-| Langue des commits       | Anglais, d'après [docs/equipe/organisation-git.md](docs/equipe/organisation-git.md). À confirmer par les responsables. |
-| Suivi de position        | Interrogation régulière de l'API ou WebSocket                                                           |
-| Pagination               | Par page ou par curseur : [docs/api/api-rest.md](docs/api/api-rest.md)                                          |
+| Langue des commits       | Anglais, d'après [docs/equipe/organisation-git.md](docs/equipe/organisation-git.md). À confirmer par les responsables : [docs/decisions.md](docs/decisions.md) consigne déjà « Messages de commit en anglais » (02/12/2026). |
+| Suivi de position        | Interrogation régulière de l'API, WebSocket ou Server-Sent Events. Le code livre déjà un flux SSE (`GET /trips/:id/positions/stream`) : à ratifier. |
+| Pagination               | Par page ou par curseur : [docs/api/api-rest.md](docs/api/api-rest.md). Le code utilise déjà un curseur (`backend/middlewares/validate.js`, `GET /users/me/bookings`) : à ratifier. |
 | Périmètre du cluster     | Deux datacenters simulés ou un seul nœud : [docs/architecture/architecture.md](docs/architecture/architecture.md)                 |
 
 Une fois un point tranché : l'écrire dans le fichier de `docs/` concerné, l'ajouter à
