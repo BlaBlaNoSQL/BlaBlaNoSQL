@@ -267,21 +267,25 @@ npm run reindex:mongo -- --yes
   colonnes lues sont celles du seeder (`TRIP_COLUMNS`, `scripts/lib/tripSeeder.js`) : une colonne que
   `toSearchDocument` se met à lire ne peut pas manquer ici. Une ligne en cours de transaction légère (réservation) peut
   être lue dans son état d'avant : une raison de plus de lancer le script hors activité. Le prénom de chaque conducteur
-  est lu une fois dans `users` (Q3).
+  est lu une fois dans `users` (Q3), puis sa note de conducteur dans `user_rating` (Q19, rôle `driver`), en
+  `LOCAL_QUORUM` ; un conducteur sans prénom n'a pas sa note lue (ses trajets sont refusés).
 - **Écriture** : un document par trajet, construit par `toSearchDocument`, la même fonction que les trajets de démo,
   plus `version` (`trips.version`, omis si la ligne n'en a pas, comme pour les trajets écrits avant ce champ), écrit par
   `bulkWrite` non ordonné. Pour un même trajet, le document est celui que le consommateur écrit d'après son
   `trip.created` ou `trip.updated`, `updatedAt` mis à part (vérifié sur un vrai MongoDB). Une option que Cassandra garde
   à `null` (trajet publié sans elle par l'API) n'est pas recopiée, et `options` est omis si aucune n'est renseignée : la
   validation accepte une option absente, pas `null`.
-- **Valeurs que Cassandra ne garde pas** : `driver.rating` vaut `null` et `driver.ratingCount` 0 ; `updatedAt` reprend
-  `created_at` du trajet, faute de date de dernière modification dans `trips`. Comme pour le consommateur, la note de la
-  copie est **gardée** quand elle compte plus d'avis du même conducteur : la reconstruction n'efface pas les notes
-  appliquées par `review.created`. Une copie perdue ou un conducteur changé repart sans note jusqu'au `review.created`
-  suivant. Relire la note de conducteur (`user_rating`, rôle `driver`) avec le prénom n'est pas fait dans la #34 : issue
-  #122 ; d'ici là, la reconstruction écrit toujours `rating: null` et `ratingCount: 0`. Après un incrément en échec,
-  aucun `review.created` n'est publié ([cassandra.md](cassandra.md)) : la note de la copie reste en retard jusqu'au
-  prochain avis sur ce conducteur, ou jusqu'à la reconstruction une fois la #122 faite.
+- **Note du conducteur** (issue #122) : `driver.ratingCount` = `rating_count` et `driver.rating` = `rating_sum /
+  rating_count` arrondi à 2 décimales, `null` sans avis (aucune ligne : `ratingCount` 0), la même valeur que porte
+  `review.created`. Comme pour le consommateur, la note de la copie est **gardée** quand elle compte plus d'avis du même
+  conducteur : un `review.created` appliqué après la lecture de `user_rating` n'est pas effacé. Une copie perdue ou un
+  conducteur changé reçoit la note lue. Après un incrément en échec, aucun `review.created` n'est publié
+  ([cassandra.md](cassandra.md)) : lancer d'abord la réconciliation (`npm run reconcile:ratings`, cassandra.md,
+  « Recalculer une note »), puis la reconstruction, qui recopie la note corrigée. Si une note corrigée compte **moins**
+  d'avis que la copie (compteur qui en comptait trop), la copie garde son ancienne note jusqu'au prochain avis sur ce
+  conducteur.
+- **Valeur que Cassandra ne garde pas** : `updatedAt` reprend `created_at` du trajet, faute de date de dernière
+  modification dans `trips`.
 - **Trajets supprimés** : la copie `status: "deleted"` d'un trajet absent de `trips` est supprimée (le trajet n'existe
   plus). Un `trip.updated` en retard de ce trajet, encore dans le Stream, recréerait alors sa copie, puisque la copie
   `deleted` qui le bloquait a été retirée : cas rare (deux instances de l'API qui publient dans le désordre), réparé

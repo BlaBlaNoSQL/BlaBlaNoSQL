@@ -487,8 +487,8 @@ Tables de la v0.4 (issue #34), prêtes pour l'API. Code : `backend/models/review
 - **Compteurs envoyés une seule fois, jamais réessayés** : un incrément rejoué compte deux fois, et Cassandra ne permet
   pas de le détecter. Si l'incrément échoue (erreur ou délai dépassé), l'avis reste (201), l'échec est journalisé et
   l'événement `review.created` n'est pas publié : `trips_search.driver.rating` ([mongodb.md](mongodb.md)) reste alors
-  en retard jusqu'au prochain avis sur ce conducteur, ou jusqu'à la reconstruction une fois l'issue #122 faite. La note
-  se corrige par le recalcul décrit plus bas (« Recalculer une note »).
+  en retard jusqu'au prochain avis sur ce conducteur, ou jusqu'à la reconstruction (`npm run reindex:mongo`), qui relit
+  la note de conducteur. La note se corrige par le recalcul décrit plus bas (« Recalculer une note »).
 - **Avis seulement sur un trajet `done`** (décision du 09/12/2026) : sinon 409 `TRIP_NOT_DONE`.
 - **Qui note qui** (décision du 09/12/2026, la même que la PR #113 et le front, #104) : seulement le conducteur et un
   passager, l'un sur l'autre. Le conducteur (`trips.driver_id`, Q7) note un passager `confirmed` du trajet
@@ -532,17 +532,48 @@ Tables de la v0.4 (issue #34), prêtes pour l'API. Code : `backend/models/review
 
 #### Recalculer une note
 
-Aucun script ne le fait encore : issue #122. Procédure, pour une personne et un rôle :
+Script `scripts/reconcile-ratings.js` (issue #122), code dans `scripts/lib/ratingReconciler.js` :
 
-1. Lire la partition `reviews_by_user` de la personne et garder les lignes dont `author_role` est le rôle opposé (un
-   auteur `passenger` a noté un `driver`, et inversement).
-2. Calculer la somme et le nombre de ces notes.
-3. Lire `user_rating` pour `(user_id, role)`.
-4. `UPDATE user_rating SET rating_sum = rating_sum + <écart somme>, rating_count = rating_count + <écart nombre>
-   WHERE user_id = ? AND role = ?` : un compteur ne peut pas recevoir une valeur, seulement être incrémenté.
+```bash
+# Depuis scripts/, base démarrée
+npm run reconcile:ratings -- --user <user_id>     # une personne, ses deux rôles : affiche les écarts
+npm run reconcile:ratings -- --all                # toutes les personnes qui ont des avis ou des compteurs
+npm run reconcile:ratings -- --all --yes          # ajoute les écarts aux compteurs
+```
 
-À faire quand aucun avis n'arrive pour cette personne, sinon l'écart change entre la lecture et l'incrément. Rien ne le
-fait automatiquement pour l'instant (#122).
+Procédure, pour une personne (les deux rôles à la fois, une seule partition lue) :
+
+1. Lire `user_rating` de la personne (ses deux lignes `driver` et `passenger`).
+2. Lire toute la partition `reviews_by_user` de la personne, par pages de 500. Un avis écrit par un `passenger` compte
+   pour le rôle `driver`, et inversement (la personne notée a le rôle opposé à celui de l'auteur). Un autre
+   `author_role` est ignoré (le model n'en écrit pas).
+3. Relire `user_rating`. S'il a changé depuis l'étape 1, un avis était en cours d'écriture : la personne est **sautée**.
+4. Si le dernier avis (première ligne, `created_at DESC`) a moins de 60 s, la personne est aussi **sautée** : l'API
+   écrit `reviews_by_user` (étape 3 de Q17) avant l'incrément (étape 4), donc un avis aussi récent peut ne pas encore
+   être compté, et l'ajouter comme écart le compterait deux fois.
+5. Pour chaque rôle, écart = somme et nombre des avis moins les compteurs. Avec `--yes` seulement :
+   `UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + ? WHERE user_id = ? AND role = ?`
+   (écart négatif possible) : un compteur ne peut pas recevoir une valeur, seulement être incrémenté.
+
+- **Sans `--yes`, rien n'est écrit** : les écarts sont seulement affichés (`compteurs somme/nombre, avis somme/nombre,
+  écart`). Avec `--yes`, une personne corrigée est comptée dans `fixed`.
+- **L'incrément de l'écart n'est jamais renvoyé** (`isIdempotent: false`), comme celui de Q17. S'il échoue, la
+  personne est comptée dans `failed` et le script passe à la suivante. Le relancer est sans risque : il relit les
+  compteurs, donc l'écart restant, que l'incrément en échec ait été appliqué ou non.
+- **Code de sortie 1** si une personne a été sautée ou en échec : relancer plus tard.
+- **`--all`** : les partitions de `reviews_by_user` (`SELECT DISTINCT target_user_id`), puis celles de `user_rating`
+  pas encore vues (`SELECT DISTINCT user_id` : des compteurs sans aucun avis reviennent à zéro). `DISTINCT` sur la clé
+  de partition seulement, par pages, sans `ALLOW FILTERING`. Lecture complète acceptable pour un script de
+  maintenance, jamais pour une requête de l'API ; les personnes sont traitées l'une après l'autre.
+- **Cohérence** : `LOCAL_QUORUM` pour les lectures (elles doivent voir les avis et les incréments déjà écrits) et
+  pour l'incrément.
+- **Limite** : un avis qui arrive entre la relecture de l'étape 3 et l'incrément de l'étape 5 (quelques millisecondes)
+  n'est pas détecté. Les deux garde-fous ci-dessus rendent ce cas très rare ; à lancer de préférence hors activité.
+  Le relancer ensuite montre l'écart éventuel.
+- **Compte** : le compte applicatif de `.env` (`CASSANDRA_*`), comme l'API (`SELECT` et `MODIFY` sur le keyspace).
+- **Après une note de conducteur corrigée** : la copie MongoDB (`trips_search.driver.rating`) suit au prochain avis
+  sur ce conducteur, ou tout de suite avec `npm run reindex:mongo -- --yes`, qui relit la note de conducteur
+  ([mongodb.md](mongodb.md), « Reconstruire la copie »). Le script ne publie pas `review.created`.
 
 ## Données de démo
 

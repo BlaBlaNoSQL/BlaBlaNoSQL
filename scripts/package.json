@@ -7,6 +7,7 @@
   "scripts": {
     "seed:trips": "node --env-file-if-exists=../.env seed-trips.js",
     "reindex:mongo": "node --env-file-if-exists=../.env reindex-mongo.js",
+    "reconcile:ratings": "node --env-file-if-exists=../.env reconcile-ratings.js",
     "load:positions": "node --env-file-if-exists=../.env load-positions.js",
     "load:users": "node --env-file-if-exists=../.env load-users.js",
     "simulate:positions": "node --env-file-if-exists=../.env simulate-positions.js",
