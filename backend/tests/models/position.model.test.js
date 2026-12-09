@@ -128,6 +128,67 @@ describe("positionModel", () => {
         });
     });
 
+    describe("subscribe", () => {
+        /** Fake subscriber connection: records the calls, sends nothing. */
+        function fakeSubscriber() {
+            return {
+                subscribe: mock.fn(async () => {}),
+                unsubscribe: mock.fn(async () => {}),
+            };
+        }
+
+        it("listens to the channel of the trip on the shared subscriber", async () => {
+            const subscriber = fakeSubscriber();
+            const model = createPositionModel(
+                () => undefined,
+                () => NOW,
+                async () => subscriber,
+            );
+            const listener = () => {};
+
+            await model.subscribe("42", listener);
+
+            assert.deepEqual(subscriber.subscribe.mock.calls[0].arguments, ["trip:42", listener]);
+            assert.equal(subscriber.unsubscribe.mock.callCount(), 0);
+        });
+
+        it("returns a function that removes this listener only", async () => {
+            const subscriber = fakeSubscriber();
+            const model = createPositionModel(
+                () => undefined,
+                () => NOW,
+                async () => subscriber,
+            );
+            const listener = () => {};
+
+            const stop = await model.subscribe("42", listener);
+            await stop();
+
+            assert.deepEqual(subscriber.unsubscribe.mock.calls[0].arguments, ["trip:42", listener]);
+        });
+
+        it("fails when the subscriber connection cannot be opened", async () => {
+            const model = createPositionModel(
+                () => undefined,
+                () => NOW,
+                async () => {
+                    throw new Error("connection refused");
+                },
+            );
+            await assert.rejects(
+                model.subscribe("42", () => {}),
+                /connection refused/,
+            );
+        });
+
+        it("uses the Redis subscriber by default, which needs connectRedis", async () => {
+            await assert.rejects(
+                positionModel.subscribe("42", () => {}),
+                /connectRedis/,
+            );
+        });
+    });
+
     it("fails before connectRedis", async () => {
         await assert.rejects(positionModel.findCurrent("42"), TypeError);
     });

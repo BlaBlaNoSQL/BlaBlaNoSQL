@@ -71,10 +71,9 @@ Ce qu'il porterait (structures choisies selon la requête, comme l'exige le cour
 
 | Besoin | Structure | Exemple |
 |---|---|---|
-| Position courante d'un trajet | `HASH` + `EXPIRE` | `HSET trip:42:pos lat 45.83 lon 1.26 ts … progress 0.37` |
+| Position courante d'un trajet | `HASH` + `EXPIRE` | `HSET {trip:42}:pos lat 45.83 lon 1.26 ts … progress 0.37` |
 | Véhicules en circulation, requête de rayon | `GEO` | `GEOADD trips:live 1.26 45.83 trip:42`, `GEOSEARCH … BYRADIUS 5 km` |
-| Diffusion en direct au front | Pub/Sub ou `STREAM` | `XADD trip:42:events MAXLEN ~ 500 * lat … lon …` |
-| Départs proches d'un point | `GEO` | `departures:2026-12-18` alimenté à la création d'un trajet |
+| Diffusion en direct au front | Pub/Sub | `PUBLISH trip:42 {"lat":…,"lon":…}` |
 | Limiter les tentatives de connexion (exigence sécurité) | `STRING` + `INCR` + `EXPIRE` | `login:attempts:<ip>` |
 | Jetons révoqués avant expiration | `STRING` avec `EX` | `jwt:revoked:<jti>` |
 | Cache de recherche | `STRING` (JSON) avec `EX` | `search:<hash des critères>` 60 s |
@@ -164,7 +163,6 @@ flowchart LR
     API -->|2. XADD events:trips| S[(Redis Stream)]
     S -->|3. XREADGROUP| W[Consommateur<br/>trip-indexer]
     W -->|4. upsert par trip_id| M[(MongoDB<br/>trips_search)]
-    W -->|GEOADD departures| R[(Redis GEO)]
 ```
 
 - L'événement n'est publié **qu'après** la réussite de l'écriture Cassandra : la référence est toujours à jour.
@@ -175,7 +173,7 @@ flowchart LR
   MongoDB depuis Cassandra (lancé au démarrage et à la demande). Ce choix évite un mécanisme de type *outbox*, trop
   lourd pour 16 h ; il est documenté comme compromis.
 - Événements émis : `trip.created`, `trip.updated`, `trip.deleted`, `booking.created`, `booking.cancelled` (mise à
-  jour de `seats_left` dans la copie), `review.created` (mise à jour de la note du conducteur).
+  jour de `seatsLeft` dans la copie), `review.created` (mise à jour de la note du conducteur).
 
 ### Flux d'écriture d'une position
 
@@ -183,7 +181,7 @@ flowchart LR
 flowchart LR
     SIM[Simulateur GPS] -->|POST /trips/:id/positions<br/>lot de points| API[API Express]
     API -->|INSERT asynchrone, consistency ONE| C[(Cassandra<br/>positions_by_trip)]
-    API -->|pipeline : HSET + GEOADD + PUBLISH| R[(Redis<br/>état courant)]
+    API -->|script Lua EVAL : HSET + EXPIRE + GEOADD + ZADD + PUBLISH| R[(Redis<br/>état courant)]
     R -->|Pub/Sub| API
     API -->|Server-Sent Events| FRONT[React : suivi en direct]
     C -->|rejeu, plage horaire| API
@@ -306,7 +304,8 @@ front.
   de plus ici.
 - **Plusieurs instances de l'API :** Pub/Sub sert aussi de bus entre instances : chaque instance reçoit les positions
   et les relaie à ses propres clients.
-- **Un seul aller-retour vers Redis par position :** `HSET` + `EXPIRE` + `GEOADD` + `PUBLISH` envoyés en *pipeline*.
+- **Un seul aller-retour vers Redis par position :** `HSET` + `EXPIRE` + `GEOADD` + `ZADD` + `PUBLISH` dans un
+  script Lua (`EVAL`).
 - **Progression calculée une seule fois :** au moment de l'écriture (stockée dans le `HASH`), pas à chaque lecture.
 - **Envoi par lots :** le simulateur envoie plusieurs points par requête HTTP pour réduire le nombre de requêtes.
 
@@ -337,7 +336,7 @@ front.
 - **Données reconstructibles :** persistance minimale (`appendfsync everysec` ou aucune) et politique
   `maxmemory-policy noeviction` (une révocation de jeton ne doit jamais être effacée pour faire de la place) ; toutes les
   clés éphémères ont un TTL.
-- **Hash tags** (`{trip:42}:pos`, `{trip:42}:events`) pour garder les clés d'un même trajet sur le même nœud en cluster.
+- **Hash tags** (`{trip:42}:pos`) pour garder les clés d'un même trajet sur le même nœud en cluster.
 
 ### MongoDB
 
@@ -388,7 +387,7 @@ privilégie la **cohérence** (C).
 **MongoDB :** replica set (1 primaire, 2 secondaires) ; sharding possible plus tard par clé hachée sur `_id`, ou par
 région de départ pour du geo-sharding.
 
-**Redis :** Redis Cluster, avec des *hash tags* (`{trip:42}:pos`, `{trip:42}:events`) pour garder les clés d'un même
+**Redis :** Redis Cluster, avec des *hash tags* (`{trip:42}:pos`) pour garder les clés d'un même
 trajet sur le même nœud.
 
 **Pics d'activité :** départs en vacances, week-ends, grèves. Ils frappent les écritures de positions (absorbées par

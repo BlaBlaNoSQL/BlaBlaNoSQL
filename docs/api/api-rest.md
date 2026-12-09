@@ -19,7 +19,7 @@ implémenter.
   ```
 
 - La route est publique et interroge les trois bases : son résultat est gardé en mémoire 5 secondes, pour qu'un
-  appel répété ne charge pas les bases.
+  appel répété ne charge pas les bases. Chaque base a 2 secondes pour répondre, sinon elle vaut `"down"`.
 
 ## Authentification
 
@@ -55,7 +55,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 - **`POST /auth/logout`** : révoque le jeton d'accès (`jwt:revoked:<jti>`, claim `jti` présent), supprime le refresh
   token, efface le cookie. Réponse 204.
 - **CORS et front** : `Access-Control-Allow-Credentials: true` avec une origine explicite côté API, `credentials: "include"`
-  côté front.
+  côté front. Branché dans `backend/app.js` (`credentials: true`, origine lue dans `CORS_ORIGIN`).
 - **Simulateur** : fonction du serveur lancée par le conducteur du trajet, ou script externe qui se reconnecte avec le
   compte de démo quand son jeton d'accès (15 min) expire, sans refresh token.
 
@@ -83,7 +83,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
-| GET | /trips/nearby | public | Trajets au départ d'un point : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
+| GET | /trips/nearby | public | Trajets au départ d'un point (points de départ seulement) : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
 
 ## Avis
 
@@ -99,31 +99,41 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 |---|---|---|---|
 | POST | /trips/:id/positions | conducteur (propriétaire) | Enregistrer une position ; le simulateur utilise le jeton du conducteur du trajet |
 | GET | /trips/:id/positions/current | participant | Position actuelle |
+| GET | /trips/:id/positions/stream | participant | Suivi en direct (Server-Sent Events) : un événement `position` à chaque point reçu |
 | GET | /trips/:id/positions | participant | Historique (rejeu), filtre `from`, `to` |
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
-| GET | /trips/live | connecté | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
+| GET | /trips/live | admin | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
+
+Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
+
+- Réponse `text/event-stream`, gardée ouverte. Chaque position arrive en événement `position`, sa donnée a les mêmes
+  champs que `/positions/current` :
+
+  ```text
+  event: position
+  data: {"lat":45.8336,"lon":1.2611,"speed":87,"ts":"2026-12-18T17:42:05Z","progress":0.37}
+  ```
+
+- Une ligne de commentaire (`: ping`) toutes les 25 s garde la connexion ouverte ; `retry: 5000` règle le délai de
+  reconnexion. Le flux ne renvoie pas la position courante à l'ouverture : la lire avec `/positions/current`.
+- Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
+- **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. À trancher avec le pôle
+  Sécurité JWT : lire le flux avec `fetch` (en-tête possible), ou autre moyen d'authentifier la connexion.
 
 ## Statistiques
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
-| GET | /stats/routes | admin | Axes les plus demandés : nombre de trajets, prix moyen, taux de remplissage |
-
-## Temps réel et statistiques
-
-| Méthode | Route | Accès | Description |
-|---|---|---|---|
-| GET | /trips/nearby | public | Trajets autour d'un point (points de départ seulement) |
-| GET | /trips/live | admin | Véhicules en circulation autour d'un point |
-| GET | /stats/routes | connecté | Statistiques agrégées : axes demandés, prix moyen, remplissage (aucune donnée personnelle) |
+| GET | /stats/routes | connecté | Statistiques agrégées : axes les plus demandés, nombre de trajets, prix moyen, taux de remplissage (aucune donnée personnelle) |
 
 ## Conventions
 
-- Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places), 429 (trop de tentatives de connexion), 503 (Redis ne répond pas : la requête est refusée plutôt qu'acceptée sans vérification).
+- Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places), 413 (corps de requête trop gros), 429 (trop de tentatives de connexion), 503 (Redis ne répond pas : la requête est refusée plutôt qu'acceptée sans vérification).
   Le 503 est à concilier avec [bases/seconde-base.md](../bases/seconde-base.md), qui prévoit un mode dégradé quand Redis
   est indisponible : préciser quelles routes refusent (vérification de révocation, limitation des tentatives).
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).
-- Erreurs : `{ "error": { "code": "...", "message": "..." } }`.
+- Erreurs : `{ "error": { "code": "...", "message": "...", "details": ... } }`. `details` est facultatif : il liste par
+  exemple les champs invalides d'une erreur de validation (400).
 - Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
 - Les routes fixes sous `/trips` (`/trips/search`, `/trips/nearby`, `/trips/live`) sont déclarées **avant**
   `/trips/:id`, sinon Express les prend pour un identifiant.

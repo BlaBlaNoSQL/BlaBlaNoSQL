@@ -10,8 +10,10 @@ export const app = express();
 app.disable("x-powered-by");
 // req.ip feeds the login limit: trust X-Forwarded-For from a local reverse proxy only, never from any client
 app.set("trust proxy", "loopback");
-// Only the React front may call the API from a browser; no CORS_ORIGIN means no cross-origin access at all
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? false }));
+// Only the React front may call the API from a browser; no CORS_ORIGIN means no cross-origin access at all.
+// credentials: the front sends its requests with credentials: "include" (refresh cookie, docs/securite/jwt.md);
+// without this header the browser blocks them, the login included. Safe because the origin is explicit, never "*".
+app.use(cors({ origin: process.env.CORS_ORIGIN ?? false, credentials: true }));
 app.use(express.json());
 
 // Resource routers are mounted here: app.use("/api/trips", tripRoutes);

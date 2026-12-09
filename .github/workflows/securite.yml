@@ -1,10 +1,9 @@
 name: Relecture sécurité
 
 # Demande la relecture d'un responsable sécurité, tiré au sort, sur chaque PR qui touche du code.
-# pull_request_target : le workflow tourne avec la config de la branche cible
-# et ne récupère jamais le code de la PR, il ne fait que lire la PR et ses relectures.
+# pull_request et non pull_request_target : GitHub bloque ce dernier par défaut sur les dépôts publics.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
     # Pas de tirage si la PR ne touche que de la doc (Markdown ou docs/).
     # Si un commit ajoute du code plus tard, synchronize relance le tirage.

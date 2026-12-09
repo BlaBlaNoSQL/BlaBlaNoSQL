@@ -14,10 +14,8 @@ fin de tâche dans [DEFINITION_OF_DONE.md](DEFINITION_OF_DONE.md).
 
 ## 2. Installation
 
-Les commandes exactes seront complétées quand les squelettes back et front existeront.
-
 ```bash
-git clone <URL_DU_DEPOT>
+git clone https://github.com/BlaBlaNoSQL/BlaBlaNoSQL.git
 ```
 
 ```bash
@@ -68,6 +66,9 @@ Les règles sont rangées pour que chaque agent ne charge que ce qui le concerne
 | `backend/AGENTS.md`, `frontend/AGENTS.md`, `database/AGENTS.md`     | Règles du pôle                    | Quand l'agent travaille dans le dossier |
 | [DEFINITION_OF_DONE.md](DEFINITION_OF_DONE.md), [docs/](docs/)      | Checklist et référence            | À la demande                            |
 | `CLAUDE.local.md`, `.claude/settings.local.json`                    | Vos réglages personnels           | Chez vous seulement (ignorés par Git)   |
+
+Le dépôt fournit aussi des skills Claude Code (`.claude/skills/` : `/saga-projet`, `/compte-rendu`,
+`/react-front-responsive`). Leur usage est décrit dans [docs/equipe/utilisation-ia.md](docs/equipe/utilisation-ia.md).
 
 Copilot, Cursor et les autres lisent les `AGENTS.md` ; Claude Code y accède par les fichiers `CLAUDE.md`, qui ne contiennent
 qu'un renvoi. Une règle s'écrit donc toujours dans un `AGENTS.md`.

@@ -42,7 +42,9 @@ Commits fréquents, petits, un sujet par commit.
 
 - Obligatoires : aucune fusion dans `develop` ou `main` sans PR.
 - Titre et description rédigés **en français**. Titre au format `type(portée): résumé`, sans point final, par exemple `feat(api): ajoute la réservation d'une place`.
-- Au moins deux relectures approuvées : le responsable du pôle de l'auteur et une personne du pôle Qualité.
+- Au moins deux relectures approuvées : le responsable du pôle de l'auteur (voir [Relecture du pôle](#relecture-du-pôle)) et
+  une personne du pôle Qualité. GitHub exige deux approbations et, une fois le check rendu obligatoire, le statut
+  `Relecture du pôle` ; l'approbation du pôle Qualité, elle, n'est pas vérifiée automatiquement.
 - Description courte de ce qui change et comment le tester. Le [modèle de PR](../../.github/pull_request_template.md) donne la trame.
 - Si la PR traite une issue, la citer (`Closes #n`, ou `Refs #n` si le travail n'est pas terminé). Une PR sans issue est acceptée.
 - Pas de conflit, application qui démarre, avant la fusion.
@@ -53,12 +55,18 @@ Commits fréquents, petits, un sujet par commit.
 
 ## Intégration continue
 
-GitHub Actions vérifie chaque PR, ainsi que chaque push sur `main` et `develop`.
+GitHub Actions vérifie chaque PR, ainsi que chaque push sur `main` et `develop` (et sur `dev`, si cette branche existe).
+
+Deux autres workflows tournent sur les PR : `labels.yml` pose les labels de pôle, et `securite.yml` demande la relecture
+d'un responsable sécurité tiré au sort (hors auteur) sur toute PR qui ne touche pas que des fichiers `.md` ou `docs/`.
+Cette relecture s'ajoute aux deux approbations. `dependabot.yml` propose chaque mois la mise à jour des actions GitHub, et
+`.github/ISSUE_TEMPLATE/` contient les modèles *Tâche ou fonctionnalité* et *Bug*.
 
 | Check | Vérifie |
 |---|---|
 | `CI OK` | Résumé de la CI : aucun `.env` ni `node_modules` versionné, `backend/` et `frontend/` (seulement s'ils sont modifiés), syntaxe des workflows |
 | `Règles PR` | Titre au format `type(portée): résumé` (la langue n'est pas vérifiée) ; une PR vers `main` vient de `develop` ; nom de la branche et message de chaque commit (voir [Contrôle du nommage](#contrôle-du-nommage)) |
+| `Relecture du pôle` | Approbation du responsable du pôle de l'auteur (voir [Relecture du pôle](#relecture-du-pôle)) |
 
 Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. Il doit alors respecter ces règles :
 
@@ -67,7 +75,31 @@ Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. I
 - Scripts lancés s'ils existent : `lint`, `format:check`, `typecheck`, `test`, `build`. Un avertissement signale l'absence de `lint` ou `test` (et de `build` côté front).
 - `test` doit se terminer seul (pas de mode watch).
 
-Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check && npm test`.
+Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check`, puis `npm test` pour
+`backend/` ou `npm run build` pour `frontend/` (le front n'a pas de script `test` : l'avertissement de la CI est
+attendu).
+
+## Relecture du pôle
+
+À l'ouverture d'une PR, la relecture est demandée automatiquement à la bonne personne :
+
+| Auteur de la PR | Qui approuve pour le pôle |
+|---|---|
+| Un membre du pôle | Un responsable du pôle |
+| Le responsable du pôle | Une autre personne du pôle |
+| Un membre d'un pôle sans responsable | Une autre personne du pôle |
+
+Le statut `Relecture du pôle` reste en attente tant que cette approbation manque. Les PR de version (`develop` → `main`), les
+PR automatiques et celles d'une personne sans pôle (Chef de projet) n'en ont pas besoin.
+
+Les pôles et leurs responsables sont dans [`.github/poles.json`](../../.github/poles.json). Un responsable change ou s'absente :
+modifier ce fichier par une PR.
+
+- Un identifiant GitHub absent de `poles.json` (oubli, faute de frappe, nouvelle personne) compte comme « sans
+  pôle » : sa PR passe le statut sans relecture de pôle. Vérifier le fichier à chaque arrivée dans l'équipe.
+- Seule l'approbation compte, la dernière de chaque personne : un commentaire ne la change pas, une demande de
+  modifications ou une approbation retirée l'annule.
+- Voir la décision pour une PR, sans rien modifier : `node .github/scripts/relecture-pole.mjs essai <numéro>`.
 
 ## Contrôle du nommage
 
@@ -138,7 +170,7 @@ Dans *Settings > General*, choisir `develop`. Les PR la visent alors d'office, l
 Dans *Settings > Rules > Rulesets*, pour `main` et la branche d'intégration :
 
 - Exiger une PR avec au moins deux approbations (*Required approvals* : 2).
-- Exiger les checks `CI OK` et `Règles PR` (ils n'apparaissent dans la liste qu'après un premier passage).
+- Exiger les checks `CI OK`, `Règles PR` et `Relecture du pôle` (ils n'apparaissent dans la liste qu'après un premier passage).
 - Interdire les push forcés et la suppression de la branche.
 
 ### Tableau du projet

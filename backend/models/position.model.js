@@ -1,4 +1,4 @@
-import { redisClient } from "../config/redis.js";
+import { getRedisSubscriber, redisClient } from "../config/redis.js";
 
 /** The current position expires 10 minutes after the last point received. */
 export const POSITION_TTL_SECONDS = 600;
@@ -47,8 +47,9 @@ return #stale
  * only the latest point, its progress, the map of trips on the road and the live channel.
  * @param {() => ReturnType<typeof import("redis").createClient> | undefined} getClient Read at call time
  * @param {() => number} [now] Current time in ms (replaced in tests)
+ * @param {() => Promise<ReturnType<typeof import("redis").createClient>>} [getSubscriber] Pub/Sub connection
  */
-export function createPositionModel(getClient, now = () => Date.now()) {
+export function createPositionModel(getClient, now = () => Date.now(), getSubscriber = () => getRedisSubscriber()) {
     return {
         /**
          * Stores the latest position, refreshes its expiry, moves the trip on the live map and publishes the point,
@@ -76,6 +77,20 @@ export function createPositionModel(getClient, now = () => Date.now()) {
                 ],
             });
             return written === 1;
+        },
+
+        /**
+         * Listens to the live channel of a trip, fed by save() (Q22). Every follower adds its own listener on the
+         * shared subscriber connection: Redis receives one SUBSCRIBE per trip, however many people follow it.
+         * @param {string} tripId
+         * @param {(message: string) => void} listener Gets the message as published: the position in JSON
+         * @returns {Promise<() => Promise<void>>} Removes this listener only; the other followers keep theirs
+         */
+        async subscribe(tripId, listener) {
+            const subscriber = await getSubscriber();
+            const channel = tripMember(tripId);
+            await subscriber.subscribe(channel, listener);
+            return () => subscriber.unsubscribe(channel, listener);
         },
 
         /**

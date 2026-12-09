@@ -101,6 +101,11 @@ await subscriber.subscribe(`trip:${tripId}`, onPosition);
 await subscriber.unsubscribe(`trip:${tripId}`, onPosition);
 ```
 
+- Pour le canal d'un trajet, passer par `positionModel.subscribe(tripId, listener)`, qui fait ces deux appels et
+  renvoie la fonction de désabonnement. Le flux `GET /trips/:id/positions/stream` s'en sert
+  (`backend/controllers/positionStream.controller.js`). Plusieurs personnes qui suivent le même trajet partagent un seul
+  `SUBSCRIBE` : node-redis ajoute les écouteurs suivants sans renvoyer la commande, et n'envoie `UNSUBSCRIBE` qu'au
+  départ du dernier.
 - Une erreur de connexion est journalisée avec son seul message, jamais `REDIS_URL` qui contient le mot de passe.
 - Dans les tests, aucun vrai Redis : `getRedisSubscriber(client)` accepte un faux client
   (`backend/tests/config/redis.test.js`).

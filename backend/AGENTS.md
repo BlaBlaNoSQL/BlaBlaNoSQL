@@ -13,7 +13,7 @@ backend/
   app.js          point d'entrée : middlewares globaux, montage des routes, gestionnaire d'erreurs
   config/         lecture de l'environnement, clients Cassandra et seconde base
   routes/         déclaration des endpoints et chaînage des middlewares
-  middlewares/    authenticate, authorize, isOwner, validate, errorHandler
+  middlewares/    errorHandler, authenticate, validateAuth (livrés) ; authorize, isOwner (prévus)
   controllers/    lit la requête, appelle le service, met en forme la réponse HTTP
   services/       logique métier
   models/         requêtes CQL / seconde base pour une table ou une collection
@@ -63,7 +63,8 @@ backend/
 
 ## 5. Tests
 
-- Runner natif `node:test` avec `node:assert/strict`, dans `backend/tests/`, en miroir des dossiers testés.
+- Runner natif `node:test` avec `node:assert/strict`, dans `backend/tests/`, en miroir des dossiers testés (pour
+  l'instant, `errorHandler.js` est testé par `tests/errorHandler.test.js`, à la racine de `tests/`).
 - À tester : services, middlewares (JWT, rôles, propriété, validation) et models (requête et paramètres envoyés au driver).
 - **La couche du dessous est toujours remplacée par un double** : aucun test ne touche une vraie base.
 - Couvrir le cas nominal, au moins un cas d'erreur et les cas limites (liste vide, valeur absente, 0 place restante).

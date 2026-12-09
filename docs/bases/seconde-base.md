@@ -66,8 +66,8 @@ Validée par l'enseignant le 27/11/2026.
 ## Synchronisation avec Cassandra
 
 - **Cassandra est la seule référence.** Aucune donnée métier n'est écrite d'abord dans Redis ou MongoDB.
-- **Positions :** l'API écrit dans Cassandra (`ONE`), puis met à jour Redis en *pipeline*. Une écriture Redis manquée est
-  corrigée par la position suivante.
+- **Positions :** l'API écrit dans Cassandra (`ONE`), puis met à jour Redis par un script Lua (`EVAL`), en un
+  aller-retour. Une écriture Redis manquée est corrigée par la position suivante.
 - **Trajets, réservations, avis :** après l'écriture Cassandra, l'API publie un événement dans un Stream Redis
   (`events:trips`). Un consommateur met à jour MongoDB par *upsert* idempotent sur `trip_id`.
 - **Si une base est indisponible :**

@@ -11,8 +11,8 @@ Pourquoi MongoDB et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 ## Règles
 
 - **Copie, jamais référence.** Un document de `trips_search` n'est écrit que par le consommateur des événements
-  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo` (issue #19).
-  Tout se reconstruit depuis Cassandra.
+  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo` (issue #19 ;
+  script à écrire, pas encore livré). Tout se reconstruit depuis Cassandra.
 - **La collection, sa validation et ses index viennent du script** `database/mongodb/trips-search.js`, lancé avec le
   compte root : modifier une validation demande des droits que le compte de l'API n'a pas.
 - **Replica set `rs0` d'un nœud**, initialisé par le contrôle de santé du service `mongodb`
@@ -97,3 +97,13 @@ docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNA
   modification. Après un changement de validation, reconstruire la copie (`scripts/reindex-mongo`).
 - Changer les clés d'un index existant : le script échoue (même nom, clés différentes). Supprimer d'abord l'ancien
   (`db.trips_search.dropIndex("<nom>")` en root), puis relancer le script.
+
+## Points ouverts
+
+À trancher entre le Responsable base secondaire et le pôle API, puis à reporter ici et dans le script :
+
+- **Valeurs de `status`** : aucune liste n'est documentée. La validation exige seulement un texte de 1 à 30 caractères ;
+  une fois la liste fixée, elle peut devenir un `enum`.
+- **Source de `updatedAt`** : la validation l'exige, mais le `payload` de `trip.created` et `trip.updated`
+  ([redis.md](redis.md)) ne le contient pas. Deux options : le consommateur reprend `occurredAt` de l'événement, ou
+  l'API ajoute `updatedAt` au `payload`. Sans l'un ou l'autre, l'*upsert* d'un trajet est refusé.

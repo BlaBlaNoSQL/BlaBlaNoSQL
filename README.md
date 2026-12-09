@@ -4,7 +4,7 @@
 
 Plateforme de covoiturage temps réel de type BlaBlaCar, réalisée dans le cadre du projet NoSQL du BUT3 (groupe de 10 étudiants, 16 h de conception et de développement).
 
-L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réservations, évaluations) avec rapidité, disponibilité et montée en charge, grâce à une architecture NoSQL à deux bases.
+L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réservations, évaluations) avec rapidité, disponibilité et montée en charge, grâce à une architecture NoSQL à trois bases (Cassandra, Redis, MongoDB).
 
 ## Stack
 
@@ -41,7 +41,9 @@ L'enjeu : gérer des données très dynamiques (positions GPS, trajets, réserva
 | Qualité et documentation | Qualité et documentation | Henzo, Léo, Thurian |
 
 Chaque PR est approuvée par le responsable du pôle de son auteur et par une personne du pôle Qualité
-([AGENTS.md](AGENTS.md) §2). **À compléter** : qui est responsable de chaque pôle qui compte plusieurs membres.
+([AGENTS.md](AGENTS.md) §2). Les responsables de chaque pôle et les identifiants GitHub des membres sont dans
+[`.github/poles.json`](.github/poles.json) : la relecture leur est demandée automatiquement
+([Relecture du pôle](docs/equipe/organisation-git.md#relecture-du-pôle)).
 
 ## Arborescence
 
@@ -52,7 +54,13 @@ BlaBlaNoSQL/
 ├── database/       Schémas, scripts CQL, jeux de données de démo (seed)
 ├── scripts/        Scripts d'import et de simulation de positions
 ├── docs/           Documentation technique
+├── .github/        CI, modèles d'issue et de PR, contrôle du nommage
+├── .claude/        Skills et réglages partagés de Claude Code
 ├── .env.example
+├── .nvmrc          Version de Node.js
+├── AGENTS.md       Règles communes (CLAUDE.md y renvoie)
+├── CONTRIBUTING.md
+├── DEFINITION_OF_DONE.md
 └── README.md
 ```
 
@@ -75,7 +83,8 @@ docker compose wait cassandra-init   # attend la création des comptes Cassandra
 docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/schema.cql'
 #    Collection MongoDB trips_search, sa validation et ses index (rejouable), avec le compte root
 docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /database/mongodb/trips-search.js'
-#    Jeu de données de démo : <COMMANDE_SEED>
+#    Comptes de démo (un par rôle, plus un compte banni)
+docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/seed-users.cql'
 
 # 5. Backend
 cd backend && npm ci && npm start    # http://localhost:3000/api/health
@@ -136,7 +145,11 @@ Règles de sécurité, comptes et sauvegardes : [docs/bases/securite.md](docs/ba
 - [Bases secondaires : justification](docs/bases/seconde-base.md)
 - [JWT et sécurité](docs/securite/jwt.md)
 - [Accessibilité du front](docs/front/accessibilite.md)
+- [Socle de l'API](docs/api/socle.md)
+- [Maquettes des écrans](docs/front/maquettes.md)
 - [Organisation Git](docs/equipe/organisation-git.md)
+- [Versions et feuille de route](docs/equipe/versions.md)
+- [Utilisation de l'IA](docs/equipe/utilisation-ia.md)
 - [Issues à créer](docs/equipe/issues-a-creer.md)
 - [README backend](backend/README.md) · [README frontend](frontend/README.md)
 
