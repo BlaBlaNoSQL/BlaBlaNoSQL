@@ -1,5 +1,5 @@
 import cassandra from "cassandra-driver";
-import { toSearchDocument } from "./tripSeeder.js";
+import { toSearchDocument, TRIP_COLUMNS } from "./tripSeeder.js";
 
 const { consistencies } = cassandra.types;
 
@@ -9,33 +9,16 @@ const QUORUM = { prepare: true, consistency: consistencies.localQuorum };
 /** Trips read from Cassandra, and written to MongoDB, per round trip. */
 export const PAGE_SIZE = 500;
 
-/** Columns toSearchDocument reads. */
-const TRIP_COLUMNS = [
-    "trip_id",
-    "driver_id",
-    "origin_city",
-    "origin_lat",
-    "origin_lon",
-    "destination_city",
-    "destination_lat",
-    "destination_lon",
-    "departure_time",
-    "price",
-    "seats_total",
-    "seats_left",
-    "status",
-    "pets",
-    "smoking",
-    "luggage",
-    "created_at",
-];
 // Whole table, page by page (token ranges): a maintenance read, never a query of the API. No WHERE, so no ALLOW FILTERING.
+// Same columns as the seeder (TRIP_COLUMNS): a column toSearchDocument starts reading cannot be forgotten here.
 const SELECT_ALL_TRIPS = `SELECT ${TRIP_COLUMNS.join(", ")} FROM trips`;
 const SELECT_DRIVER = "SELECT first_name FROM users WHERE user_id = ?";
 
 /**
- * Rebuilds the MongoDB search copy from Cassandra (issue #19): empties trips_search, then writes back one document per
- * row of trips, built by toSearchDocument like the demo trips. Usage: docs/bases/mongodb.md, "Reconstruire la copie".
+ * Rebuilds the MongoDB search copy from Cassandra (issue #19): writes one document per row of trips, built by
+ * toSearchDocument like the demo trips, then removes the documents of trips no longer written. The end state is the one
+ * of emptying the collection and rebuilding it, without a window where the search is empty, and nothing is removed
+ * when the read fails. Usage: docs/bases/mongodb.md, "Reconstruire la copie".
  * @param {{ client: { execute: Function }, collection: { deleteMany: Function, bulkWrite: Function } }} deps
  *   Cassandra client and MongoDB trips_search collection; replaced in tests
  */
@@ -65,7 +48,7 @@ export function createMongoReindexer({ client, collection }) {
     /**
      * Writes one page. A trip refused (driver without a first name, document refused by the validation) is reported
      * and the others are still written (ordered: false). Any other failure stops the rebuild.
-     * @returns {Promise<{ written: number, rejected: Array<{ tripId: string, reason: string }> }>}
+     * @returns {Promise<{ written: string[], rejected: Array<{ tripId: string, reason: string }> }>} ids written
      */
     async function writePage(rows) {
         const rejected = [];
@@ -76,44 +59,50 @@ export function createMongoReindexer({ client, collection }) {
             else
                 rejected.push({ tripId: row.trip_id.toString(), reason: `driver ${row.driver_id} has no first name in users` });
         }
-        if (documents.length === 0) return { written: 0, rejected };
+        if (documents.length === 0) return { written: [], rejected };
 
-        // replaceOne with upsert rather than insertOne: a document written meanwhile by the consumer is replaced, not a
-        // duplicate key error.
+        // replaceOne with upsert: the document of a trip is replaced if it is there, created otherwise. A document written
+        // by the consumer after the page was read is replaced by an older state: hence the rule of running the rebuild
+        // with the consumer stopped.
         const operations = documents.map((doc) => ({
             replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true },
         }));
         try {
             await collection.bulkWrite(operations, { ordered: false });
-            return { written: documents.length, rejected };
+            return { written: documents.map((doc) => doc._id), rejected };
         } catch (err) {
             if (err?.name !== "MongoBulkWriteError" || err.writeConcernError || !err.writeErrors) throw err;
-            const writeErrors = [err.writeErrors].flat();
-            for (const writeError of writeErrors) {
+            const failed = new Set();
+            for (const writeError of [err.writeErrors].flat()) {
+                failed.add(writeError.index);
                 rejected.push({
                     tripId: documents[writeError.index]._id,
                     reason: `MongoDB error ${writeError.code}: ${writeError.errmsg}`,
                 });
             }
-            return { written: documents.length - writeErrors.length, rejected };
+            return { written: documents.filter((_, i) => !failed.has(i)).map((doc) => doc._id), rejected };
         }
     }
 
     return {
         /**
-         * Empties trips_search, then rebuilds it. Replayable: a rebuild that stopped half way is finished by running it
-         * again.
-         * @returns {Promise<{ removed: number, read: number, written: number, rejected: Array<{ tripId: string, reason: string }> }>}
+         * Writes every trip, then removes the other documents: trips deleted from Cassandra, and trips refused this time
+         * (as if the collection had been emptied first). A failure stops before the removal: nothing is lost, and
+         * running it again finishes the rebuild.
+         * @returns {Promise<{ read: number, written: number, removed: number, rejected: Array<{ tripId: string, reason: string }> }>}
          */
         async reindex() {
-            const { deletedCount } = await collection.deleteMany({});
-            const summary = { removed: deletedCount, read: 0, written: 0, rejected: [] };
+            const writtenIds = [];
+            const summary = { read: 0, written: 0, removed: 0, rejected: [] };
             for await (const rows of tripPages()) {
                 const { written, rejected } = await writePage(rows);
                 summary.read += rows.length;
-                summary.written += written;
+                writtenIds.push(...written);
                 summary.rejected.push(...rejected);
             }
+            summary.written = writtenIds.length;
+            const { deletedCount } = await collection.deleteMany({ _id: { $nin: writtenIds } });
+            summary.removed = deletedCount;
             return summary;
         },
     };

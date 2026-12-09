@@ -51,20 +51,20 @@ function bulkWriteError(writeErrors) {
 }
 
 describe("mongoReindexer", () => {
-    it("empties trips_search before writing anything, then writes one document per trip", async () => {
-        const client = fakeClient([[storedRow(first), storedRow(second)]], allNames);
-        let emptiedBeforeWrite = false;
-        const collection = fakeCollection({
-            bulkWrite: async () => {
-                emptiedBeforeWrite = collection.deleteMany.mock.callCount() === 1;
-            },
+    it("writes every trip first, then removes only the documents of the trips not written", async () => {
+        const client = fakeClient([[storedRow(first)], [storedRow(second)]], allNames);
+        let writesBeforeRemoval = 0;
+        const collection = fakeCollection();
+        collection.deleteMany.mock.mockImplementation(async () => {
+            writesBeforeRemoval = collection.bulkWrite.mock.callCount();
+            return { deletedCount: 7 };
         });
 
         const summary = await createMongoReindexer({ client, collection }).reindex();
 
-        assert.deepEqual(summary, { removed: 7, read: 2, written: 2, rejected: [] });
-        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, [{}]);
-        assert.equal(emptiedBeforeWrite, true);
+        assert.deepEqual(summary, { read: 2, written: 2, removed: 7, rejected: [] });
+        assert.equal(writesBeforeRemoval, 2);
+        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, [{ _id: { $nin: [first.trip_id, second.trip_id] } }]);
     });
 
     it("writes the same document as the demo trips, by upsert on trip_id, unordered", async () => {
@@ -121,17 +121,29 @@ describe("mongoReindexer", () => {
         assert.deepEqual(driverReads[0].arguments[2], { prepare: true, consistency: consistencies.localQuorum });
     });
 
-    it("only empties the collection when Cassandra holds no trip", async () => {
+    it("empties the collection when Cassandra holds no trip", async () => {
         const client = fakeClient([[]]);
         const collection = fakeCollection();
 
         assert.deepEqual(await createMongoReindexer({ client, collection }).reindex(), {
-            removed: 7,
             read: 0,
             written: 0,
+            removed: 7,
             rejected: [],
         });
         assert.equal(collection.bulkWrite.mock.callCount(), 0);
+        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, [{ _id: { $nin: [] } }]);
+    });
+
+    it("writes a trip created without options, which Cassandra stores as null", async () => {
+        const bare = { ...storedRow(first), pets: null, smoking: null, luggage: null };
+        const client = fakeClient([[bare]], allNames);
+        const collection = fakeCollection();
+
+        const summary = await createMongoReindexer({ client, collection }).reindex();
+
+        assert.equal(summary.written, 1);
+        assert.equal("options" in writtenDocuments(collection)[0], false);
     });
 
     it("reports a trip whose driver has no first name, and still writes the others", async () => {
@@ -149,6 +161,8 @@ describe("mongoReindexer", () => {
             summary.rejected.map((r) => r.tripId),
             [empty.trip_id, unknown.trip_id],
         );
+        // As if the collection had been emptied: the old copies of the refused trips go too
+        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, [{ _id: { $nin: [named.trip_id] } }]);
         assert.match(summary.rejected[0].reason, /has no first name in users/);
         assert.deepEqual(
             writtenDocuments(collection).map((doc) => doc._id),
@@ -170,6 +184,7 @@ describe("mongoReindexer", () => {
         assert.deepEqual(summary.rejected, [
             { tripId: second.trip_id, reason: "MongoDB error 121: Document failed validation" },
         ]);
+        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, [{ _id: { $nin: [first.trip_id, third.trip_id] } }]);
     });
 
     it("accepts a single write error, not wrapped in an array", async () => {
@@ -196,6 +211,7 @@ describe("mongoReindexer", () => {
 
         await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /connection closed/);
         assert.equal(collection.bulkWrite.mock.callCount(), 1);
+        assert.equal(collection.deleteMany.mock.callCount(), 0);
     });
 
     it("stops on a write concern error, even with document errors", async () => {
@@ -210,13 +226,28 @@ describe("mongoReindexer", () => {
         });
 
         await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /bulk write failed/);
+        assert.equal(collection.deleteMany.mock.callCount(), 0);
     });
 
-    it("stops when Cassandra fails, after emptying the collection", async () => {
+    it("stops when Cassandra fails, without removing anything", async () => {
         const client = { execute: mock.fn(async () => Promise.reject(new Error("NoHostAvailableError"))) };
         const collection = fakeCollection();
 
         await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /NoHostAvailableError/);
-        assert.equal(collection.deleteMany.mock.callCount(), 1);
+        assert.equal(collection.deleteMany.mock.callCount(), 0);
+    });
+
+    it("stops when Cassandra fails on a later page, keeping the documents already there", async () => {
+        const client = fakeClient([[storedRow(first)], [storedRow(second)]], allNames);
+        const original = client.execute;
+        client.execute = mock.fn(async (query, params, options) => {
+            if (options?.pageState === 1) throw new Error("ReadTimeout");
+            return original(query, params, options);
+        });
+        const collection = fakeCollection();
+
+        await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /ReadTimeout/);
+        assert.equal(collection.bulkWrite.mock.callCount(), 1);
+        assert.equal(collection.deleteMany.mock.callCount(), 0);
     });
 });

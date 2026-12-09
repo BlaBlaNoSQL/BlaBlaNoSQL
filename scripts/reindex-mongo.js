@@ -1,9 +1,12 @@
 // BlaBlaNoSQL: rebuilds the MongoDB search copy (trips_search) from Cassandra (issue #19), to catch up with a lost
 // event or to start again from an empty database. Usage and behaviour: docs/bases/mongodb.md, "Reconstruire la copie".
 //
-//   node --env-file-if-exists=../.env reindex-mongo.js    (from scripts/)
+//   npm run reindex:mongo -- --yes    (from scripts/)
 //
-// Empties trips_search, then writes back one document per trip of Cassandra. Exit code 1 when a trip was refused.
+// Writes one document per trip of Cassandra, then removes the documents of the other trips (same end state as emptying
+// trips_search and rebuilding it, without a time when the search is empty). Exit code 1 when a trip was refused.
+// --yes is required: without it, nothing is read, written or removed (a run by mistake during a demo, for example).
+// Run it with the trip-indexer consumer stopped (docs/bases/mongodb.md).
 // Connection: the API accounts of ../.env (CASSANDRA_*, MONGODB_URI, MONGODB_DB), never the administration accounts.
 // Requires the collection, its validation and its indexes: database/mongodb/trips-search.js.
 
@@ -18,7 +21,13 @@ function requireEnv(name) {
 }
 
 async function main(argv) {
-    if (argv.length > 0) throw new Error(`unknown argument ${argv[0]} (the script takes none)`);
+    const unknown = argv.filter((arg) => arg !== "--yes");
+    if (unknown.length > 0) throw new Error(`unknown argument ${unknown[0]} (only --yes is accepted)`);
+    if (!argv.includes("--yes")) {
+        throw new Error(
+            "this rewrites trips_search and removes the trips absent from Cassandra: run again with --yes (npm run reindex:mongo -- --yes)",
+        );
+    }
 
     const client = new cassandra.Client({
         contactPoints: requireEnv("CASSANDRA_CONTACT_POINTS").split(","),
@@ -34,8 +43,8 @@ async function main(argv) {
         const collection = mongo.db(requireEnv("MONGODB_DB")).collection("trips_search");
         const { removed, read, written, rejected } = await createMongoReindexer({ client, collection }).reindex();
 
-        console.info(`trips_search emptied: ${removed} document(s) removed.`);
         console.info(`Trips read from Cassandra: ${read}; documents written: ${written}.`);
+        console.info(`Documents removed (trip absent from Cassandra or refused): ${removed}.`);
         if (rejected.length > 0) {
             console.error(`${rejected.length} trip(s) refused:`);
             for (const { tripId, reason } of rejected) console.error(`  ${tripId}: ${reason}`);
