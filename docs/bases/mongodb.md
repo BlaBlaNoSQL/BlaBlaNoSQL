@@ -11,8 +11,8 @@ Pourquoi MongoDB et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 ## Règles
 
 - **Copie, jamais référence.** Un document de `trips_search` n'est écrit que par le consommateur des événements
-  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo` (issue #19 ;
-  script à écrire, pas encore livré). Tout se reconstruit depuis Cassandra.
+  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo.js`
+  ([Reconstruire la copie](#reconstruire-la-copie)). Tout se reconstruit depuis Cassandra.
 - **La collection, sa validation et ses index viennent du script** `database/mongodb/trips-search.js`, lancé avec le
   compte root : modifier une validation demande des droits que le compte de l'API n'a pas.
 - **Replica set `rs0` d'un nœud**, initialisé par le contrôle de santé du service `mongodb`
@@ -94,9 +94,48 @@ docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNA
 - Le script de vérification insère ses documents de test dans une transaction toujours annulée : il ne laisse rien dans
   la collection. Code de sortie 0 si tout passe, 1 sinon.
 - Changer la validation ne revérifie pas les documents déjà présents : ils ne sont contrôlés qu'à leur prochaine
-  modification. Après un changement de validation, reconstruire la copie (`scripts/reindex-mongo`).
+  modification. Après un changement de validation, reconstruire la copie ([ci-dessous](#reconstruire-la-copie)).
 - Changer les clés d'un index existant : le script échoue (même nom, clés différentes). Supprimer d'abord l'ancien
   (`db.trips_search.dropIndex("<nom>")` en root), puis relancer le script.
+
+## Reconstruire la copie
+
+`scripts/reindex-mongo.js` (issue #19) **vide** `trips_search`, puis la remplit à nouveau depuis la table `trips` de
+Cassandra. À lancer pour rattraper un événement perdu (API arrêtée entre l'écriture Cassandra et le `XADD`, MongoDB en
+panne), après un changement de validation, ou sur une base MongoDB repartie de zéro.
+
+```bash
+# Depuis scripts/, bases démarrées, collection créée (trips-search.js ci-dessus)
+npm ci
+node --env-file-if-exists=../.env reindex-mongo.js
+```
+
+- **Comptes** : les comptes applicatifs de `.env` (`CASSANDRA_*`, `MONGODB_URI`, `MONGODB_DB`), comme l'API. Le rôle
+  `readWrite` suffit (`deleteMany`, `bulkWrite`) ; le script ne touche ni à la validation ni aux index.
+- **Lecture** : toute la table `trips`, par pages de 500 (`fetchSize`), en `LOCAL_QUORUM`, sans `WHERE` donc sans
+  `ALLOW FILTERING`. Lecture complète acceptable pour un script de maintenance, jamais pour une requête de l'API. Le
+  prénom de chaque conducteur est lu une fois dans `users` (Q2).
+- **Écriture** : un document par trajet, construit par `toSearchDocument` (`scripts/lib/tripSeeder.js`), la même
+  fonction que les trajets de démo. Écrit par `bulkWrite` non ordonné, en *upsert* sur `_id` : un document écrit entre
+  temps par le consommateur est remplacé, sans erreur de doublon.
+- **Valeurs que Cassandra ne garde pas** : `driver.rating` vaut `null` et `driver.ratingCount` 0 tant que les notes
+  n'existent pas (issue #34) ; `updatedAt` reprend `created_at` du trajet, faute de date de dernière modification
+  dans `trips`.
+- **Trajet refusé** (conducteur sans prénom dans `users`, document refusé par la validation) : signalé avec son
+  `trip_id` et la raison, les autres sont écrits quand même ; code de sortie 1. Toute autre erreur (base injoignable)
+  arrête le script, code de sortie 1.
+- **Rejouable** : un script arrêté en cours de route laisse une copie incomplète ; le relancer la reconstruit
+  entièrement. Pendant la reconstruction, la recherche MongoDB est incomplète : la recherche de repli sur Cassandra
+  (`trips_by_route_date`) reste disponible.
+- Lancement à la demande seulement. Le lancer aussi au démarrage de l'API reste une question ouverte
+  ([analyse-bdd.md](../architecture/analyse-bdd.md), section 12, point 3).
+
+Sortie attendue :
+
+```text
+trips_search emptied: <n> document(s) removed.
+Trips read from Cassandra: <n>; documents written: <n>.
+```
 
 ## Points ouverts
 

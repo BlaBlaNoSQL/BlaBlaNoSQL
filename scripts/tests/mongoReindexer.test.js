@@ -1,0 +1,222 @@
+import { describe, it, mock } from "node:test";
+import assert from "node:assert/strict";
+import cassandra from "cassandra-driver";
+import { buildDemoTrips } from "../lib/demoTrips.js";
+import { createMongoReindexer, PAGE_SIZE } from "../lib/mongoReindexer.js";
+import { toSearchDocument } from "../lib/tripSeeder.js";
+
+const { BigDecimal, consistencies, Uuid } = cassandra.types;
+
+const [first, second, third] = buildDemoTrips(new Date("2026-12-09T13:30:00Z"));
+
+/** A trips row as the driver returns it. */
+const storedRow = (trip) => ({
+    ...trip,
+    trip_id: Uuid.fromString(trip.trip_id),
+    driver_id: Uuid.fromString(trip.driver_id),
+    price: BigDecimal.fromString(trip.price),
+});
+
+/**
+ * Fake Cassandra client: the trips table answers page after page, users answers the first name of `names`.
+ * @param {object[][]} pages Rows of each page
+ * @param {Record<string, string | null>} names First name per driver id; absent means no users row
+ */
+function fakeClient(pages, names = {}) {
+    return {
+        execute: mock.fn(async (query, params, options) => {
+            if (query.startsWith("SELECT first_name")) {
+                const id = params[0].toString();
+                const rows = id in names ? [{ first_name: names[id] }] : [];
+                return { rows, first: () => rows[0] ?? null };
+            }
+            const index = options.pageState ?? 0;
+            return { rows: pages[index] ?? [], pageState: index + 1 < pages.length ? index + 1 : undefined };
+        }),
+    };
+}
+
+function fakeCollection({ bulkWrite = async () => {} } = {}) {
+    return { deleteMany: mock.fn(async () => ({ deletedCount: 7 })), bulkWrite: mock.fn(bulkWrite) };
+}
+
+const allNames = Object.fromEntries([first, second, third].map((t) => [t.driver_id, "Dominique"]));
+const tripQueries = (client) => client.execute.mock.calls.filter((c) => c.arguments[0].includes("FROM trips"));
+const writtenDocuments = (collection) =>
+    collection.bulkWrite.mock.calls.flatMap((c) => c.arguments[0].map((op) => op.replaceOne.replacement));
+
+/** Error the MongoDB driver throws when some operations of an unordered bulkWrite are refused. */
+function bulkWriteError(writeErrors) {
+    return Object.assign(new Error("bulk write failed"), { name: "MongoBulkWriteError", writeErrors });
+}
+
+describe("mongoReindexer", () => {
+    it("empties trips_search before writing anything, then writes one document per trip", async () => {
+        const client = fakeClient([[storedRow(first), storedRow(second)]], allNames);
+        let emptiedBeforeWrite = false;
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                emptiedBeforeWrite = collection.deleteMany.mock.callCount() === 1;
+            },
+        });
+
+        const summary = await createMongoReindexer({ client, collection }).reindex();
+
+        assert.deepEqual(summary, { removed: 7, read: 2, written: 2, rejected: [] });
+        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, [{}]);
+        assert.equal(emptiedBeforeWrite, true);
+    });
+
+    it("writes the same document as the demo trips, by upsert on trip_id, unordered", async () => {
+        const client = fakeClient([[storedRow(first)]], allNames);
+        const collection = fakeCollection();
+
+        await createMongoReindexer({ client, collection }).reindex();
+
+        const [operations, options] = collection.bulkWrite.mock.calls[0].arguments;
+        assert.deepEqual(operations, [
+            {
+                replaceOne: {
+                    filter: { _id: first.trip_id },
+                    replacement: toSearchDocument(storedRow(first), "Dominique"),
+                    upsert: true,
+                },
+            },
+        ]);
+        assert.deepEqual(options, { ordered: false });
+    });
+
+    it("reads the whole trips table page by page, in LOCAL_QUORUM, with prepared statements", async () => {
+        const client = fakeClient([[storedRow(first)], [storedRow(second)], [storedRow(third)]], allNames);
+        const collection = fakeCollection();
+
+        const summary = await createMongoReindexer({ client, collection }).reindex();
+
+        assert.equal(summary.read, 3);
+        assert.equal(collection.bulkWrite.mock.callCount(), 3);
+        const calls = tripQueries(client);
+        assert.equal(calls.length, 3);
+        const [query, params, options] = calls[0].arguments;
+        assert.match(query, /^SELECT trip_id, driver_id, .* FROM trips$/);
+        assert.doesNotMatch(query, /ALLOW FILTERING/);
+        assert.deepEqual(params, []);
+        assert.deepEqual(options, {
+            prepare: true,
+            consistency: consistencies.localQuorum,
+            fetchSize: PAGE_SIZE,
+            pageState: undefined,
+        });
+        assert.equal(calls[1].arguments[2].pageState, 1);
+        assert.equal(calls[2].arguments[2].pageState, 2);
+    });
+
+    it("reads each driver's first name once", async () => {
+        const sameDriver = { ...second, driver_id: first.driver_id };
+        const client = fakeClient([[storedRow(first), storedRow(sameDriver)]], allNames);
+
+        await createMongoReindexer({ client, collection: fakeCollection() }).reindex();
+
+        const driverReads = client.execute.mock.calls.filter((c) => c.arguments[0].startsWith("SELECT first_name"));
+        assert.equal(driverReads.length, 1);
+        assert.deepEqual(driverReads[0].arguments[2], { prepare: true, consistency: consistencies.localQuorum });
+    });
+
+    it("only empties the collection when Cassandra holds no trip", async () => {
+        const client = fakeClient([[]]);
+        const collection = fakeCollection();
+
+        assert.deepEqual(await createMongoReindexer({ client, collection }).reindex(), {
+            removed: 7,
+            read: 0,
+            written: 0,
+            rejected: [],
+        });
+        assert.equal(collection.bulkWrite.mock.callCount(), 0);
+    });
+
+    it("reports a trip whose driver has no first name, and still writes the others", async () => {
+        const named = { ...first, driver_id: "00000000-0000-4000-8000-000000000001" };
+        const empty = { ...second, driver_id: "00000000-0000-4000-8000-000000000002" };
+        const unknown = { ...third, driver_id: "00000000-0000-4000-8000-000000000003" };
+        const names = { [named.driver_id]: "Dominique", [empty.driver_id]: null };
+        const client = fakeClient([[storedRow(named), storedRow(empty), storedRow(unknown)]], names);
+        const collection = fakeCollection();
+
+        const summary = await createMongoReindexer({ client, collection }).reindex();
+
+        assert.equal(summary.written, 1);
+        assert.deepEqual(
+            summary.rejected.map((r) => r.tripId),
+            [empty.trip_id, unknown.trip_id],
+        );
+        assert.match(summary.rejected[0].reason, /has no first name in users/);
+        assert.deepEqual(
+            writtenDocuments(collection).map((doc) => doc._id),
+            [named.trip_id],
+        );
+    });
+
+    it("reports the documents refused by the validation, and counts the others as written", async () => {
+        const client = fakeClient([[storedRow(first), storedRow(second), storedRow(third)]], allNames);
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                throw bulkWriteError([{ index: 1, code: 121, errmsg: "Document failed validation" }]);
+            },
+        });
+
+        const summary = await createMongoReindexer({ client, collection }).reindex();
+
+        assert.equal(summary.written, 2);
+        assert.deepEqual(summary.rejected, [
+            { tripId: second.trip_id, reason: "MongoDB error 121: Document failed validation" },
+        ]);
+    });
+
+    it("accepts a single write error, not wrapped in an array", async () => {
+        const client = fakeClient([[storedRow(first)]], allNames);
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                throw bulkWriteError({ index: 0, code: 121, errmsg: "Document failed validation" });
+            },
+        });
+
+        const summary = await createMongoReindexer({ client, collection }).reindex();
+
+        assert.equal(summary.written, 0);
+        assert.equal(summary.rejected[0].tripId, first.trip_id);
+    });
+
+    it("stops on a MongoDB failure that is not about one document", async () => {
+        const client = fakeClient([[storedRow(first)], [storedRow(second)]], allNames);
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                throw new Error("connection closed");
+            },
+        });
+
+        await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /connection closed/);
+        assert.equal(collection.bulkWrite.mock.callCount(), 1);
+    });
+
+    it("stops on a write concern error, even with document errors", async () => {
+        const client = fakeClient([[storedRow(first)]], allNames);
+        const error = Object.assign(bulkWriteError([{ index: 0, code: 121, errmsg: "x" }]), {
+            writeConcernError: { code: 64 },
+        });
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                throw error;
+            },
+        });
+
+        await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /bulk write failed/);
+    });
+
+    it("stops when Cassandra fails, after emptying the collection", async () => {
+        const client = { execute: mock.fn(async () => Promise.reject(new Error("NoHostAvailableError"))) };
+        const collection = fakeCollection();
+
+        await assert.rejects(createMongoReindexer({ client, collection }).reindex(), /NoHostAvailableError/);
+        assert.equal(collection.deleteMany.mock.callCount(), 1);
+    });
+});
