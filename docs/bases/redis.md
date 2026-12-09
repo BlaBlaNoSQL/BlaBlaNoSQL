@@ -35,23 +35,27 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 | ------------------------ | ---------------- | ---------------------------------------------------- | ------------------------------- | ------------------------------ | ---------------------------- | ------- |
 | `login:attempts:<ip>`    | `STRING` (entier)| Nombre de tentatives de connexion                    | 15 min après la première        | Connexion (`INCR`, `EXPIRE NX`)| Connexion                    | v0.2    |
 | `login:attempts:email:<email_hmac>` | `STRING` (entier)| Tentatives sur un même e-mail, toutes IP confondues | 15 min après la première | Connexion (`INCR`, `EXPIRE NX`)| Connexion         | v0.2    |
-| `jwt:revoked:<jti>`      | `STRING`         | `1`                                                  | Jusqu'à l'expiration du jeton   | Déconnexion, modération        | Middleware `authenticate`    | v0.2    |
-| `jwt:revoked-before:<user_id>` | `STRING` | Date de la révocation (secondes Unix) : tout jeton émis avant ou à cette seconde est refusé | 7 jours (celle du refresh) | Refresh réutilisé, compte supprimé ou banni | `authenticate`, renouvellement | v0.2 |
+| `jwt:revoked:<jti>`      | `STRING`         | `1`                                                  | Jusqu'à l'expiration du jeton   | Déconnexion (modération : prévu) | Middleware `authenticate`    | v0.2    |
+| `jwt:revoked-before:<user_id>` | `STRING` | Date de la révocation (secondes Unix) : tout jeton émis avant ou à cette seconde est refusé | 7 jours (celle du refresh) | Refresh réutilisé (compte supprimé ou banni : prévu) | `authenticate`, renouvellement | v0.2 |
 | `jwt:refresh:<jti>`      | `STRING` (JSON)  | `user_id`, `role`, `issued_at`                       | 7 jours                         | Connexion, renouvellement      | Renouvellement, déconnexion  | v0.2    |
 | `jwt:refresh-used:<jti>` | `STRING` (JSON)  | `user_id`, `used_at` d'un refresh déjà utilisé       | Jusqu'à l'expiration de ce refresh | Renouvellement              | Renouvellement (détection de vol) | v0.2 |
 | `events:trips`           | `STREAM`         | Événements métier (format plus bas)                  | Bornée : `MAXLEN ~ 100000`      | API, après l'écriture Cassandra| Consommateur `trip-indexer`  | v0.3    |
 | `search:<hash>`          | `STRING` (JSON)  | Résultat d'une recherche multicritère                | 60 s                            | Recherche                      | Recherche                    | v0.3    |
 | `{trip:<id>}:pos`        | `HASH`           | `lat`, `lon`, `speed`, `ts`, `progress`              | 10 min après la dernière position | Enregistrement d'une position | Position actuelle, progression | v0.4  |
-| `trips:live`             | `GEO`            | Trajets en circulation, membre `trip:<id>`           | Membre retiré à la fin du trajet, ou 10 min sans position (`trips:live:seen`) | Enregistrement d'une position | Carte « autour de moi »      | v0.4    |
-| `trips:live:seen`        | `ZSET`           | Mêmes membres que `trips:live`, score : date de la dernière position (ms) | Comme `trips:live` | Enregistrement d'une position | Purge des trajets muets | v0.4 |
+| `trips:live`             | `GEO`            | Trajets en circulation, membre `trip:<id>`           | Membre retiré à la fin du trajet, ou 10 min sans position (`trips:live:seen`) : **prévu, rien ne le retire aujourd'hui** | Enregistrement d'une position | Carte « autour de moi » (prévue, aucune lecture) | v0.4    |
+| `trips:live:seen`        | `ZSET`           | Mêmes membres que `trips:live`, score : date de la dernière position (ms) | Comme `trips:live` | Enregistrement d'une position | Purge des trajets muets (prévue) | v0.4 |
 | `trip:<id>` (canal)      | Pub/Sub          | La position, à chaque point reçu                     | —                               | Enregistrement d'une position  | Suivi en direct              | v0.4    |
-| `drivers:rating`         | `ZSET`           | Conducteurs classés par note moyenne                 | Aucune (reconstruite)           | Consommateur, sur `review.created` | Classement (si retenu)   | v0.4    |
+| `drivers:rating`         | `ZSET`           | Conducteurs classés par note moyenne                 | Aucune (reconstruite)           | Consommateur, sur `review.created` (**non livré**) | Classement (si retenu)   | v0.4    |
 
 - `login:attempts:<ip>` seul ne suffit pas : derrière un proxy, tous les clients partagent une IP, et une attaque répartie
   sur plusieurs IP n'est jamais comptée. D'où un second compteur, par e-mail saisi.
-- `<email_hmac>` : HMAC-SHA256 de l'e-mail normalisé (minuscules, espaces retirés), avec un secret serveur à ajouter à
-  `.env.example` quand la connexion sera codée. L'e-mail n'apparaît donc jamais dans un nom de clé, et une empreinte ne
+- `<email_hmac>` : HMAC-SHA256 de l'e-mail normalisé (minuscules, espaces retirés), avec le secret serveur
+  `LOGIN_EMAIL_HMAC_SECRET` (`.env.example`). L'e-mail n'apparaît donc jamais dans un nom de clé, et une empreinte ne
   se retrouve pas en essayant des e-mails connus sans le secret.
+- Les deux compteurs montent à **chaque tentative, réussie ou non**, et la connexion est refusée (429) dès que l'un
+  dépasse 10 (la 11e tentative). Après un mot de passe valide, seul le compteur de l'e-mail est remis à zéro (`DEL`),
+  pour qu'un compte légitime ne reste pas bloqué : celui de l'IP continue. ([securite/jwt.md](../securite/jwt.md) parle
+  de connexions « ratées » : à aligner par le pôle API, le code compte tout.)
 - Ce compteur est incrémenté **que l'e-mail corresponde à un compte ou non**, avant la lecture Q2 de
   [requetes.md](requetes.md). Sinon, seuls les e-mails inscrits finiraient bloqués (429) et un attaquant saurait lesquels
   existent. Pour la même raison, e-mail inconnu et mauvais mot de passe donnent la même réponse 401.
@@ -71,16 +75,19 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   la recherche Q11 ([mongodb.md](mongodb.md#la-recherche-q11-q12)). Pas d'invalidation à l'écriture d'un trajet : une
   réponse a au plus 60 s de retard. Redis en panne : la recherche se fait sans cache, jamais refusée pour lui.
 - `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture. C'est la
-  distance parcourue **le long de l'itinéraire** (`trip_routes`, Q27 de [requetes.md](requetes.md)) divisée par sa
-  longueur. La recherche part de la progression précédente : un itinéraire qui repasse au même endroit (aller-retour,
-  croisement) ne fait ni reculer ni sauter la progression, et un écart sur le côté de la route non plus.
-- Le canal `trip:<id>` ne sert que si le suivi par flux est retenu (« Suivi de position », [AGENTS.md](../../AGENTS.md) §7) ;
-  avec une interrogation régulière, l'API lit seulement `{trip:<id>}:pos`.
-- `drivers:rating` est facultatif : il n'existe que si un classement des conducteurs est ajouté au contrat d'API.
+  distance parcourue **le long de l'itinéraire** divisée par sa longueur. **Aujourd'hui l'itinéraire est la ligne
+  droite** départ-arrivée (`position.service.js`, raccourci assumé) : la table `trip_routes` (Q27 de
+  [requetes.md](requetes.md)) n'existe pas encore. La recherche part de la progression précédente : un itinéraire qui
+  repasse au même endroit (aller-retour, croisement) ne fait ni reculer ni sauter la progression, et un écart sur le
+  côté de la route non plus.
+- Le canal `trip:<id>` sert au flux `GET /trips/:id/positions/stream`, codé et monté. Le choix entre flux et
+  interrogation régulière reste inscrit à « Suivi de position » ([AGENTS.md](../../AGENTS.md) §7) : l'équipe doit le
+  trancher ; avec une interrogation, l'API lirait seulement `{trip:<id>}:pos`.
+- `drivers:rating` est facultatif et **non livré** : aucun code ne l'écrit ni ne le lit ; il n'existera que si un
+  classement des conducteurs est ajouté au contrat d'API.
 - `jwt:revoked:<jti>` utilise le claim `jti` du jeton d'accès. Sa durée de vie s'arrête à l'expiration du jeton
   (`SET … EXAT <exp>`) : au-delà, le jeton est refusé de toute façon.
-- Redis ne répond pas : la connexion, le renouvellement, la déconnexion et les routes derrière `authenticate` répondent
-  503, jamais acceptées par défaut ([securite/jwt.md](../securite/jwt.md)).
+- Redis ne répond pas : voir « Si Redis est en panne » plus bas.
 
 ## Utiliser le client dans l'API
 
@@ -118,8 +125,8 @@ await subscriber.unsubscribe(`trip:${tripId}`, onPosition);
 ## Commandes types
 
 Une position reçue, après l'écriture dans Cassandra : **un seul aller-retour**, un script Lua (`EVAL`) appliqué d'un
-bloc. Il ne fait rien si `trips:live:seen` a déjà une position plus récente ou de la même seconde pour ce trajet : deux
-lots traités en parallèle, ou un lot rejoué, ne remettent jamais un point plus ancien. Sinon :
+bloc. Il ne fait rien si `trips:live:seen` a déjà une position plus récente ou de la même milliseconde pour ce trajet :
+deux lots traités en parallèle, ou un lot rejoué, ne remettent jamais un point plus ancien. Sinon :
 
 ```text
 HSET {trip:42}:pos lat 45.8336 lon 1.2611 speed 87 ts 2026-12-18T17:42:05Z progress 0.37
@@ -129,9 +136,11 @@ ZADD trips:live:seen 1797615725000 trip:42
 PUBLISH trip:42 {"lat":45.8336,"lon":1.2611,"speed":87,"ts":"2026-12-18T17:42:05Z","progress":0.37}
 ```
 
-Un trajet qui n'envoie plus rien (simulateur arrêté, conducteur sans réseau) : chaque minute, l'API retire de
-`trips:live` et de `trips:live:seen` les membres dont la dernière position date de plus de 10 minutes
+Un trajet qui n'envoie plus rien (simulateur arrêté, conducteur sans réseau) : **prévu**, l'API retirerait chaque minute
+de `trips:live` et de `trips:live:seen` les membres dont la dernière position date de plus de 10 minutes
 (`ZRANGE trips:live:seen -inf <maintenant − 600 s> BYSCORE`, puis `ZREM` dans les deux, dans un même script).
+`positionModel.purgeStale()` et `removeFromLive()` existent mais **aucun code ne les appelle** : tant que le pôle API ne
+les branche pas, ces deux clés ne se vident pas (elles n'ont pas de durée de vie, contrairement à la règle du haut).
 
 Une tentative de connexion (le compteur démarre à la première, la durée de vie n'est posée qu'une fois), par IP puis par
 e-mail saisi :
@@ -212,8 +221,8 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
   écrite »). La compensation de Q13 publie un `booking.cancelled` pour une réservation qui n'a jamais eu de
   `booking.created` : un consommateur autre que `trip-indexer` (notifications, par exemple) ne doit pas y voir une
   annulation par le passager. La copie `trips_search` garde la `version` de chaque trajet et l'applique ainsi
-  ([mongodb.md](mongodb.md), « Le consommateur trip-indexer »). Ce qui reste à faire : la reconstruction (issue #19)
-  recopie `version` depuis `trips`, sinon le premier événement suivant n'a rien à quoi se comparer.
+  ([mongodb.md](mongodb.md), « Le consommateur trip-indexer »). La reconstruction (issue #19) recopie `version`
+  depuis `trips`, sinon le premier événement suivant n'aurait rien à quoi se comparer.
 - **Ordre des avis** : `review.created` n'a pas de `version`. `ratingCount` ne fait qu'augmenter (un avis n'est jamais
   supprimé) et sert de repère : le consommateur ignore un `review.created` dont le `ratingCount` est inférieur ou égal à
   celui déjà appliqué pour ce conducteur. Cela suppose que la moyenne et le nombre d'avis soient écrits ensemble.
@@ -224,9 +233,16 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
 - **`occurredAt`** est l'instant de l'écriture (`Date` ou ISO 8601 complet avec fuseau, envoyé avec millisecondes). Il
   est **informatif** : il ne sert pas à ordonner, car l'horloge de l'API ne suit pas l'ordre des transactions légères.
 
-**Publication** : toute écriture Cassandra sur un trajet, une réservation ou un avis passe par
+**Publication** : une écriture Cassandra sur un trajet, une réservation ou un avis passe par
 `writeThenPublish(type, write, toEvent)` (`backend/utils/writeThenPublish.js`), qui publie avec `tripEventModel`
 (`backend/models/tripEvent.model.js`) seulement après la réussite de l'écriture.
+
+**État de la livraison** (`develop`, 09/12/2026) : seuls `booking.created` et `booking.cancelled` sont publiés
+(`booking.service.js`). Le tableau ci-dessus est le contrat ; les autres types sont **prévus** et attendent leur route :
+`trip.created` (`POST /trips` n'appelle pas `writeThenPublish`, un trajet publié par l'API n'arrive donc dans
+`trips_search` qu'après une reconstruction), `trip.updated` et `trip.deleted` (pas de `PUT` ni de `DELETE` sur les
+trajets), `review.created` (routes d'avis en cours de relecture, PR #113 et #115). Le consommateur, lui, accepte déjà
+les six types.
 
 - **Erreur de programmation** : un `type` hors de ce tableau est refusé **avant l'écriture**. Ce qui dépend du résultat de
   l'écriture (`toEvent` qui lève, `id` qui n'est pas un UUID, champ requis manquant, `version` qui n'est pas un entier
@@ -235,20 +251,52 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
   elle-même (par exemple `ALREADY_BOOKED` pour une réservation). Choix assumé : ce cas est un bug, à attraper par le test
   de chaque écriture, alors qu'une panne Redis est un incident normal.
 - **Redis en panne ou trop lent** : l'envoi est refusé tout de suite si le client n'est pas prêt (pas de file d'attente
-  qui grossit pendant une coupure), et borné à 500 ms (`REDIS_TIMEOUT_MS`, comme `withRedis`). Au-delà, ou sur une
-  erreur Redis, la requête reste un succès (Cassandra est la référence ; une erreur ferait réessayer une écriture déjà
-  faite) et l'échec est journalisé. Un événement en retard est écarté par sa `version` ; un événement perdu est
-  rattrapé par le script de reconstruction (issue #19). Cette exception à `backend/AGENTS.md` §3 (comme `forgetUser`)
-  reste à inscrire dans §3 avec l'accord du pôle API.
+  qui grossit pendant une coupure), et borné à 500 ms (constante `REDIS_TIMEOUT_MS`, comme `withRedis`, et non une
+  variable d'environnement). Au-delà, ou sur une erreur Redis, la requête reste un succès (Cassandra est la référence ;
+  une erreur ferait réessayer une écriture déjà faite) et l'échec est journalisé. Un événement en retard est écarté par
+  sa `version` ; un événement perdu est rattrapé par le script de reconstruction (issue #19). Cette exception à
+  `backend/AGENTS.md` §3 (comme `forgetUser`) reste à inscrire dans §3 avec l'accord du pôle API.
 
 **Lecture** : groupe de consommateurs `trip-indexer`, créé une fois au démarrage du consommateur.
 
 ```text
 XGROUP CREATE events:trips trip-indexer $ MKSTREAM
-XREADGROUP GROUP trip-indexer <nom de l'instance> COUNT 100 BLOCK 5000 STREAMS events:trips >
+XREADGROUP GROUP trip-indexer trip-indexer-<nom de la machine> COUNT 100 BLOCK 5000 STREAMS events:trips >
 XACK events:trips trip-indexer <id de l'entrée>
 ```
 
 Un événement n'est acquitté (`XACK`) qu'une fois la copie mise à jour. Au redémarrage, le consommateur retraite d'abord
 ses entrées en attente (`XPENDING`, puis `XREADGROUP … 0`). Un événement perdu (API arrêtée entre l'écriture Cassandra et
 `XADD`) se rattrape avec le script de reconstruction de MongoDB (issue #19).
+
+- **Entrée retirée par `MAXLEN`** avant d'être lue : Redis la renvoie sans contenu, le consommateur la rejette en
+  journal ([mongodb.md](mongodb.md)).
+- **Groupe perdu** (Redis redémarré sans ses données) : le groupe n'est créé qu'au démarrage du consommateur ; en cours
+  de route, `XREADGROUP` répond `NOGROUP` à chaque tour et rien ne le recrée. Relancer le consommateur recrée le groupe,
+  à la fin du Stream : les événements entre-temps se rattrapent par la reconstruction.
+
+## Si Redis est en panne
+
+Principe du code : `withRedis` (`backend/utils/withRedis.js`) borne chaque appel à 500 ms et transforme toute erreur
+Redis en **503**, journalisée `Redis: <message>` (jamais `REDIS_URL`). Chaque fonction choisit d'échouer **fermée**
+(refus 503, jamais d'accès accordé par défaut) ou **ouverte** (la requête réussit sans Redis).
+
+| Fonction | Redis coupé ou plus lent que 500 ms | Choix |
+| --- | --- | --- |
+| Connexion | 503 **avant** de lire le compte (les compteurs de tentatives sont inaccessibles) ; 503 aussi si Redis tombe entre le mot de passe valide et la remise à zéro du compteur | Fermée |
+| Renouvellement, déconnexion | 503. Cas limite : l'ancien refresh est déjà consommé (`GETDEL`) quand Redis tombe : la session est perdue, il faut se reconnecter | Fermée |
+| Routes derrière `authenticate` | 503 : la révocation d'un jeton ne peut pas être lue, il n'est jamais accepté par défaut ([securite/jwt.md](../securite/jwt.md)) | Fermée |
+| Enregistrer une position | 503, y compris avant l'écriture Cassandra (la progression précédente se lit dans Redis) : aucun point n'est gardé pendant la coupure | Fermée |
+| Position actuelle | 503 ; clé expirée (10 min sans point) : 404 `POSITION_NOT_FOUND`. **Pas de repli** sur la dernière ligne de `positions_by_trip` (prévu) | Fermée |
+| Flux de suivi (SSE) | 503 à l'ouverture. Coupure en cours de flux : il reste ouvert (seuls les `: ping` passent), les positions publiées pendant la coupure sont perdues, et node-redis se réabonne tout seul au retour | Fermée, puis silencieuse |
+| Cache de recherche | Lecture comptée comme absente, écriture sautée, journal `Search cache: … skipped` ; jamais de 503 pour le cache. Jusqu'à 500 ms perdues en lecture et 500 ms en écriture par recherche | Ouverte |
+| Publication d'un événement | Écriture Cassandra réussie, échec journalisé, événement perdu jusqu'à la reconstruction (voir plus haut) | Ouverte |
+| Consommateur `trip-indexer` | Journal `trip-indexer: …; pending entries read again in 5000 ms`, pause de 5 s, reprise ; rien n'est acquitté tant que la copie n'est pas à jour | Reprend seul |
+| Mémoire pleine | `noeviction` : les écritures échouent (503), les lectures continuent | Fermée |
+| Perte des données (redémarrage sans persistance) | Les clés `jwt:*` disparaissent (tout le monde est déconnecté, les jetons révoqués redeviennent valides jusqu'à leur expiration), les autres se reconstruisent ([securite.md](securite.md)) | |
+
+- **Redis absent au démarrage de l'API** : l'API démarre quand même, mais le client ne retente jamais la première
+  connexion (`backend/config/redis.js`) : tout reste en 503 jusqu'au redémarrage de l'API. Cela ne vaut que pour la
+  première connexion : une coupure ensuite se rattrape seule (reconnexion toutes les 200 ms, jusqu'à 5 s).
+- **Limite de flux** : les 5 flux par personne sont comptés dans la mémoire du processus (`streamGuard.js`), pas dans
+  Redis : chaque instance de l'API a son propre compte.

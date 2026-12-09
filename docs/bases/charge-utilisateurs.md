@@ -27,9 +27,9 @@ Les utilisateurs démarrent étalés sur un temps de réflexion, pas tous à la 
   **sans mot de passe** : aucune connexion n'est possible avec ces comptes) et 120 trajets sur 4 axes et 3 jours, entre
   des villes réservées au test (`Test-Alpha`, `Test-Bravo`…), de **5 000 places** chacun (au-delà du maximum de l'API,
   8, exprès : le scénario ne remplit jamais un trajet). Ids fixes, donc rejouable : le script retire d'abord ce qu'un
-  passage interrompu a laissé (dans la limite des `--trips` et `--steps` du passage en cours : après un arrêt brutal,
-  relancer avec les mêmes options), puis charge tout. Les recherches ne peuvent trouver que ces trajets, et le script ne
-  réserve que des trajets du test : les trajets de démo ou d'un développeur ne sont jamais remplis.
+  passage interrompu a laissé (voir « Nettoyage »), puis charge tout. Les recherches ne peuvent
+  trouver que ces trajets, et le script ne réserve que des trajets du test : les trajets de démo ou d'un développeur ne
+  sont jamais remplis.
 - **Course aux dernières places** : à la fin, 300 utilisateurs réservent au même instant un trajet de 5 places. Le
   script lit ensuite `trips.seats_left` (en `SERIAL`) et `bookings_by_trip` et exige : `seats_left` jamais négatif,
   jamais plus de places réservées que de places, `seats_left` + places réservées = places du trajet, aucune réservation
@@ -38,7 +38,14 @@ Les utilisateurs démarrent étalés sur un temps de réflexion, pas tous à la 
   utilisateurs, des trajets, de leurs copies, de leurs réservations et de leurs documents `trips_search`. Les événements
   publiés dans le flux Redis `events:trips` restent (le flux est borné). **Bases de développement uniquement** : le
   script écrit des milliers de lignes et de réservations, et les suppressions laissent des *tombstones* pendant
-  `gc_grace_seconds`.
+  `gc_grace_seconds`. **Après un arrêt brutal ou un second Ctrl+C**, le passage suivant retire ce qui reste : avant
+  toute écriture, un passage note dans Redis (`load-users:max`) le plus grand nombre d'utilisateurs et de trajets qu'il
+  peut laisser, et le balayage remonte jusqu'à ce repère, trou d'ids compris (un nettoyage coupé laisse les ids hauts
+  derrière des ids bas déjà supprimés), puis continue tant qu'il trouve des lignes, au cas où Redis aurait perdu la clé.
+  Le repère n'est retiré que si tout a été supprimé ; une suppression en échec est écrite sur la sortie d'erreur et le
+  laisse. Les recherches Q11 mises en cache le sont sous le préfixe `load-search:` (jamais `search:*`, les clés de
+  l'API), vidé au début et à la fin : sans cela, 60 s de cache nomment des trajets supprimés et le passage suivant
+  échoue sur « Trip not found ».
 - **Code de sortie** : 1 si une requête échoue **jusqu'à 1 000 utilisateurs** (la cible), si la course montre un
   problème, si une visite s'arrête sur une exception, ou si le nettoyage est incomplet ; 130 après un Ctrl+C. Au-delà de
   1 000, les erreurs sont ce que le test cherche (la limite) et n'échouent pas le passage.

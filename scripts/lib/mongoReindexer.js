@@ -13,17 +13,34 @@ export const PAGE_SIZE = 500;
 // Same columns as the seeder (TRIP_COLUMNS): a column toSearchDocument starts reading cannot be forgotten here.
 const SELECT_ALL_TRIPS = `SELECT ${TRIP_COLUMNS.join(", ")} FROM trips`;
 const SELECT_DRIVER = "SELECT first_name FROM users WHERE user_id = ?";
+// Q19, driver rating only: the one trips_search shows (docs/bases/cassandra.md, "Une note par rôle").
+const SELECT_RATING = "SELECT rating_sum, rating_count FROM user_rating WHERE user_id = ? AND role = ?";
 
 /** Duplicate key: the upsert found no copy to replace and could not insert one, the copy is newer or deleted. */
 const DUPLICATE_KEY = 11000;
 
+/** A counter column comes back as a Long, or null when it was never incremented. */
+const counter = (value) => (value == null ? 0 : value.toNumber());
+
+/**
+ * Average rating, rounded to 2 decimals; null without a review. A copy of average in backend/services/review.service.js
+ * (the value review.created carries), to change with it.
+ */
+export function average(sum, count) {
+    return count === 0 ? null : Math.round((sum / count) * 100) / 100;
+}
+
 /**
  * Search document of a row, with `version` (trips.version) when Cassandra has one. A trip never written by a
- * lightweight transaction has none, and counts as 0, as for the consumer.
+ * lightweight transaction has none, and counts as 0, as for the consumer. The driver rating comes from user_rating
+ * (role driver), as review.created carries it.
+ * @param {object} row
+ * @param {{ name: string, rating: number | null, ratingCount: number }} driver
  */
-function searchDocument(row, driverName) {
-    const doc = toSearchDocument(row, driverName);
-    return row.version === null || row.version === undefined ? doc : { ...doc, version: row.version };
+function searchDocument(row, { name, rating, ratingCount }) {
+    const doc = toSearchDocument(row, name);
+    const withRating = { ...doc, driver: { ...doc.driver, rating, ratingCount } };
+    return row.version === null || row.version === undefined ? withRating : { ...withRating, version: row.version };
 }
 
 /**
@@ -32,8 +49,8 @@ function searchDocument(row, driverName) {
  * backend/models/tripSearch.model.js, to change with them (importing the backend model would bring backend/config and
  * its dependencies into scripts/). The copy is replaced only when it is not newer and
  * not deleted, created when missing; otherwise the upsert fails on the duplicate _id and the copy stays. The driver
- * rating of the copy is kept when it counts more reviews of the same driver, since Cassandra does not hold it. Values
- * go through $literal, so that a text starting with `$` is never read as a field path.
+ * rating of the copy is kept when it counts more reviews of the same driver: a review.created applied after the read of
+ * user_rating. Values go through $literal, so that a text starting with `$` is never read as a field path.
  */
 function conditionalReplace(doc) {
     const version = doc.version ?? 0;
@@ -65,16 +82,25 @@ function conditionalReplace(doc) {
  *   now?: () => Date }} deps Cassandra client and MongoDB trips_search collection; replaced in tests
  */
 export function createMongoReindexer({ client, collection, now = () => new Date() }) {
-    const driverNames = new Map();
+    const drivers = new Map();
 
-    /** First name of a driver, read once per driver; null when the profile is missing or has no first name. */
-    async function driverName(driverId) {
+    /**
+     * First name and driver rating of a driver, read once per driver; null when the profile is missing or has no first
+     * name (the rating is then not read).
+     * @returns {Promise<{ name: string, rating: number | null, ratingCount: number } | null>}
+     */
+    async function readDriver(driverId) {
+        const name = (await client.execute(SELECT_DRIVER, [driverId], QUORUM)).first()?.first_name;
+        if (!name) return null;
+        const row = (await client.execute(SELECT_RATING, [driverId, "driver"], QUORUM)).first();
+        const ratingCount = counter(row?.rating_count);
+        return { name, rating: average(counter(row?.rating_sum), ratingCount), ratingCount };
+    }
+
+    async function driver(driverId) {
         const key = driverId.toString();
-        if (!driverNames.has(key)) {
-            const row = (await client.execute(SELECT_DRIVER, [driverId], QUORUM)).first();
-            driverNames.set(key, row?.first_name || null);
-        }
-        return driverNames.get(key);
+        if (!drivers.has(key)) drivers.set(key, await readDriver(driverId));
+        return drivers.get(key);
     }
 
     /** Pages of the trips table, until the driver returns no page state. */
@@ -111,8 +137,8 @@ export function createMongoReindexer({ client, collection, now = () => new Date(
         const rejected = [];
         const documents = [];
         for (const row of rows) {
-            const name = await driverName(row.driver_id);
-            if (name) documents.push(searchDocument(row, name));
+            const profile = await driver(row.driver_id);
+            if (profile) documents.push(searchDocument(row, profile));
             else
                 rejected.push({ tripId: row.trip_id.toString(), reason: `driver ${row.driver_id} has no first name in users` });
         }

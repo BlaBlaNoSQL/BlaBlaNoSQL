@@ -148,6 +148,47 @@ CREATE TABLE IF NOT EXISTS blablanosql.positions_by_trip (
 ) WITH CLUSTERING ORDER BY (ts ASC)
   AND compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'DAYS', 'compaction_window_size': 1};
 
+-- Q17: reviews of a trip. One review per author, target and trip: Q17 claims the row with
+-- IF NOT EXISTS, so an author cannot rate the same person twice for the same trip.
+-- author_role: 'driver' or 'passenger', the role of the author on this trip.
+CREATE TABLE IF NOT EXISTS blablanosql.reviews_by_trip (
+  trip_id uuid,
+  author_id uuid,
+  target_id uuid,
+  review_id uuid,
+  author_role text,
+  rating int,
+  comment text,
+  created_at timestamp,
+  PRIMARY KEY (trip_id, author_id, target_id)
+);
+
+-- Q18: reviews received by a user, most recent first. A plain write, idempotent: written
+-- after the claim of Q17 succeeded.
+CREATE TABLE IF NOT EXISTS blablanosql.reviews_by_user (
+  target_user_id uuid,
+  created_at timestamp,
+  review_id uuid,
+  trip_id uuid,
+  author_id uuid,
+  author_role text,
+  rating int,
+  comment text,
+  PRIMARY KEY (target_user_id, created_at, review_id)
+) WITH CLUSTERING ORDER BY (created_at DESC, review_id ASC);
+
+-- Q19: average rating of a user in one role (driver or passenger: a rating received as a passenger
+-- must not lower the driver rating shown in search). Counters, incremented without a prior read.
+-- An increment is not idempotent: it is never sent twice (it would count twice). A counter cannot be set
+-- to a value: a drift is fixed by adding the gap (docs/bases/cassandra.md, issue #122).
+CREATE TABLE IF NOT EXISTS blablanosql.user_rating (
+  user_id uuid,
+  role text,
+  rating_sum counter,
+  rating_count counter,
+  PRIMARY KEY (user_id, role)
+);
+
 -- Columns added after the first version of a table: CREATE TABLE IF NOT EXISTS leaves an
 -- existing table unchanged, so they are added here too, for databases created before.
 -- status: 'active' or 'banned', read at login (docs/securite/jwt.md).

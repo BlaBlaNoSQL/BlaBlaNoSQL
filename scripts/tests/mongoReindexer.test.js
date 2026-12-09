@@ -2,10 +2,10 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { buildDemoTrips } from "../lib/demoTrips.js";
-import { createMongoReindexer, PAGE_SIZE } from "../lib/mongoReindexer.js";
+import { average, createMongoReindexer, PAGE_SIZE } from "../lib/mongoReindexer.js";
 import { toSearchDocument } from "../lib/tripSeeder.js";
 
-const { BigDecimal, consistencies, Uuid } = cassandra.types;
+const { BigDecimal, consistencies, Long, Uuid } = cassandra.types;
 
 const [first, second, third] = buildDemoTrips(new Date("2026-12-09T13:30:00Z"));
 
@@ -18,16 +18,26 @@ const storedRow = (trip) => ({
 });
 
 /**
- * Fake Cassandra client: the trips table answers page after page, users answers the first name of `names`.
+ * Fake Cassandra client: the trips table answers page after page, users answers the first name of `names`,
+ * user_rating the counters of `ratings` (as Long, like the driver).
  * @param {object[][]} pages Rows of each page
  * @param {Record<string, string | null>} names First name per driver id; absent means no users row
+ * @param {Record<string, { sum: number, count: number }>} ratings Driver counters per driver id; absent means no row
  */
-function fakeClient(pages, names = {}) {
+function fakeClient(pages, names = {}, ratings = {}) {
     return {
         execute: mock.fn(async (query, params, options) => {
             if (query.startsWith("SELECT first_name")) {
                 const id = params[0].toString();
                 const rows = id in names ? [{ first_name: names[id] }] : [];
+                return { rows, first: () => rows[0] ?? null };
+            }
+            if (query.includes("FROM user_rating")) {
+                const id = params[0].toString();
+                const rating = ratings[id];
+                const rows = rating
+                    ? [{ rating_sum: Long.fromNumber(rating.sum), rating_count: Long.fromNumber(rating.count) }]
+                    : [];
                 return { rows, first: () => rows[0] ?? null };
             }
             const index = options.pageState ?? 0;
@@ -232,6 +242,70 @@ describe("mongoReindexer", () => {
         const driverReads = client.execute.mock.calls.filter((c) => c.arguments[0].startsWith("SELECT first_name"));
         assert.equal(driverReads.length, 1);
         assert.deepEqual(driverReads[0].arguments[2], { prepare: true, consistency: consistencies.localQuorum });
+    });
+
+    it("copies the driver rating of user_rating (role driver), read once per driver", async () => {
+        const sameDriver = { ...second, driver_id: first.driver_id };
+        const ratings = { [first.driver_id]: { sum: 14, count: 3 } };
+        const client = fakeClient([[storedRow(first), storedRow(sameDriver)]], allNames, ratings);
+        const collection = fakeCollection();
+
+        await reindexer(client, collection).reindex();
+
+        assert.deepEqual(
+            writtenDocuments(collection).map((doc) => doc.driver),
+            [
+                { id: first.driver_id, name: "Dominique", rating: 4.67, ratingCount: 3 },
+                { id: first.driver_id, name: "Dominique", rating: 4.67, ratingCount: 3 },
+            ],
+        );
+        const ratingReads = client.execute.mock.calls.filter((c) => c.arguments[0].includes("FROM user_rating"));
+        assert.equal(ratingReads.length, 1);
+        const [query, params, options] = ratingReads[0].arguments;
+        assert.match(query, /WHERE user_id = \? AND role = \?$/);
+        assert.equal(params[0].toString(), first.driver_id);
+        assert.equal(params[1], "driver");
+        assert.deepEqual(options, { prepare: true, consistency: consistencies.localQuorum });
+    });
+
+    it("writes rating null and ratingCount 0 for a driver without a user_rating row", async () => {
+        const client = fakeClient([[storedRow(first)]], allNames);
+        const collection = fakeCollection();
+
+        await reindexer(client, collection).reindex();
+
+        const [doc] = writtenDocuments(collection);
+        assert.equal(doc.driver.rating, null);
+        assert.equal(doc.driver.ratingCount, 0);
+    });
+
+    it("compares the copy rating with the count read in Cassandra, to keep a newer review.created", async () => {
+        const ratings = { [first.driver_id]: { sum: 9, count: 2 } };
+        const client = fakeClient([[storedRow(first)]], allNames, ratings);
+        const collection = fakeCollection();
+
+        await reindexer(client, collection).reindex();
+
+        const [operation] = collection.bulkWrite.mock.calls[0].arguments[0];
+        const driver = operation.updateOne.update[0].$replaceWith.$mergeObjects[1].driver.$mergeObjects;
+        assert.deepEqual(driver[0], { $literal: { id: first.driver_id, name: "Dominique", rating: 4.5, ratingCount: 2 } });
+        assert.deepEqual(driver[1].$cond.if.$and[1], { $gt: ["$driver.ratingCount", { $literal: 2 }] });
+    });
+
+    it("does not read the rating of a driver without a first name", async () => {
+        const client = fakeClient([[storedRow(first)]], {});
+
+        await reindexer(client, fakeCollection()).reindex();
+
+        const ratingReads = client.execute.mock.calls.filter((c) => c.arguments[0].includes("FROM user_rating"));
+        assert.equal(ratingReads.length, 0);
+    });
+
+    it("averages like review.created: 2 decimals, null without a review", () => {
+        assert.equal(average(0, 0), null);
+        assert.equal(average(5, 1), 5);
+        assert.equal(average(17, 5), 3.4);
+        assert.equal(average(14, 3), 4.67);
     });
 
     it("empties the collection when Cassandra holds no trip", async () => {
