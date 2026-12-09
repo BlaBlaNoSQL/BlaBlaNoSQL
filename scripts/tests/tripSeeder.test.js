@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { buildDemoTrips, DRIVERS, tripId } from "../lib/demoTrips.js";
 import { copyStatements, INSERT_TRIP_IF_ABSENT } from "../../backend/models/tripStatements.js";
+import { parisDay } from "../../backend/utils/tripKeys.js";
 import { createTripSeeder, toSearchDocument } from "../lib/tripSeeder.js";
 
-const { BigDecimal, consistencies, Uuid } = cassandra.types;
+const { BigDecimal, consistencies, LocalDate, Uuid } = cassandra.types;
 
 const NOW = new Date("2026-12-09T13:30:00Z");
 const [first] = buildDemoTrips(NOW);
@@ -111,12 +112,9 @@ describe("tripSeeder", () => {
 
             assert.equal(client.execute.mock.calls[0].arguments[0], INSERT_TRIP_IF_ABSENT);
             const [statements] = client.batch.mock.calls[0].arguments;
-            const expected = copyStatements(row, statements[0].params[2]);
-            assert.deepEqual(
-                statements.map((st) => st.query),
-                expected.map((st) => st.query),
-            );
-            assert.deepEqual(statements[1].params, expected[1].params);
+            // Day of the partition computed here, independently of the loader: the Paris day of the departure
+            const expected = copyStatements(row, LocalDate.fromString(parisDay(row.departure_time)));
+            assert.deepEqual(statements, expected);
         });
 
         it("keeps a trip already there and rewrites the copies from what is stored, not from the new dates", async () => {
