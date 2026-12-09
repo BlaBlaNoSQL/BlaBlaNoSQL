@@ -99,6 +99,13 @@ rechargement de la page les efface, et déconnecte aussi (le jeton n'existe qu'e
 `VITE_USE_MOCK_AUTH=true`. Les écarts du contrat encore à régler avec le pôle API sont listés en tête de
 `src/services/trips.service.js`.
 
+**Avis et suivi simulés (v0.4)** : la même variable fait aussi répondre `src/services/reviews.mock.js` (avis et note
+moyenne) et `src/services/positions.mock.js` (position, historique et flux en direct). Le compte de Camille a un trajet
+Limoges → Bordeaux en cours, parti 55 minutes avant le lancement, qui avance vite pour la démonstration (arrivée en
+4 minutes environ), et des trajets passés à évaluer. Le flux simulé se ferme après 15 positions pour montrer la
+reconnexion. Thomas peut évaluer ses passagers sur la fiche d'un trajet terminé. Les écarts du contrat sont listés en tête
+de `reviews.service.js` et de `positions.service.js`.
+
 ## Structure
 
 ```
@@ -107,11 +114,12 @@ frontend/src/
 ├── App.jsx           Les routes, rangées par mise en page
 ├── routes.js         Chemins des écrans (en français : on les lit dans la barre d'adresse)
 ├── config.js         Nom affiché de l'application (APP_NAME)
-├── pages/            Un écran par fichier (HomePage, LoginPage, RegisterPage, ProfilePage)
-├── components/       Composants réutilisables (Navbar, Footer, PageTitle, ApiStatus, TextField, RequireAuth…)
+├── tripStatus.js     Où en est un trajet (à venir, en route, terminé), pour les écrans
+├── pages/            Un écran par fichier (accueil, recherche, fiche et suivi d'un trajet, mes trajets, profil…)
+├── components/       Composants réutilisables (Navbar, PageTitle, TextField, RatingSummary, ReviewForm, TripMap…)
 ├── layouts/          Mises en page : PublicLayout (lien d'évitement, navigation, pied de page), AuthLayout (connexion, inscription)
-├── services/         Seul endroit qui parle HTTP : apiClient.js, puis un fichier par domaine (health.service.js, auth.service.js)
-├── hooks/            Hooks personnalisés (useHealth, useAuth, useFormSubmit, useFocusOnNavigation)
+├── services/         Seul endroit qui parle HTTP : apiClient.js, sse.js (flux), puis un fichier par domaine (auth, trips, reviews, positions)
+├── hooks/            Hooks personnalisés (useAuth, useApiData, useFormSubmit, useReviews, useTripTracking…)
 ├── contexts/         Contexte d'authentification (AuthContext, AuthProvider : utilisateur, jeton en mémoire)
 └── assets/           Logo, icônes, illustrations ; styles/tokens.css (couleurs, espacements) et styles/global.css
 ```
@@ -140,5 +148,7 @@ Pour un appel à l'API :
 
 - Le JWT est transmis dans l'en-tête `Authorization: Bearer` par la couche `services/`.
 - Routes protégées selon le rôle (voir [../docs/securite/jwt.md](../docs/securite/jwt.md)).
-- Le suivi de position interroge l'API à intervalle régulier (ou WebSocket, à décider).
+- Le suivi en direct lit le flux SSE `GET /trips/:id/positions/stream` avec `fetch` (choix du pôle React, 09/12/2026) :
+  `EventSource` ne peut pas envoyer l'en-tête `Authorization`. Le flux est découpé par `services/sse.js` ; en cas de
+  coupure, le front se reconnecte après le délai `retry` du serveur et relit la position courante.
 - Responsables : pôle React ([équipe](../README.md#équipe-et-rôles)).
