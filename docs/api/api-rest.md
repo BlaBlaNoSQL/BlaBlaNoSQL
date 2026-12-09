@@ -75,7 +75,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | DELETE | /trips/:id | conducteur (propriétaire), admin | Supprimer un trajet |
 | GET | /users/me/trips | conducteur | Mes trajets publiés |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
@@ -85,15 +85,18 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/reque
 | DELETE /trips/:id | Paramètre d'URL `id` (UUID) | 204 (aucun corps) | 400, 401, 403 (ni propriétaire ni admin), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /users/me/trips | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status }], pagination }` triés par `departureTime DESC` | 400, 401, 403, 503 |
 
-- Validation : `city` (1 à 100 caractères), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84), `departureTime` en
-  ISO 8601 UTC (dans le futur à la publication), `price` nombre ≥ 0 (converti depuis `BigDecimal` Cassandra),
-  `seatsTotal` entier ≥ 1 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens,
-  `options.luggage` parmi `small`, `medium`, `large`. Les champs inconnus sont ignorés.
+- Validation : `city` (1 à 100 caractères, au moins une lettre latine ou un chiffre), ville d'arrivée différente de la
+  ville de départ (comparées sur leur clé normalisée), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84),
+  `departureTime` en ISO 8601 UTC, date et heure qui existent (`2099-02-30` refusé), dans le futur à la publication,
+  `price` nombre de 0 à 1000 avec au plus 2 décimales (converti depuis `BigDecimal` Cassandra), `seatsTotal` entier de 1
+  à 8 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens, `options.luggage` parmi
+  `small`, `medium`, `large`. Les champs inconnus sont ignorés.
 - Valeurs proposées pour `status` : `planned`, `in_progress`, `done`, `cancelled` (voir
   [bases/cassandra.md](../bases/cassandra.md) et [bases/mongodb.md](../bases/mongodb.md), liste définitive à confirmer
   entre le pôle API et le pôle BDD).
-- Écart connu avec le model factice `backend/models/trip.model.js` (v0.1) : celui-ci utilise `from`, `to` et
-  `departureAt` ; il sera aligné sur ce contrat lors du passage à Cassandra en v0.3.
+- Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
+  Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
+  `GET /users/me/trips` restent à faire.
 
 ## Réservations
 
@@ -124,7 +127,7 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/req
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
 | GET | /trips/nearby | public | Trajets au départ d'un point (points de départ seulement) : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Paramètres de requête (`query`) | Réponse | Erreurs |
 |---|---|---|---|
@@ -134,6 +137,14 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/req
 - Service nominal sur MongoDB `trips_search` (cache Redis 60 s pour `/trips/search`). Si MongoDB est indisponible,
   `/trips/search` peut basculer en mode dégradé sur Cassandra `trips_by_route_date` (Q10, sur `from` + `to` + `date`
   uniquement, sans note conducteur). `/trips/nearby` renvoie 503 si MongoDB est indisponible.
+- **État actuel (v0.3, en attendant MongoDB)** : `/trips/search` est servie seulement par la recherche de repli
+  Cassandra (Q10). Paramètres acceptés : `from`, `to`, `date` (obligatoires), `priceMax`, `seatsMin`, `sort`
+  (`departureTime` par défaut, ou `price`). `minRating`, `pets`, `smoking`, `luggage` et `sort=rating` répondent 400
+  (« Not supported yet ») au lieu d'être ignorés en silence. Chaque résultat est complété par une lecture de `trips`
+  (Q7, 50 lectures au plus) : la réponse suit le contrat ci-dessus (`origin` et `destination` avec `lat` et `lon`,
+  `seatsTotal`, `status`, `options`), sauf `driver`, réduit à `{ id }` (ni nom ni note pour l'instant). Seuls les
+  trajets `planned` et pas encore partis sont renvoyés. Pas de `pagination` (à décider, AGENTS.md §7) : au plus
+  50 trajets. `/trips/nearby` n'est pas implémentée.
 
 ## Avis
 
