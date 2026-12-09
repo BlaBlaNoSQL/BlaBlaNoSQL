@@ -64,7 +64,12 @@ Pourquoi Redis et ce qu'il porte : [seconde-base.md](seconde-base.md) et
   `jti`, on ne saurait pas les retrouver par `user_id`. Elle dure 7 jours, la vie d'un refresh token : au-delà, tout
   jeton émis avant la révocation a expiré de lui-même.
 - `<hash>` : empreinte SHA-256 des critères de recherche normalisés (clés triées, valeurs vides retirées), pour que deux
-  recherches identiques partagent la même entrée.
+  recherches identiques partagent la même entrée. Les villes y entrent telles qu'envoyées à MongoDB, sans espaces
+  autour et en minuscules (« Limoges » et « limoges » partagent l'entrée), la limite une fois bornée. Jamais par
+  `cityKey`, qui retire les lettres non latines : « Paris Αθήνα » partagerait l'entrée de « Paris » sans donner les
+  mêmes trajets. Code : `backend/models/searchCache.model.js`, utilisé par
+  la recherche Q11 ([mongodb.md](mongodb.md#la-recherche-q11-q12)). Pas d'invalidation à l'écriture d'un trajet : une
+  réponse a au plus 60 s de retard. Redis en panne : la recherche se fait sans cache, jamais refusée pour lui.
 - `progress` : nombre entre `0` et `1`, calculé **une fois** à l'écriture de la position, jamais à la lecture. C'est la
   distance parcourue **le long de l'itinéraire** (`trip_routes`, Q27 de [requetes.md](requetes.md)) divisée par sa
   longueur. La recherche part de la progression précédente : un itinéraire qui repasse au même endroit (aller-retour,

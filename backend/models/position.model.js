@@ -55,7 +55,7 @@ export function createPositionModel(getClient, now = () => Date.now(), getSubscr
          * Stores the latest position, refreshes its expiry, moves the trip on the live map and publishes the point,
          * in one round trip, unless a newer position of the trip is already stored.
          * @param {string} tripId
-         * @param {{ lat: number, lon: number, speed: number, ts: string, progress: number }} position `ts` in ISO 8601
+         * @param {{ lat: number, lon: number, speed: number | null, ts: string, progress: number }} position `ts` in ISO 8601
          * @returns {Promise<boolean>} false when the position was older than the stored one and was ignored
          */
         async save(tripId, position) {
@@ -96,7 +96,7 @@ export function createPositionModel(getClient, now = () => Date.now(), getSubscr
         /**
          * Reads the latest position (Q21, Q23).
          * @param {string} tripId
-         * @returns {Promise<{ lat: number, lon: number, speed: number, ts: string, progress: number } | null>} null once
+         * @returns {Promise<{ lat: number, lon: number, speed: number | null, ts: string, progress: number } | null>} null once
          *   the key has expired: the caller then reads the last row of positions_by_trip
          */
         async findCurrent(tripId) {
@@ -105,7 +105,8 @@ export function createPositionModel(getClient, now = () => Date.now(), getSubscr
             return {
                 lat: Number(hash.lat),
                 lon: Number(hash.lon),
-                speed: Number(hash.speed),
+                // save() writes String(null) when no speed was given
+                speed: hash.speed === "null" ? null : Number(hash.speed),
                 ts: hash.ts,
                 progress: Number(hash.progress),
             };

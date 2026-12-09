@@ -3,10 +3,11 @@
 //
 //   npm run reindex:mongo -- --yes    (from scripts/)
 //
-// Writes one document per trip of Cassandra, then removes the documents of the other trips (same end state as emptying
-// trips_search and rebuilding it, without a time when the search is empty). Exit code 1 when a trip was refused.
+// Writes one document per trip of Cassandra, unless its copy is newer, then removes the documents of the other trips
+// (same end state as emptying trips_search and rebuilding it, without a time when the search is empty). Exit code 1
+// when a trip was refused.
 // --yes is required: without it, nothing is read, written or removed (a run by mistake during a demo, for example).
-// Run it with the trip-indexer consumer stopped (docs/bases/mongodb.md).
+// The trip-indexer consumer may keep running: a copy it wrote meanwhile is kept (docs/bases/mongodb.md).
 // Connection: the API accounts of ../.env (CASSANDRA_*, MONGODB_URI, MONGODB_DB), never the administration accounts.
 // Requires the collection, its validation and its indexes: database/mongodb/trips-search.js.
 
@@ -41,9 +42,10 @@ async function main(argv) {
         await client.connect();
         await mongo.connect();
         const collection = mongo.db(requireEnv("MONGODB_DB")).collection("trips_search");
-        const { removed, read, written, rejected } = await createMongoReindexer({ client, collection }).reindex();
+        const { removed, read, written, kept, rejected } = await createMongoReindexer({ client, collection }).reindex();
 
         console.info(`Trips read from Cassandra: ${read}; documents written: ${written}.`);
+        console.info(`Documents kept (newer or deleted copy): ${kept}.`);
         console.info(`Documents removed (trip absent from Cassandra or refused): ${removed}.`);
         if (rejected.length > 0) {
             console.error(`${rejected.length} trip(s) refused:`);

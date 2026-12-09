@@ -104,6 +104,27 @@
     font-size: 0.9375rem;
 }
 
+.passengersToRate {
+    flex-direction: column;
+}
+
+.passengersToRate .passenger {
+    flex-wrap: wrap;
+}
+
+.passengerName {
+    flex: 1 1 10rem;
+}
+
+.review {
+    padding-top: 1rem;
+    border-top: 1px solid var(--color-border);
+}
+
+.follow {
+    align-self: flex-start;
+}
+
 .muted {
     color: var(--color-text-muted);
 }

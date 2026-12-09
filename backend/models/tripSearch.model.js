@@ -30,6 +30,9 @@ function notNewerThan(tripId, version) {
     return { _id: tripId, version: { $not: { $gt: version } } };
 }
 
+// liveNotNewerThan and replaceKeepingNewerRating are copied in scripts/lib/mongoReindexer.js (conditionalReplace), so
+// that the rebuild writes like the consumer: change both copies together.
+
 /**
  * The live copy of a trip, as long as it is not newer than `version`. A deleted copy is never written again, whatever
  * the version of the event: a trip_id is never reused, and a trip.updated published after the deletion by another

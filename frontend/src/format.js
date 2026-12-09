@@ -7,6 +7,9 @@ const dayLong = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric
 const time = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
 const wholeEuros = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "EUR", minimumFractionDigits: 0 });
 const euros = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "EUR" });
+const oneDecimal = new Intl.NumberFormat(LOCALE, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const coordinate = new Intl.NumberFormat(LOCALE, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const percent = new Intl.NumberFormat(LOCALE, { style: "percent", maximumFractionDigits: 0 });
 
 /** @param {string} text @returns {string} */
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -22,6 +25,15 @@ export const formatTime = (iso) => time.format(new Date(iso));
 
 /** @param {number} amount @returns {string} e.g. "18 €", "18,50 €" */
 export const formatPrice = (amount) => (Number.isInteger(amount) ? wholeEuros : euros).format(amount);
+
+/** @param {number} average @returns {string} e.g. "4,8" */
+export const formatRating = (average) => oneDecimal.format(average);
+
+/** @param {number} share Between 0 and 1 @returns {string} e.g. "62 %" */
+export const formatPercent = (share) => percent.format(share);
+
+/** @param {{ lat: number, lon: number }} point @returns {string} e.g. "45,648 · 0,156" */
+export const formatCoordinates = ({ lat, lon }) => `${coordinate.format(lat)} · ${coordinate.format(lon)}`;
 
 /** @param {number} seatsLeft @returns {string} "Complet", "1 place restante", "3 places restantes" */
 export function formatSeatsLeft(seatsLeft) {
