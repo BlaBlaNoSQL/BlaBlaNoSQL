@@ -30,7 +30,7 @@ Principe : Cassandra porte toutes les données métier et en est la seule réfé
 ## Justification CAP et partitionnement
 
 - Cassandra est un système AP : disponibilité et tolérance aux partitions réseau sont privilégiées, la cohérence est ajustable par requête (`ONE`, `LOCAL_QUORUM`, `QUORUM`).
-- Réservations : lecture et écriture en `LOCAL_QUORUM` pour limiter le risque de surréservation (à compléter, éventuellement avec LWT `IF`).
+- Réservations : places prises par transaction légère (`IF`, phase `SERIAL`) sur `trips.seats_left`, décidé le 04/12/2026 ([decisions.md](../decisions.md)) ; les autres lectures et écritures en `LOCAL_QUORUM` (détail : Q13 et Q14 de [requetes.md](../bases/requetes.md)).
 - Positions GPS : écriture en `ONE`, une position perdue est sans gravité.
 - Partitionnement par hachage de la clé de partition : répartition uniforme des données entre les nœuds, pas de point central.
 - Redis est AP, MongoDB CP : positions CAP détaillées dans [bases/seconde-base.md](../bases/seconde-base.md).

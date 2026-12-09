@@ -138,8 +138,8 @@ trajet complet : le 503 est correct, mais la réponse attendue pour ces utilisat
 - **Cache Q11** : moins d'une recherche sur cent passe par MongoDB. Les critères du test (4 axes, 3 jours, 8 prix
   maximums) donnent 96 clés de cache, toutes chaudes après quelques secondes. Un trafic aux critères plus variés
   enverrait davantage de requêtes à MongoDB.
-- **Q11 réécrite dans le script** : l'API n'a pas encore de recherche MongoDB branchée (issue #20, PR en cours) ; la
-  requête du script suit [requetes.md](requetes.md) (axe, jour, prix, places, hors trajets supprimés), sans le filtre de
-  note ni les options. À remplacer par `tripSearchService` une fois fusionné.
+- **Q11 réécrite dans le script** : `tripSearchService` (`backend/services/tripSearch.service.js`) existe mais aucune
+  route de l'API ne l'appelle encore ; la requête du script suit [requetes.md](requetes.md) (axe, jour, prix, places,
+  hors trajets supprimés), sans le filtre de note ni les options. À remplacer par `tripSearchService`.
 - **Courses** : le script ne mesure pas l'annulation (Q14) ni la publication de trajets (Q6) sous charge.
 

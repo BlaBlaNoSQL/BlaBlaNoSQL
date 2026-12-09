@@ -2,7 +2,7 @@
 
 Application React : interface utilisateur de la plateforme (inscription, connexion, recherche et publication de trajets, réservations, avis, suivi de véhicule simulé). Elle consomme uniquement l'API du backend.
 
-État : socle de la v0.1 (navigation, mise en page responsive, page d'accueil qui affiche l'état de l'API) et écrans de la v0.2 « Comptes » (connexion, inscription, profil).
+État : socle de la v0.1 (navigation, mise en page responsive, page d'accueil qui affiche l'état de l'API), écrans de la v0.2 « Comptes » (connexion, inscription, profil), puis recherche, fiche d'un trajet, publication, mes trajets et suivi en direct (`src/App.jsx`).
 
 ## Lancer
 
@@ -67,12 +67,11 @@ personne est renvoyée vers `/connexion`, puis revient sur la page demandée apr
 « Se déconnecter » du profil. Le rôle n'est utilisé que pour l'affichage : l'API fait la vraie vérification.
 
 Le jeton d'accès vit **en mémoire** (`AuthProvider`), jamais dans `localStorage` : recharger la page termine la session,
-tant que le renouvellement du jeton (`POST /auth/refresh`, décidé dans [../docs/securite/jwt.md](../docs/securite/jwt.md))
-n'est pas livré par l'API ni appelé par le front.
+tant que le front n'appelle pas le renouvellement du jeton (`POST /auth/refresh`, livré par l'API, voir
+[../docs/securite/jwt.md](../docs/securite/jwt.md)).
 
-**À confirmer par le pôle API** : le contrat [../docs/api/api-rest.md](../docs/api/api-rest.md) ne décrit pas le corps des
-requêtes ni des réponses d'authentification. Le front lit et envoie, pour l'instant, les formes suivantes (proposition,
-connues du seul `src/services/auth.service.js`) :
+Le front lit et envoie les formes du contrat [../docs/api/api-rest.md](../docs/api/api-rest.md), connues du seul
+`src/services/auth.service.js` :
 
 | Route                | Envoyé                                                       | Lu                                           |
 | -------------------- | ------------------------------------------------------------ | -------------------------------------------- |
@@ -92,7 +91,8 @@ démonstration : `camille.martin@exemple.fr` (passagère) et `thomas.renard@exem
 Il n'est actif qu'avec `npm run dev` : un build de production ne l'embarque jamais, même avec la variable à `true`.
 
 **Trajets simulés (v0.3)** : avec `VITE_USE_MOCK_TRIPS=true`, `src/services/trips.mock.js` remplace les routes `/trips` et
-`/bookings`, que l'API n'a pas encore. Il répond avec les corps et les erreurs du contrat
+`/bookings`. L'API en livre la plupart ; le front appelle aussi `GET /users/me/trips` et `GET /trips/:id/bookings`,
+qu'elle n'a pas encore. Il répond avec les corps et les erreurs du contrat
 ([docs/api/api-rest.md](../docs/api/api-rest.md)), lus par le même code que les réponses de l'API. Il contient des trajets
 Limoges → Bordeaux pour le lendemain, datés par rapport au jour du lancement. Les réservations restent en mémoire : un
 rechargement de la page les efface, et déconnecte aussi (le jeton n'existe qu'en mémoire). À utiliser avec

@@ -32,7 +32,7 @@ Toute information donnée par une couleur est aussi donnée par un **texte**, un
 | Statut d'un trajet      | Le statut écrit (« À venir », « En cours », « Terminé », « Annulé »), avec une icône si besoin.           |
 | Places restantes        | Le nombre écrit (« 2 places restantes », « Complet »).                                                    |
 | Erreur de formulaire    | Un message sous le champ et une icône : une bordure rouge ne suffit pas.                                  |
-| Carte de suivi          | Départ, arrivée et véhicule ont des formes ou des libellés différents ; parcouru et restant diffèrent par le trait (plein / pointillé). Un résumé en texte accompagne la carte (« Arrivée estimée à 14 h 32 »). |
+| Carte de suivi          | Départ, arrivée et véhicule ont des formes ou des libellés différents ; parcouru et restant diffèrent par le trait (plein / pointillé). Un résumé en texte accompagne la carte (« Trajet parcouru à 37 % » ; l'API ne donne pas d'heure d'arrivée estimée). |
 | Note d'un conducteur    | La valeur écrite (« 4,5 sur 5 »), pas seulement des étoiles colorées.                                     |
 | Lien dans un paragraphe | Souligné.                                                                                                 |
 

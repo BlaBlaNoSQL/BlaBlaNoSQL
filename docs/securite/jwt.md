@@ -29,7 +29,7 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 
 - Déconnexion (`POST /auth/logout`, 204) : le navigateur envoie le cookie de refresh (chemin `/api/auth`). Le serveur écrit `jwt:revoked:<jti>` pour l'access token, jusqu'à son expiration, supprime `jwt:refresh:<jti>` du refresh lu dans le cookie, et efface le cookie (`Max-Age=0`, même chemin).
 - Révocation de tous les jetons d'un utilisateur (refresh réutilisé, compte supprimé ou banni) : écriture de `jwt:revoked-before:<user_id>` (date de la révocation, durée de vie 7 jours, celle du refresh). Les clés sont rangées par `jti` : sans cette clé par utilisateur, on ne saurait pas retrouver les jetons à révoquer.
-- `authenticate` vérifie à chaque requête protégée `jwt:revoked:<jti>` et `jwt:revoked-before:<user_id>` (`iat` antérieur à la date : 401), avec un délai court (environ 500 ms). Le refresh vérifie aussi `jwt:revoked-before` : la valeur de `jwt:refresh:<jti>` contient `issued_at`.
+- `authenticate` vérifie à chaque requête protégée `jwt:revoked:<jti>` et `jwt:revoked-before:<user_id>` (`iat` antérieur ou égal à la date : 401), avec un délai court (environ 500 ms). Le refresh vérifie aussi `jwt:revoked-before` : la valeur de `jwt:refresh:<jti>` contient `issued_at`.
 - Un compte supprimé ou banni perd donc son accès à la requête suivante, sans attendre les 15 minutes du jeton. Pour qu'il ne puisse pas se reconnecter, le compte porte un statut (`status` : `active` ou `banned`), lu à la connexion après la vérification du mot de passe : `banned` donne 403. Ce champ est dans `users_by_email`, la table lue à la connexion (voir `docs/bases/cassandra.md`).
 - Redis ne répond pas : les routes derrière `authenticate`, la connexion, le refresh et la déconnexion répondent 503, jamais acceptées par défaut. Les routes publiques sans `authenticate` (`GET /health`, recherche, détail d'un trajet, `nearby`, avis publics) ne lisent pas ces clés et peuvent continuer de répondre. Le mode dégradé de `docs/bases/seconde-base.md` ne peut donc concerner que ces routes publiques : la vérification du jeton ne se dégrade jamais.
 - Redis doit être en `noeviction` : s'il est plein, les écritures échouent au lieu d'effacer des clés de sécurité. C'est appliqué : `docker-compose.yml` et `docs/bases/redis.md` utilisent `noeviction`. Les clés `jwt:revoked:*`, `jwt:revoked-before:*`, `jwt:refresh:*` et `jwt:refresh-used:*` ne se reconstruisent pas depuis Cassandra.
@@ -39,7 +39,7 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 - Hachage `bcrypt` (coût 12), stocké dans `password_hash`. Jamais en clair, jamais renvoyé par l'API, jamais dans les logs. `bcrypt` ne lit que les 72 premiers octets : la validation impose un mot de passe de 72 octets au plus (en UTF-8).
 - Un e-mail inconnu et un mauvais mot de passe renvoient le même 401, avec le même message.
 - Tentatives limitées par IP (`login:attempts:<ip>`) et par e-mail (`login:attempts:email:<email_hmac>`, comme dans la PR #48). `<email_hmac>` est le HMAC-SHA256 de l'e-mail normalisé (minuscules, espaces retirés) avec un secret serveur : jamais d'e-mail en clair dans une clé. Les deux compteurs sont incrémentés **avant** la lecture du compte, que l'e-mail existe ou non : sinon un e-mail inscrit recevrait 429 et un e-mail inconnu 401, ce qui révélerait les comptes existants.
-- Seuil : 10 connexions ratées en 15 minutes (fenêtre de `docs/bases/redis.md`), pour l'IP comme pour l'e-mail : 429 ensuite. Seul le compteur par e-mail est remis à zéro après une connexion réussie. Le compteur par IP ne l'est pas : sinon un attaquant qui possède un compte pourrait contourner la limite. Express est configuré avec `trust proxy` pour que `req.ip` soit l'adresse du client.
+- Seuil : 10 tentatives de connexion en 15 minutes (fenêtre de `docs/bases/redis.md`), pour l'IP comme pour l'e-mail : 429 ensuite. Chaque tentative compte, réussie ou non, car le compteur est incrémenté avant la lecture du compte. Seul le compteur par e-mail est remis à zéro après une connexion réussie. Le compteur par IP ne l'est pas : sinon un attaquant qui possède un compte pourrait contourner la limite. Express est configuré avec `trust proxy` pour que `req.ip` soit l'adresse du client.
 - Si Redis ne répond pas, la connexion est refusée : sans compteur, on ne laisse pas la porte ouverte au brute-force.
 
 ## Middlewares
@@ -58,7 +58,7 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 | `POST /auth/refresh`                                       | Cookie refresh       | Rotation, réutilisation détectée par `jwt:refresh-used`                                                            |
 | `POST /auth/logout` | Connecté | Révocation du `jti`, suppression du refresh, cookie effacé (204) |
 | `GET /auth/me`                                             | Connecté             |                                                                                                                    |
-| `GET /trips/search`, `GET /trips/:id`, `GET /trips/nearby` | Public               | Pagination ; `nearby` ne montre que les points de départ des trajets                                               |
+| `GET /trips/search`, `GET /trips/:id`, `GET /trips/nearby` | Public               | Nombre de résultats borné ; `nearby` ne montre que les points de départ des trajets                                |
 | `POST /trips`                                              | conducteur           |                                                                                                                    |
 | `PUT /trips/:id`                                           | conducteur           | `isOwner`                                                                                                          |
 | `DELETE /trips/:id`                                        | conducteur, admin    | `isOwner` (sauf admin)                                                                                             |
@@ -104,7 +104,7 @@ Format commun du contrat d'API : `{ "error": { "code": "...", "message": "..." }
 ## Règles de sécurité
 
 - Validation des entrées sur toutes les routes (types, longueurs) ; les champs inconnus sont retirés.
-- CORS limité à l'origine du front, `helmet`, limite de taille du corps des requêtes.
+- CORS limité à l'origine du front, en-tête `X-Powered-By` retiré, limite de taille du corps des requêtes (413). `helmet` n'est pas installé : les autres en-têtes de sécurité ne sont pas posés.
 - Pas de secret ni de donnée sensible dans les logs ; messages d'erreur génériques côté client.
 - Requêtes CQL préparées (pas de concaténation) ; pas d'objet de la requête passé tel quel comme filtre MongoDB.
 - Référentiels : OWASP API Security Top 10 (2023), complété par le Top 10 web (2021) pour la cryptographie (A02) et l'injection (A03).
