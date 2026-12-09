@@ -135,8 +135,8 @@ npm run indexer
   comme un événement en retard. `$not` prend aussi une copie sans `version`, comptée comme 0.
 - **Trajet supprimé** : sa copie reste, avec `status: "deleted"` et la version de la suppression. Un `trip.updated`
   encore en route est alors plus ancien et ignoré, au lieu de recréer le trajet. **Les recherches et statistiques
-  (Q11, Q12, Q26) excluent ce statut** (pôle API). Ces documents ne sont pas purgés : la reconstruction, qui vide la
-  collection, les retire.
+  (Q11, Q12, Q26) excluent ce statut** (pôle API). Ces documents ne sont pas purgés au fil de l'eau : la
+  reconstruction (issue #19) les retire, le trajet n'étant plus dans `trips`.
 - **Acquittement** (`XACK`) : une entrée est acquittée une fois la copie écrite, ou ignorée parce qu'elle est en retard.
   Une entrée qui ne pourra **jamais** s'appliquer est journalisée (`entry <id> skipped: <raison>`) puis acquittée, pour
   ne pas être relue sans fin : JSON illisible, événement hors du contrat de [redis.md](redis.md) (même contrôle
