@@ -8,6 +8,12 @@ class InvalidEventError extends Error {}
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+/**
+ * isUuid accepts capitals, MongoDB compares _id exactly: one spelling for every id, the lowercase one Cassandra writes,
+ * so that the same trip in capitals never makes a second copy.
+ */
+const toId = (value) => (typeof value === "string" ? value.toLowerCase() : value);
+
 function invalid(condition, message) {
     if (condition) throw new InvalidEventError(message);
 }
@@ -28,7 +34,7 @@ function parseEntry({ data }) {
     }
     try {
         const checked = checkEvent(isObject(event) ? event : undefined);
-        return { ...checked, occurredAt: new Date(checked.occurredAt) };
+        return { ...checked, id: toId(checked.id), occurredAt: new Date(checked.occurredAt) };
     } catch (err) {
         throw new InvalidEventError(err.message);
     }
@@ -76,7 +82,7 @@ function toSearchDocument(tripId, payload, updatedAt) {
         seatsTotal: payload.seatsTotal,
         seatsLeft: payload.seatsLeft,
         status: payload.status,
-        driver: { id: driver.id, name: driver.name, rating: driver.rating ?? null, ratingCount: driver.ratingCount ?? 0 },
+        driver: { id: toId(driver.id), name: driver.name, rating: driver.rating ?? null, ratingCount: driver.ratingCount ?? 0 },
         ...(options === undefined ? {} : { options }),
         updatedAt,
     };
@@ -86,7 +92,10 @@ function toSearchDocument(tripId, payload, updatedAt) {
 function toSeatsChange({ payload, occurredAt }) {
     invalid(!isUuid(payload.tripId), "tripId must be a uuid");
     invalid(!(Number.isInteger(payload.seatsLeft) && payload.seatsLeft >= 0), "seatsLeft must be an integer ≥ 0");
-    return [payload.tripId, { seatsLeft: payload.seatsLeft, version: checkVersion(payload.version), updatedAt: occurredAt }];
+    return [
+        toId(payload.tripId),
+        { seatsLeft: payload.seatsLeft, version: checkVersion(payload.version), updatedAt: occurredAt },
+    ];
 }
 
 function toRatingChange({ payload }) {
@@ -94,7 +103,7 @@ function toRatingChange({ payload }) {
     invalid(!isUuid(targetUserId), "targetUserId must be a uuid");
     invalid(!(typeof rating === "number" && rating >= 0 && rating <= 5), "rating must be a number between 0 and 5");
     invalid(!(Number.isInteger(ratingCount) && ratingCount >= 1), "ratingCount must be an integer ≥ 1");
-    return [targetUserId, { rating, ratingCount }];
+    return [toId(targetUserId), { rating, ratingCount }];
 }
 
 /**
@@ -160,20 +169,30 @@ export function createTripIndexer({
     }
 
     /**
-     * Applies entries in stream order, then acknowledges those done, even when a later one failed.
+     * Applies entries in stream order, then acknowledges those done, even when a later one failed. When both the entry
+     * and the acknowledgement fail, the failure of the entry is the one thrown, the other one is logged: entries left
+     * unacknowledged are applied again, which changes nothing.
      * @returns {Promise<{ applied: number, ignored: number, rejected: number }>}
      */
     async function processEntries(entries) {
         const summary = { applied: 0, ignored: 0, rejected: 0 };
         const done = [];
+        let failure;
         try {
             for (const entry of entries) {
                 summary[await handle(entry)] += 1;
                 done.push(entry.id);
             }
-        } finally {
-            await events.ack(done);
+        } catch (err) {
+            failure = err;
         }
+        try {
+            await events.ack(done);
+        } catch (err) {
+            if (!failure) throw err;
+            logger.error(`trip-indexer: acknowledgement of ${done.length} entr(ies) failed: ${err.message}`);
+        }
+        if (failure) throw failure;
         return summary;
     }
 

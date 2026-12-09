@@ -31,8 +31,30 @@ function notNewerThan(tripId, version) {
 }
 
 /**
+ * The live copy of a trip, as long as it is not newer than `version`. A deleted copy is never written again, whatever
+ * the version of the event: a trip_id is never reused, and a trip.updated published after the deletion by another
+ * instance of the API must not bring the trip back.
+ */
+function liveNotNewerThan(tripId, version) {
+    return { ...notNewerThan(tripId, version), status: { $ne: DELETED_STATUS } };
+}
+
+/**
+ * Update pipeline that turns the copy into `document`, except `driver`, kept when the copy counts more reviews: a
+ * trip.updated may carry a rating read before a review.created already applied. Values go through $literal, so that a
+ * text starting with `$` is never read as a field path.
+ * @param {{ driver: { ratingCount: number } }} document
+ */
+function replaceKeepingNewerRating(document) {
+    const newerRating = { $gt: ["$driver.ratingCount", { $literal: document.driver.ratingCount }] };
+    const driver = { $cond: { if: newerRating, then: "$driver", else: { $literal: document.driver } } };
+    return [{ $replaceWith: { $mergeObjects: [{ $literal: document }, { driver }] } }];
+}
+
+/**
  * Writes of the trip-indexer consumer into trips_search. Each one applies only to a copy that is not newer than the
- * event, so that a late or out of order event changes nothing, and a replayed one writes the same state again. Filters are built field by field from checked values.
+ * event, so that a late or out of order event changes nothing, and a replayed one writes the same state again.
+ * Filters are built field by field from checked values.
  * @param {() => import("mongodb").Db | undefined} getDb Read at call time
  */
 export function createTripSearchModel(getDb) {
@@ -43,16 +65,18 @@ export function createTripSearchModel(getDb) {
     }
 
     async function replaceIfOlder(document) {
-        await collection().replaceOne(notNewerThan(document._id, document.version), document, { upsert: true });
+        await collection().updateOne(liveNotNewerThan(document._id, document.version), replaceKeepingNewerRating(document), {
+            upsert: true,
+        });
     }
 
     return {
         /**
-         * Writes the whole copy of a trip (trip.created, trip.updated): replaced unless newer, created if missing.
-         * When the copy is newer, the filter matches nothing, the upsert tries to insert the same _id and
-         * MongoDB refuses it (duplicate key): the event is late.
-         * @param {object} document Full document of trips_search, with `_id` and `version`
-         * @returns {Promise<boolean>} false when the copy was newer
+         * Writes the whole copy of a trip (trip.created, trip.updated): replaced unless newer or deleted, created if
+         * missing, the driver rating of the copy kept when it counts more reviews. When the copy is newer or deleted,
+         * the filter matches nothing, the upsert tries to insert the same _id and MongoDB refuses it (duplicate key).
+         * @param {object} document Full document of trips_search, with `_id`, `version` and `driver.ratingCount`
+         * @returns {Promise<boolean>} false when the copy was newer or deleted
          * @throws the MongoDB error otherwise; see isRefusedByValidation
          */
         async replaceTrip(document) {
@@ -78,10 +102,10 @@ export function createTripSearchModel(getDb) {
          * validation, and a trip missing from the copy is recovered by the reindex script.
          * @param {string} tripId
          * @param {{ seatsLeft: number, version: number, updatedAt: Date }} change
-         * @returns {Promise<boolean>} false when the copy is missing or newer
+         * @returns {Promise<boolean>} false when the copy is missing, newer or deleted
          */
         async updateSeats(tripId, { seatsLeft, version, updatedAt }) {
-            const result = await collection().updateOne(notNewerThan(tripId, version), {
+            const result = await collection().updateOne(liveNotNewerThan(tripId, version), {
                 $set: { seatsLeft, version, updatedAt },
             });
             return result.matchedCount === 1;

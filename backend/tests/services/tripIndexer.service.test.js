@@ -32,11 +32,12 @@ const deleted = (version) => event("trip.deleted", TRIP_ID, { version });
 /** Value at a dotted path ("driver.id"). */
 const valueAt = (doc, path) => path.split(".").reduce((value, key) => value?.[key], doc);
 
-/** The few filter shapes tripSearch.model.js sends: equality, $lt and $not: { $gt }. */
+/** The few filter shapes tripSearch.model.js sends: equality, $lt, $ne and $not: { $gt }. */
 function matches(doc, filter) {
     return Object.entries(filter).every(([path, condition]) => {
         const value = valueAt(doc, path);
         if (condition?.$lt !== undefined) return value < condition.$lt;
+        if (condition?.$ne !== undefined) return value !== condition.$ne;
         if (condition?.$not?.$gt !== undefined) return !(value > condition.$not.$gt);
         return value === condition;
     });
@@ -50,6 +51,31 @@ function setDotted(doc, changes) {
     }
 }
 
+/** The few aggregation expressions of replaceTrip: field path, $literal, $mergeObjects, $cond and $gt. */
+function evaluate(expression, doc) {
+    if (typeof expression === "string" && expression.startsWith("$")) return valueAt(doc, expression.slice(1));
+    if (expression === null || typeof expression !== "object" || expression instanceof Date) return expression;
+    if ("$literal" in expression) return structuredClone(expression.$literal);
+    if ("$mergeObjects" in expression) return Object.assign({}, ...expression.$mergeObjects.map((e) => evaluate(e, doc)));
+    if ("$cond" in expression) {
+        const { if: test, then, else: otherwise } = expression.$cond;
+        return evaluate(test, doc) ? evaluate(then, doc) : evaluate(otherwise, doc);
+    }
+    if ("$gt" in expression) {
+        const [left, right] = expression.$gt.map((e) => evaluate(e, doc));
+        return left > right;
+    }
+    return Object.fromEntries(Object.entries(expression).map(([key, value]) => [key, evaluate(value, doc)]));
+}
+
+/** A $set, or an update pipeline made of one $replaceWith. */
+function applyUpdate(doc, update) {
+    if (Array.isArray(update)) return evaluate(update[0].$replaceWith, doc);
+    const next = structuredClone(doc);
+    setDotted(next, update.$set);
+    return next;
+}
+
 /**
  * In-memory trips_search: unique _id, upsert and the validation refusal (seatsLeft above seatsTotal, code 121), enough
  * to run the real tripSearch.model.js.
@@ -57,32 +83,22 @@ function setDotted(doc, changes) {
 function fakeCollection() {
     const docs = new Map();
     const fail = (code) => Object.assign(new Error(`E${code}`), { code });
-    const check = (doc) => {
+    const write = (doc) => {
         if (doc.seatsLeft > doc.seatsTotal) throw fail(121);
+        docs.set(doc._id, doc);
     };
     return {
         docs,
-        async replaceOne(filter, replacement, { upsert } = {}) {
+        async updateOne(filter, update, { upsert } = {}) {
             const current = docs.get(filter._id);
             if (current && matches(current, filter)) {
-                check(replacement);
-                docs.set(filter._id, structuredClone(replacement));
+                write(applyUpdate(current, update));
                 return { matchedCount: 1 };
             }
             if (!upsert) return { matchedCount: 0 };
             if (current) throw fail(11000);
-            check(replacement);
-            docs.set(filter._id, structuredClone(replacement));
+            write(applyUpdate({ _id: filter._id }, update));
             return { matchedCount: 0, upsertedCount: 1 };
-        },
-        async updateOne(filter, { $set }) {
-            const current = docs.get(filter._id);
-            if (!current || !matches(current, filter)) return { matchedCount: 0 };
-            const next = structuredClone(current);
-            setDotted(next, $set);
-            check(next);
-            docs.set(filter._id, next);
-            return { matchedCount: 1 };
         },
         async updateMany(filter, { $set }) {
             let modifiedCount = 0;
@@ -280,6 +296,50 @@ describe("tripIndexer", () => {
             assert.equal(copy().price, 18.5);
         });
 
+        it("never brings a deleted trip back, even with an update of the same version", async () => {
+            const { copy, step } = setup([created(1), updated(2), deleted(2), updated(2, { price: 30 }), booked(2, 1)]);
+
+            assert.deepEqual(await step(), { applied: 3, ignored: 2, rejected: 0 });
+
+            assert.equal(copy().status, "deleted");
+            assert.equal(copy().price, 18.5);
+            assert.equal(copy().seatsLeft, 3);
+        });
+
+        it("keeps the driver rating of the copy when an update carries an older one", async () => {
+            const review = event("review.created", REVIEW_ID, { targetUserId: DRIVER_ID, rating: 4.5, ratingCount: 2 });
+            const { copy, step } = setup([created(1), review, updated(2, { price: 25 })]);
+
+            await step();
+
+            assert.equal(copy().price, 25);
+            assert.deepEqual(copy().driver, { id: DRIVER_ID, name: "Camille", rating: 4.5, ratingCount: 2 });
+        });
+
+        it("takes a newer driver rating from an update", async () => {
+            const driver = { id: DRIVER_ID, name: "Camille", rating: 3.5, ratingCount: 4 };
+            const { copy, step } = setup([created(1), updated(2, { driver })]);
+
+            await step();
+
+            assert.deepEqual(copy().driver, driver);
+        });
+
+        it("writes ids in lowercase: the same trip in capitals makes no second copy", async () => {
+            const upper = TRIP_ID.toUpperCase();
+            const { collection, copy, step } = setup([
+                event("trip.created", upper, tripPayload(1, { driver: { id: DRIVER_ID.toUpperCase(), name: "Camille" } })),
+                event("booking.created", BOOKING_ID, { tripId: upper, seatsLeft: 2, version: 2 }),
+                event("review.created", REVIEW_ID, { targetUserId: DRIVER_ID.toUpperCase(), rating: 5, ratingCount: 1 }),
+            ]);
+
+            assert.deepEqual(await step(), { applied: 3, ignored: 0, rejected: 0 });
+
+            assert.deepEqual([...collection.docs.keys()], [TRIP_ID]);
+            assert.equal(copy().seatsLeft, 2);
+            assert.deepEqual(copy().driver, { id: DRIVER_ID, name: "Camille", rating: 5, ratingCount: 1 });
+        });
+
         it("ignores a booking or a deletion for a trip missing from the copy", async () => {
             const { collection, step } = setup([booked(2, 1), deleted(3)]);
 
@@ -351,6 +411,27 @@ describe("tripIndexer", () => {
                 events.pending.map((entry) => entry.id),
                 ["2-0", "3-0"],
             );
+        });
+
+        it("throws the failure of the entry, not the one of the acknowledgement, and logs the latter", async () => {
+            const { search } = failingOnce();
+            const { events, indexer, logger } = setup([created(1), booked(2, 1)], { search });
+            events.ack = mock.fn(async () => {
+                throw new Error("Redis down");
+            });
+
+            await assert.rejects(indexer.processEntries(await events.readNew(100, 0)), /MongoDB down/);
+
+            assert.match(logger.error.mock.calls[0].arguments[0], /acknowledgement of 1 entr\(ies\) failed: Redis down/);
+        });
+
+        it("throws the failure of the acknowledgement when every entry was applied", async () => {
+            const { events, indexer } = setup([created(1)]);
+            events.ack = mock.fn(async () => {
+                throw new Error("Redis down");
+            });
+
+            await assert.rejects(indexer.processEntries(await events.readNew(100, 0)), /Redis down/);
         });
 
         it("processes the pending entries (XREADGROUP … 0) until none is left", async () => {
