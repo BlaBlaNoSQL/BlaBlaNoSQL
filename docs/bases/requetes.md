@@ -217,8 +217,9 @@ arrêt, ne les rendent qu'une fois.
 | Q23 | Progression du trajet                        | `GET /trips/:id/progress`          | Redis `{trip:<id>}:pos`                                   | `HGET … progress`, calculée à l'écriture (Q20)                | —              |
 | Q24 | Suivi en direct                              | `GET /trips/:id/positions/stream`  | Redis, canal `trip:<id>`                                  | `positionModel.subscribe` sur la connexion d'abonnement partagée, un écouteur par client (Server-Sent Events) ; méthode encore à confirmer ([AGENTS.md](../../AGENTS.md) §7) | —              |
 | Q25 | Véhicules en circulation autour d'un point   | `GET /trips/live`                  | Redis `trips:live`                                        | `GEOSEARCH … BYRADIUS` ; les trajets muets depuis 10 min sont retirés chaque minute (`purgeStale`) | —              |
-| Q26 | Statistiques : axes demandés, prix moyen, remplissage | `GET /stats/routes` | MongoDB `trips_search`                                    | Pipeline d'agrégation (`$match` indexé, `$group`)             | secondaire possible |
+| Q26 | Statistiques : axes demandés, prix moyen, remplissage | `GET /stats/routes` | MongoDB `trips_search`                                    | Pipeline d'agrégation : `$match` sur la période de départ (index `departure_seats`), `$group` par axe, tri par nombre de trajets ([mongodb.md](mongodb.md), « Statistiques ») | secondaire possible |
 | Q27 | Itinéraire d'un trajet                       | interne (Q6, Q20)                  | Cassandra `trip_routes`                                   | Écrit une fois à la publication (Q6) ; lu à la première position reçue, puis gardé en mémoire par l'API jusqu'à la fin du trajet | `LOCAL_QUORUM` |
+| Q28 | Statistiques d'un conducteur : trajets, prix moyen, remplissage, note | aucune pour l'instant (à proposer au pôle API) | MongoDB `trips_search` | Pipeline d'agrégation : `$match` sur `driver.id` (index `driver_id`), un `$group` ([mongodb.md](mongodb.md), « Statistiques ») | secondaire possible |
 
 ## Ce que cette liste change pour les tables
 
@@ -247,6 +248,10 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
 
 - Q0, Q12, Q25 et Q26 ont ajouté quatre routes au [contrat d'API](../api/api-rest.md) : `GET /health`,
   `GET /trips/nearby`, `GET /trips/live` et `GET /stats/routes`.
+- **Statistiques (Q26, Q28)** : `tripStatsService.routeStats({ from, to, limit })` et
+  `tripStatsService.driverStats(driverId)` (`backend/services/tripStats.service.js`) sont prêts ; reste la route
+  `GET /stats/routes` (validation, controller) et, si l'équipe la veut, une route pour Q28. Règles des paramètres :
+  [mongodb.md](mongodb.md), « Statistiques ».
 - Toutes ces requêtes passent par les **comptes applicatifs** de `.env`, jamais par les comptes d'administration
   ([securite.md](securite.md)).
 - Q24 : le flux est codé (`backend/controllers/positionStream.controller.js`), sa route sera montée avec `authenticate`

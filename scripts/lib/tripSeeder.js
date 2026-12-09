@@ -1,5 +1,6 @@
 import cassandra from "cassandra-driver";
 import { parisDay } from "../../backend/utils/tripKeys.js";
+import { runPool } from "./runPool.js";
 
 const { BigDecimal, consistencies, LocalDate, Uuid } = cassandra.types;
 
@@ -245,14 +246,15 @@ export function createTripSeeder({ client, collection }) {
 
     return {
         /**
-         * @param {object[]} trips From buildDemoTrips
+         * @param {object[]} trips Rows of trips: from buildDemoTrips, or from the open data import (lib/openData.js)
+         * @param {{ concurrency?: number }} [options] Trips loaded at the same time (1: one after the other)
          * @returns {Promise<{ created: number, existing: number }>}
          */
-        async seed(trips) {
+        async seed(trips, { concurrency = 1 } = {}) {
             let created = 0;
-            for (const trip of trips) {
+            await runPool(trips, concurrency, async (trip) => {
                 if (await seedTrip(trip)) created += 1;
-            }
+            });
             return { created, existing: trips.length - created };
         },
 

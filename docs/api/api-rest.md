@@ -288,6 +288,15 @@ Contrat détaillé (à implémenter en v0.4 ; requête Q26 de [bases/requetes.md
 |---|---|---|---|
 | GET /stats/routes | `from`, `to` (dates ISO 8601 optionnelles), `limit` (borné côté serveur) | 200 : `{ items: [{ originCity, destinationCity, tripCount, avgPrice, occupancyRate }] }` (aucune donnée personnelle) | 400, 401, 503 |
 
+- **Service prêt, route à faire** : `tripStatsService.routeStats({ from, to, limit })`
+  (`backend/services/tripStats.service.js`) ; règles détaillées dans [bases/mongodb.md](../bases/mongodb.md),
+  « Statistiques ».
+- Départs dans `[from, to)`. Sans `to` : maintenant ; sans `from` : 365 jours avant `to` ; 366 jours au plus. Une date
+  seule (`YYYY-MM-DD`) est un jour de Paris, `to` inclus ; une date-heure porte son fuseau. 400 si `from` n'est pas
+  avant `to`, si la période est trop longue ou une date invalide.
+- `limit` : 10 par défaut, ramené entre 1 et 50. Tri par `tripCount` décroissant. `avgPrice` arrondi au centime,
+  `occupancyRate` (places prises / places offertes) entre 0 et 1, à 3 décimales. Trajets supprimés exclus.
+
 ## Conventions
 
 - Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places), 413 (corps de requête trop gros), 429 (trop de tentatives de connexion), 503 (Redis ne répond pas : la requête est refusée plutôt qu'acceptée sans vérification).
