@@ -1,7 +1,7 @@
 // Logic of the Redis position load test (issue #41), kept free of any Redis import so that it can be tested with a fake
 // model and fake clocks. The entry point is ../load-positions.js.
 
-/** Largest TTL the current position may have: POSITION_TTL_SECONDS of backend/models/position.model.js. */
+/** Default largest TTL of the current position; the entry point passes POSITION_TTL_SECONDS of the model instead. */
 export const MAX_POSITION_TTL_SECONDS = 600;
 
 /** Default option values: the peak of docs/architecture/analyse-bdd.md ("Estimation de la charge"). */
@@ -290,16 +290,27 @@ export async function describeMemory(readInfo) {
 }
 
 /**
+ * Tells whether a step failed: a save error, a lost or malformed message, or a position key that does not expire.
+ * @param {{ errors: number, received: number, expected: number, malformed: number }} result Output of aggregateStep
+ * @param {{ ok: boolean }} ttl Output of checkTtl
+ * @returns {boolean}
+ */
+export function stepFailed(result, ttl) {
+    return result.errors > 0 || result.received < result.expected || result.malformed > 0 || !ttl.ok;
+}
+
+/**
  * Checks that the current position of a trip expires: without a TTL, a trip that stops sending would stay forever.
  * @param {() => Promise<number>} readTtl Runs `TTL` on a simulated position key
+ * @param {number} [maxSeconds] Largest TTL allowed
  * @returns {Promise<{ ok: boolean, text: string }>}
  */
-export async function checkTtl(readTtl) {
+export async function checkTtl(readTtl, maxSeconds = MAX_POSITION_TTL_SECONDS) {
     try {
         const ttl = await readTtl();
         if (ttl === -2) return { ok: false, text: "key missing" };
         if (ttl === -1) return { ok: false, text: "no expiry" };
-        if (ttl > MAX_POSITION_TTL_SECONDS) return { ok: false, text: `${ttl} s (more than ${MAX_POSITION_TTL_SECONDS} s)` };
+        if (ttl > maxSeconds) return { ok: false, text: `${ttl} s (more than ${maxSeconds} s)` };
         return { ok: true, text: `${ttl} s (ok)` };
     } catch (err) {
         return { ok: false, text: `unreadable (${shortMessage(err)})` };
@@ -315,7 +326,7 @@ function formatErrors(result) {
 }
 
 /**
- * Renders a step as a Markdown table, ready to paste in the documentation.
+ * Renders a step as a Markdown table (raw figures; docs/bases/charge-positions.md sums them up in French).
  * @param {ReturnType<typeof aggregateStep>} result
  * @param {Array<[string, string]>} [extraRows] More rows (memory, TTL), label and value
  * @param {number} [durationMs] Duration the step was asked to hold, for the title

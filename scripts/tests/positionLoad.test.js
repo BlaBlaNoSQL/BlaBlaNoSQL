@@ -4,6 +4,7 @@ import {
     aggregateStep,
     buildPosition,
     checkTtl,
+    stepFailed,
     countSends,
     createDeliveryCollector,
     DEFAULT_OPTIONS,
@@ -434,6 +435,7 @@ describe("memory and TTL", () => {
         assert.deepEqual(await checkTtl(async () => -2), { ok: false, text: "key missing" });
         assert.deepEqual(await checkTtl(async () => -1), { ok: false, text: "no expiry" });
         assert.equal((await checkTtl(async () => 601)).ok, false);
+        assert.equal((await checkTtl(async () => 30, 20)).ok, false);
         const failed = await checkTtl(async () => {
             throw new Error("down");
         });
@@ -482,5 +484,24 @@ describe("renderStepTable", () => {
         assert.ok(table.includes("| Errors | 3 (ECONNRESET (x3)) |"));
         assert.ok(table.includes("| Save latency (median / p95 / max) | n/a / n/a / n/a |"));
         assert.ok(table.includes("| Broadcast latency (median / p95) | n/a / n/a |"));
+    });
+});
+
+describe("stepFailed", () => {
+    const ok = { errors: 0, received: 8, expected: 8, malformed: 0 };
+
+    it("passes a step with every message delivered and a key that expires", () => {
+        assert.equal(stepFailed(ok, { ok: true }), false);
+    });
+
+    it("fails on a save error, a lost message, a malformed message or a key that does not expire", () => {
+        assert.equal(stepFailed({ ...ok, errors: 1 }, { ok: true }), true);
+        assert.equal(stepFailed({ ...ok, received: 7 }, { ok: true }), true);
+        assert.equal(stepFailed({ ...ok, malformed: 1 }, { ok: true }), true);
+        assert.equal(stepFailed(ok, { ok: false }), true);
+    });
+
+    it("passes an empty step (nothing sent, nothing expected)", () => {
+        assert.equal(stepFailed({ errors: 0, received: 0, expected: 0, malformed: 0 }, { ok: true }), false);
     });
 });

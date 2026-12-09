@@ -16,8 +16,16 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connectRedis, getRedisSubscriber, redisClient } from "../backend/config/redis.js";
-import { createPositionModel } from "../backend/models/position.model.js";
-import { checkTtl, createDeliveryCollector, describeMemory, parseArgs, renderStepTable, runStep } from "./lib/positionLoad.js";
+import { createPositionModel, POSITION_TTL_SECONDS } from "../backend/models/position.model.js";
+import {
+    checkTtl,
+    createDeliveryCollector,
+    describeMemory,
+    parseArgs,
+    renderStepTable,
+    runStep,
+    stepFailed,
+} from "./lib/positionLoad.js";
 
 const CHUNK = 100;
 
@@ -44,9 +52,12 @@ async function main(argv) {
     const collector = createDeliveryCollector(() => Date.now());
 
     process.on("SIGINT", () => {
+        // A second Ctrl+C skips the clean-up: the simulated trips stay on the live map until purgeStale removes them
         if (interrupted) process.exit(130);
         interrupted = true;
-        process.stderr.write("Interrupted: finishing the current send, then cleaning up (Ctrl+C again to quit now).\n");
+        process.stderr.write(
+            "Interrupted: finishing the current send, then cleaning up (Ctrl+C again to quit now, leaving the trips on the map).\n",
+        );
     });
 
     await connectRedis();
@@ -83,7 +94,7 @@ async function main(argv) {
                 isStopped: () => interrupted,
             });
             const memory = await describeMemory(() => redisClient.info("memory"));
-            const ttl = await checkTtl(() => redisClient.ttl(positionKey(tripIds[0])));
+            const ttl = await checkTtl(() => redisClient.ttl(positionKey(tripIds[0])), POSITION_TTL_SECONDS);
             process.stdout.write(
                 `${renderStepTable(
                     result,
@@ -94,7 +105,7 @@ async function main(argv) {
                     options.duration * 1000,
                 )}\n`,
             );
-            if (result.errors > 0 || !ttl.ok) failed = true;
+            if (stepFailed(result, ttl)) failed = true;
         }
     } catch (err) {
         process.stderr.write(`load-positions: ${err.message}\n`);
@@ -103,6 +114,7 @@ async function main(argv) {
         failed = (await cleanUp(tripIds, model, unsubscribers)) || failed;
     }
     if (failed) process.exitCode = 1;
+    else if (interrupted) process.exitCode = 130;
 }
 
 /** Removes everything the run created. Returns true if a part of it failed (reported on stderr). */
