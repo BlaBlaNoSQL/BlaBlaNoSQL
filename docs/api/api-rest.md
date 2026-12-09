@@ -122,9 +122,9 @@ Corps des requêtes et réponses :
   défaites (la ligne « en attente » de `bookings_by_trip` repasse à `cancelled`, les places sont rendues) avant la réponse
   d'erreur ; un délai dépassé ne défait rien (503), voir [bases/requetes.md](../bases/requetes.md). Un 201 annonce
   toujours une réservation `confirmed` : si le passager l'a annulée pendant qu'elle se faisait, la réponse est 409
-  `BOOKING_CANCELLED`. L'événement `booking.created` et les copies de `seats_left`
-  (`trips_by_route_date`, `trips_by_driver`) sont écrits ensuite : un échec à ce stade est journalisé mais ne fait pas
-  échouer la réservation, déjà confirmée.
+  `BOOKING_CANCELLED`. Les copies de `seats_left` (`trips_by_route_date`, `trips_by_driver`) sont écrites juste après la
+  prise des places, l'événement `booking.created` après la confirmation : un échec sur l'une ou l'autre est journalisé
+  mais ne fait pas échouer la réservation.
 - `DELETE /bookings/:id` : tout utilisateur connecté, mais seulement pour sa propre réservation (403 sinon, vérifié par
   le service). Annuler de nouveau répond 204 et termine une annulation coupée (places rendues une seule fois). Publie
   `booking.cancelled`.

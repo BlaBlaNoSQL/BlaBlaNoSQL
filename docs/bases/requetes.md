@@ -89,7 +89,10 @@ rendues : le journal le dit, et il faut relire `seats_left` avant de corriger.
 **Copies de `seats_left`.** Après chaque écriture de `seats_left` appliquée, l'API met à jour `trips_by_driver` et
 `trips_by_route_date` (écritures simples ; un échec est journalisé sans faire échouer la requête), avec les clés lues
 pour cette même version. Si le trajet a changé entre la lecture et l'écriture, les copies ne sont pas touchées : Q8 a pu
-déplacer le trajet, et une écriture simple recréerait une copie sous ses anciennes clés.
+déplacer le trajet, et une écriture simple recréerait une copie sous ses anciennes clés. Conséquence : après un refus
+(une autre réservation est passée avant), la copie n'est pas écrite et garde la valeur de la dernière écriture qui a
+abouti du premier coup (par exemple 1 place affichée sur un trajet devenu complet), jusqu'à la prochaine écriture ou la
+réindexation. Elles sont écrites juste après l'étape 2 (et l'étape 4 de Q14), avant `bookings`.
 
 **Événements quand aucune version n'est écrite.** L'événement qui suit une transaction légère sur `trips` porte la
 version qu'elle a écrite. Quand une étape n'écrit pas `trips` (annulation rejouée, trajet supprimé entre-temps), l'API
@@ -177,6 +180,11 @@ arrêt, ne les rendent qu'une fois.
   réservation), puis terminer l'étape 4 ; absente ou `cancelled` (passager qui a annulé
   entre-temps), repasser la ligne en `cancelled` (`IF status = 'pending' AND booking_id = ?`) et, si c'est appliqué,
   rendre ses places.
+- Q13, relecture finale en échec trois fois (réponse 201) alors que le passager a annulé entre les étapes 3 et 4 :
+  son annulation a déjà répondu 204 (son étape 3 refusée sur une ligne encore `pending`), puis l'étape 4 confirme la
+  ligne. `bookings` et `bookings_by_user` sont `cancelled`, `bookings_by_trip` est `confirmed` et les places restent
+  prises. Très rare (annulation à quelques millisecondes et trois lectures en échec) : l'API journalise la réservation
+  et le trajet à vérifier.
 - API arrêtée entre les étapes 3 et 4 de Q14, ou étape 4 qui épuise ses 20 essais : la réservation est annulée mais ses
   places ne sont pas rendues. Le second cas est journalisé (réservation, trajet, places) pour une correction à la main.
 - Délai dépassé sur l'étape 3 de Q14 alors qu'elle est appliquée : 503, et au nouvel essai la ligne est déjà

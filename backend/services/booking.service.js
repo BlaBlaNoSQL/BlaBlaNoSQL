@@ -261,8 +261,14 @@ export function createBookingService({
             }
             throw err;
         }
-        const trip = released ? await giveBack(booking) : await readTrip(booking.tripId);
-        await bookings.writeUserBooking({ ...booking, status: "cancelled" });
+        let trip;
+        try {
+            trip = released ? await giveBack(booking) : await readTrip(booking.tripId);
+        } finally {
+            // Even when the seats could not be given back (already logged): bookings already says cancelled, and the
+            // list of the passenger must not show the booking as active
+            await bookings.writeUserBooking({ ...booking, status: "cancelled" });
+        }
         // Trip gone: no event, trip.deleted already removed the copy (requetes.md, "Événements quand aucune version…")
         if (trip) await publish("booking.cancelled", booking.bookingId, { tripId: booking.tripId, ...trip });
     }
@@ -297,15 +303,21 @@ export function createBookingService({
     }
 
     /**
-     * The SERIAL read that follows step 4, tried again on a failure. Still failing: the booking is confirmed, so 201;
-     * a cancellation made meanwhile finds a confirmed row in Q14 and gives the seats back itself.
+     * The SERIAL read that follows step 4, tried again on a failure. Still failing: the booking is confirmed, so 201.
+     * A cancellation still running finds a confirmed row in Q14 and gives the seats back itself; one already ended
+     * (its step 3 refused on a pending row) is not seen: logged to check by hand ("Limites connues" in requetes.md).
      */
-    async function readConfirmed(bookingId) {
+    async function readConfirmed({ bookingId, tripId }) {
         for (let read = 1; read <= MAX_FINAL_READS; read++) {
             try {
                 return await bookings.findBooking(bookingId, { serial: true });
             } catch (err) {
-                if (read === MAX_FINAL_READS) console.error(`Booking ${bookingId}: SERIAL read failed, answering 201:`, err);
+                if (read === MAX_FINAL_READS) {
+                    console.error(
+                        `Booking ${bookingId}, trip ${tripId}: SERIAL read failed, answering 201; check that it was not cancelled meanwhile:`,
+                        err,
+                    );
+                }
             }
         }
         return null;
@@ -323,7 +335,7 @@ export function createBookingService({
             // Compensate only a certain failure (requetes.md, step 3); undo tells whether step 4 passed after all
             if (err.inDoubt || !(await undo(booking, state.written))) throw err;
         }
-        const stored = await readConfirmed(booking.bookingId);
+        const stored = await readConfirmed(booking);
         if (stored?.status === "cancelled") {
             await finishCancellation({ ...booking, status: "cancelled" });
             throw AppError.conflict("The booking was cancelled while it was being made", "BOOKING_CANCELLED");

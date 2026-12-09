@@ -342,14 +342,20 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   il reste jusqu'à la prochaine écriture sur ce trajet (par exemple 2 places affichées sur un trajet complet). C'est
   accepté : ces tables servent l'affichage (Q10 est lue en `LOCAL_ONE`), la réservation revérifie toujours
   `trips.seats_left` (409 si le trajet est complet), et le script de réindexation à créer peut recopier les valeurs de
-  `trips`.
+  `trips`. Après un refus, la réservation qui réessaie n'écrit pas les copies (clés lues pour une autre version, voir
+  « Copies de `seats_left` » dans [requetes.md](requetes.md)) : elles gardent la valeur de la dernière écriture qui a
+  abouti sans refus, ce qui rend l'écart systématique sur la dernière place disputée. Même traitement.
 - **Copies et Q8 rapprochées** : les transactions légères sur `trips` passent dans l'ordre, mais pas les `BATCH` des
   copies. Deux modifications à quelques millisecondes, dont au moins une change la ville ou l'heure, peuvent laisser
   l'ancienne ligne dans une copie (un `BATCH` en retard la réécrit après qu'un autre l'a supprimée) : le trajet apparaît
   alors deux fois. De même, une modification suivie d'une suppression peut laisser dans les copies un trajet supprimé,
   qui mène à une 404. Même traitement que l'écart sur `seats_left` : accepté (Q7 fait foi), corrigé par le script de
   réindexation. `trips.version` ne suffit pas : en `USING TIMESTAMP`, elle serait bien plus petite que l'horodatage
-  des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle.
+  des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle. Une copie de `seats_left` écrite en
+  retard (Q13, Q14) juste après une suppression Q8 peut aussi recréer une **ligne partielle** (`UPDATE` est un upsert :
+  seulement les clés et `seats_left`), sur laquelle la liste de Q9 ou de Q10 échouerait (500), jusqu'à la réindexation
+  qui la supprime. Fenêtre très courte ; un mapper qui ignore une ligne sans `price` réglerait l'effet (à voir avec le
+  pôle API).
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 

@@ -871,3 +871,28 @@ describe("bookingService.listByUser (Q15)", () => {
         await assert.rejects(service.listByUser({ userId: ALICE }), { status: 503 });
     });
 });
+
+describe("bookingService: third review round", () => {
+    const quiet = (t) => t.mock.method(console, "error", () => {});
+
+    it("Q14: writes bookings_by_user as cancelled even when giving the seats back fails", async (t) => {
+        quiet(t);
+        const { db, model, service } = setup();
+        const booking = await service.book(ask(ALICE));
+        model.giveBackSeats.mock.mockImplementation(async () => Promise.reject(new Error("give back failed")));
+
+        await assert.rejects(service.cancel({ bookingId: booking.id, userId: ALICE }), /give back failed/);
+        assert.equal(db.byUser.get(booking.id).status, "cancelled");
+        assert.equal(db.bookings.get(booking.id).status, "cancelled");
+    });
+
+    it("names the booking and the trip to check when answering 201 without the final read", async (t) => {
+        const logError = quiet(t);
+        const { model, service } = setup();
+        model.findBooking.mock.mockImplementation(async () => Promise.reject(new Error("read failed")));
+
+        const booking = await service.book(ask(ALICE));
+        const message = logError.mock.calls.map((c) => c.arguments[0]).find((m) => /answering 201/.test(m));
+        assert.match(message, new RegExp(`Booking ${booking.id}, trip ${TRIP}: .*check that it was not cancelled`));
+    });
+});
