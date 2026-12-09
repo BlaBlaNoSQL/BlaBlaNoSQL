@@ -10,6 +10,7 @@
     "load:positions": "node --env-file-if-exists=../.env load-positions.js",
     "load:users": "node --env-file-if-exists=../.env load-users.js",
     "simulate:positions": "node --env-file-if-exists=../.env simulate-positions.js",
+    "import:open-data": "node --env-file-if-exists=../.env import-open-data.js",
     "test": "node --test",
     "lint": "eslint .",
     "format": "prettier --write .",

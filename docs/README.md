@@ -33,7 +33,7 @@ Les règles de travail, elles, sont dans [AGENTS.md](../AGENTS.md) et dans le `A
 | Documentation de l'API   | [api/api-rest.md](api/api-rest.md)                                           |
 | Schéma des bases         | [bases/cassandra.md](bases/cassandra.md), [bases/mongodb.md](bases/mongodb.md), [bases/seconde-base.md](bases/seconde-base.md), fichiers `.cql` et scripts MongoDB de `database/` |
 | Justification de la seconde base | [bases/seconde-base.md](bases/seconde-base.md)                       |
-| Jeu de données de démo   | Comptes générés : `database/seed-users.cql`. Trajets générés : `scripts/seed-trips.js` ([bases/cassandra.md](bases/cassandra.md), « Données de démo »). Jeu volumineux (import dans `scripts/`) : prévu, pas encore livré ; sa source et sa licence y seront notées |
+| Jeu de données de démo   | Comptes générés : `database/seed-users.cql`. Trajets générés : `scripts/seed-trips.js` ([bases/cassandra.md](bases/cassandra.md), « Données de démo »). Jeu volumineux : `scripts/import-open-data.js`, registre de preuve de covoiturage ([database/open-data.md](../database/open-data.md) : source, licence, volumétrie) |
 
 ## Tenir la documentation à jour
 
