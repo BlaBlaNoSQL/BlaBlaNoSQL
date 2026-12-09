@@ -232,29 +232,34 @@ l'index par le script.
 ## Reconstruire la copie
 
 `scripts/reindex-mongo.js` (issue #19) réécrit `trips_search` depuis la table `trips` de Cassandra : un document par
-trajet, puis la suppression des documents des autres trajets. L'état final est celui d'une collection vidée puis
-remplie à nouveau, sans moment où la recherche est vide. À lancer pour rattraper un événement perdu (API arrêtée entre
-l'écriture Cassandra et le `XADD`, MongoDB en panne), après un changement de validation, ou sur une base MongoDB
-repartie de zéro.
+trajet, sauf si sa copie est plus récente, puis la suppression des documents des autres trajets. L'état final est celui
+d'une collection vidée puis remplie à nouveau, sans moment où la recherche est vide. À lancer pour rattraper un
+événement perdu (API arrêtée entre l'écriture Cassandra et le `XADD`, MongoDB en panne), après un changement de
+validation, ou sur une base MongoDB repartie de zéro.
 
 ```bash
-# Depuis scripts/, bases démarrées, collection créée (trips-search.js ci-dessus), consommateur arrêté
+# Depuis scripts/, bases démarrées, collection créée (trips-search.js ci-dessus)
 npm ci
 npm run reindex:mongo -- --yes
 ```
 
 - **`--yes` obligatoire** : sans lui, le script s'arrête avant de lire, d'écrire ou de supprimer quoi que ce soit
   (lancement par erreur pendant une démonstration, par exemple).
-- **Consommateur `trip-indexer` arrêté** ([plus haut](#le-consommateur-trip-indexer)), vérifié à la main par la
-  personne qui lance le script. Une page est lue dans Cassandra avant d'être écrite : un document écrit entre-temps par
-  le consommateur serait remplacé par cet état plus ancien (`seatsLeft` d'avant une réservation, ou un trajet supprimé
-  entre-temps, qui redeviendrait cherchable). Les événements publiés pendant ce temps attendent dans le Stream et sont
-  traités au redémarrage du consommateur.
-- **Ordre des étapes** : toutes les pages sont écrites (*upsert* sur `_id`), **puis** `deleteMany({ _id: { $nin: <ids
-  écrits> } })` retire les trajets absents de Cassandra et ceux refusés cette fois-ci (comme si la collection avait été
-  vidée). Pendant l'écriture, la recherche garde l'ancienne copie, complétée au fur et à mesure. Si une base tombe en
-  cours de route, rien n'est supprimé : le relancer termine la reconstruction. La liste des `_id` écrits est gardée en
-  mémoire (environ 40 octets par trajet), sans souci aux volumes du projet.
+- **Le consommateur `trip-indexer` peut tourner pendant ce temps** ([plus haut](#le-consommateur-trip-indexer)). Une
+  page est lue dans Cassandra avant d'être écrite ; l'écriture est donc **conditionnelle**, comme celle du consommateur
+  pour `trip.created` et `trip.updated` : filtre `{ _id, version: { $not: { $gt: v } }, status: { $ne: "deleted" } }`
+  en *upsert*, `v` étant `trips.version` de la ligne (0 si elle n'en a pas). Une copie plus récente (le consommateur a
+  appliqué une réservation après la lecture de la page) ou supprimée fait refuser l'insertion (clé en double, 11000) :
+  elle est **gardée**, comptée dans `kept`, jamais supprimée. Une copie de version égale ou plus petite est remplacée.
+- **Ordre des étapes** : toutes les pages sont écrites, **puis** `deleteMany({ _id: { $nin: <ids écrits ou gardés> },
+  updatedAt: { $lt: <début du script> } })` retire les trajets absents de Cassandra et ceux refusés cette fois-ci (comme
+  si la collection avait été vidée). La condition sur `updatedAt` garde les copies écrites par le consommateur pendant
+  la reconstruction (trajet publié après la lecture de sa page : `updatedAt` est l'heure de l'événement). Une copie
+  supprimée (`deleted`) depuis le début du script part au lancement suivant. L'horloge de l'API et celle de la machine
+  qui lance le script doivent être à l'heure (quelques secondes d'écart sont sans effet sur ces cas). Pendant
+  l'écriture, la recherche garde l'ancienne copie, complétée au fur et à mesure. Si une base tombe en cours de route,
+  rien n'est supprimé : le relancer termine la reconstruction. La liste des `_id` écrits est gardée en mémoire (environ
+  40 octets par trajet), sans souci aux volumes du projet.
 - **Comptes** : les comptes applicatifs de `.env` (`CASSANDRA_*`, `MONGODB_URI`, `MONGODB_DB`), comme l'API. Le rôle
   `readWrite` suffit (`bulkWrite`, `deleteMany`) ; le script ne touche ni à la validation ni aux index.
 - **Lecture** : toute la table `trips`, par pages de 500 (`fetchSize`), en `LOCAL_QUORUM`, sans `WHERE` donc sans
@@ -264,21 +269,20 @@ npm run reindex:mongo -- --yes
   être lue dans son état d'avant : une raison de plus de lancer le script hors activité. Le prénom de chaque conducteur
   est lu une fois dans `users` (Q3).
 - **Écriture** : un document par trajet, construit par `toSearchDocument`, la même fonction que les trajets de démo,
-  écrit par `bulkWrite` non ordonné. Une option que Cassandra garde à `null` (trajet publié sans elle par l'API) n'est
-  pas recopiée, et `options` est omis si aucune n'est renseignée : la validation accepte une option absente, pas `null`.
+  plus `version` (`trips.version`, omis si la ligne n'en a pas, comme pour les trajets écrits avant ce champ), écrit par
+  `bulkWrite` non ordonné. Pour un même trajet, le document est celui que le consommateur écrit d'après son
+  `trip.created` ou `trip.updated`, `updatedAt` mis à part (vérifié sur un vrai MongoDB). Une option que Cassandra garde
+  à `null` (trajet publié sans elle par l'API) n'est pas recopiée, et `options` est omis si aucune n'est renseignée : la
+  validation accepte une option absente, pas `null`.
 - **Valeurs que Cassandra ne garde pas** : `driver.rating` vaut `null` et `driver.ratingCount` 0 ; `updatedAt` reprend
-  `created_at` du trajet, faute de date de dernière modification dans `trips`. Sans effet tant que les avis n'existent
-  pas ; avec l'issue #34, la reconstruction devra relire la note du conducteur avec son prénom, sinon elle efface les
-  notes de tous les documents jusqu'au `review.created` suivant.
-- **`version` et trajets supprimés** : `trips.version` existe ([cassandra.md](cassandra.md)) et la validation de
-  `trips_search` accepte le champ `version` (issue #18), mais `toSearchDocument` ne le recopie pas encore : les
-  documents reconstruits n'en ont pas (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un
-  trajet absent de `trips` sont supprimées. Au redémarrage du consommateur, un événement en attente plus ancien que la
-  copie reconstruite peut donc encore s'appliquer, jusqu'au prochain événement du trajet ; et un `trip.updated` en
-  retard d'un trajet supprimé recrée sa copie, puisque la copie `deleted` qui le bloquait a été retirée. **Reste à
-  faire** (issue #19) : `toSearchDocument` recopie `version`, et
-  l'écriture devient conditionnelle (seulement sur une copie absente ou de version plus petite), comme celle du
-  consommateur ([redis.md](redis.md), « Ordre »).
+  `created_at` du trajet, faute de date de dernière modification dans `trips`. Comme pour le consommateur, la note de la
+  copie est **gardée** quand elle compte plus d'avis du même conducteur : la reconstruction n'efface pas les notes
+  appliquées par `review.created`. Une copie perdue ou un conducteur changé repart sans note jusqu'au `review.created`
+  suivant ; avec l'issue #34, relire la note du conducteur avec son prénom.
+- **Trajets supprimés** : la copie `status: "deleted"` d'un trajet absent de `trips` est supprimée (le trajet n'existe
+  plus). Un `trip.updated` en retard de ce trajet, encore dans le Stream, recréerait alors sa copie, puisque la copie
+  `deleted` qui le bloquait a été retirée : cas rare (deux instances de l'API qui publient dans le désordre), réparé
+  par la reconstruction suivante.
 - **Trajet refusé** : conducteur sans prénom dans `users` (compte supprimé par exemple : tous ses trajets sont alors
   refusés, ce n'est pas forcément une erreur), ou document refusé par la validation. Signalé avec son `trip_id` et la
   raison, les autres sont écrits quand même, et son ancienne copie est supprimée ; code de sortie 1. Toute autre erreur
@@ -290,6 +294,7 @@ Sortie attendue :
 
 ```text
 Trips read from Cassandra: <n>; documents written: <n>.
+Documents kept (newer or deleted copy): <n>.
 Documents removed (trip absent from Cassandra or refused): <n>.
 ```
 
