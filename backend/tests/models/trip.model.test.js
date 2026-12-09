@@ -2,6 +2,7 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { createTripModel } from "../../models/trip.model.js";
+import { INSERT_TRIP, TRIP_COLUMNS } from "../../models/tripStatements.js";
 
 const { consistencies, BigDecimal, LocalDate, Uuid } = cassandra.types;
 
@@ -76,6 +77,17 @@ describe("tripModel", () => {
             assert.ok(trips.params[11] instanceof BigDecimal);
             assert.equal(trips.params[11].toString(), "18.5");
             assert.deepEqual(byRoute.params.slice(0, 3), ["limoges", "saint-etienne", LocalDate.fromString("2026-12-18")]);
+        });
+        it("publishes with the shared statements, without condition, and trips.version at 1 (issue #94)", async () => {
+            const client = fakeClient();
+            await createTripModel(() => client).insert(TRIP, KEYS);
+
+            const [trips] = client.batch.mock.calls[0].arguments[0];
+            assert.equal(trips.query, INSERT_TRIP);
+            assert.doesNotMatch(trips.query, /IF NOT EXISTS/);
+            assert.equal(trips.params.length, TRIP_COLUMNS.length);
+            assert.equal(trips.params[TRIP_COLUMNS.indexOf("version")], 1);
+            assert.equal(trips.params[TRIP_COLUMNS.indexOf("smoking")], null);
         });
     });
 

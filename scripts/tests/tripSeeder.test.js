@@ -2,6 +2,7 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { buildDemoTrips, DRIVERS, tripId } from "../lib/demoTrips.js";
+import { copyStatements, INSERT_TRIP_IF_ABSENT } from "../../backend/models/tripStatements.js";
 import { createTripSeeder, toSearchDocument } from "../lib/tripSeeder.js";
 
 const { BigDecimal, consistencies, Uuid } = cassandra.types;
@@ -97,6 +98,25 @@ describe("tripSeeder", () => {
             assert.deepEqual(mongoOptions, { upsert: true });
             assert.equal(document.price, 18.5);
             assert.equal(document.driver.name, "Dominique");
+        });
+
+        it("publishes with the statements of the API model (issue #94), the trips row being kept if there", async () => {
+            const row = storedRow(first);
+            const client = fakeClient([
+                [/^INSERT INTO trips /, () => result({ applied: true })],
+                [/^SELECT .* FROM trips /, () => result({ rows: [row] })],
+                [/^SELECT first_name/, () => result({ rows: [{ first_name: "Dominique" }] })],
+            ]);
+            await createTripSeeder({ client, collection: fakeCollection() }).seed([first]);
+
+            assert.equal(client.execute.mock.calls[0].arguments[0], INSERT_TRIP_IF_ABSENT);
+            const [statements] = client.batch.mock.calls[0].arguments;
+            const expected = copyStatements(row, statements[0].params[2]);
+            assert.deepEqual(
+                statements.map((st) => st.query),
+                expected.map((st) => st.query),
+            );
+            assert.deepEqual(statements[1].params, expected[1].params);
         });
 
         it("keeps a trip already there and rewrites the copies from what is stored, not from the new dates", async () => {

@@ -67,8 +67,9 @@ jobs:
               echo "::notice::$project : pas encore de package.json, job ignoré."
             elif touched "^($project/|\.nvmrc$|\.github/workflows/ci\.yml$)"; then
               projects+=("$project")
-            # scripts/ importe backend/utils/tripKeys.js : un changement de ce fichier relance aussi ses tests.
-            elif [[ $project == scripts ]] && touched '^backend/utils/tripKeys\.js$'; then
+            # scripts/ importe backend/utils/tripKeys.js et backend/models/tripStatements.js : un changement de l'un
+            # d'eux relance aussi ses tests.
+            elif [[ $project == scripts ]] && touched '^backend/(utils/tripKeys|models/tripStatements)\.js$'; then
               projects+=("$project")
             fi
           done

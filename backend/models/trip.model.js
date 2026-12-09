@@ -1,5 +1,6 @@
 import cassandra from "cassandra-driver";
 import { cassandraClient } from "../config/cassandra.js";
+import { copyStatements, FIRST_VERSION, INSERT_TRIP, tripParams } from "./tripStatements.js";
 
 const { consistencies, BigDecimal, LocalDate, Uuid } = cassandra.types;
 
@@ -8,13 +9,6 @@ const QUORUM = { prepare: true, consistency: consistencies.localQuorum };
 /** Q10 is the fallback search: a display copy, LOCAL_ONE is enough (docs/bases/requetes.md). */
 const ONE = { prepare: true, consistency: consistencies.localOne };
 
-const INSERT_TRIP = `INSERT INTO trips (trip_id, driver_id, origin_city, origin_key, origin_lat, origin_lon,
-    destination_city, destination_key, destination_lat, destination_lon, departure_time, price, seats_total, seats_left,
-    status, pets, smoking, luggage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-const INSERT_BY_ROUTE_DATE = `INSERT INTO trips_by_route_date (origin_key, destination_key, day, departure_time,
-    trip_id, origin_city, destination_city, driver_id, price, seats_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-const INSERT_BY_DRIVER = `INSERT INTO trips_by_driver (driver_id, departure_time, trip_id, origin_city,
-    destination_city, price, seats_total, seats_left, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 const SELECT_BY_ID = "SELECT * FROM trips WHERE trip_id = ?";
 const SELECT_BY_ROUTE_DATE = `SELECT trip_id, driver_id, origin_city, destination_city, departure_time, price,
     seats_left FROM trips_by_route_date WHERE origin_key = ? AND destination_key = ? AND day = ? LIMIT ?`;
@@ -57,73 +51,38 @@ function toSearchItem(row) {
 export function createTripModel(getClient) {
     return {
         /**
-         * Q6: one logged BATCH over the three tables. seats_left is written without condition: the trip is new, no
-         * booking can target it yet (docs/bases/cassandra.md, "Q6, publier").
+         * Q6: one logged BATCH over the three tables, statements of tripStatements.js (shared with the demo trips
+         * loader). seats_left is written without condition: the trip is new, no booking can target it yet
+         * (docs/bases/cassandra.md, "Q6, publier"). trips.version starts at 1.
          * @param {ReturnType<typeof toTrip>} trip
          * @param {{ originKey: string, destinationKey: string, day: string }} keys Normalized cities, Paris day
          */
         async insert(trip, { originKey, destinationKey, day }) {
-            const tripId = Uuid.fromString(trip.id);
-            const driverId = Uuid.fromString(trip.driverId);
-            const departure = new Date(trip.departureTime);
-            const price = BigDecimal.fromString(String(trip.price));
             const { origin, destination, options } = trip;
+            const row = {
+                trip_id: Uuid.fromString(trip.id),
+                driver_id: Uuid.fromString(trip.driverId),
+                origin_city: origin.city,
+                origin_key: originKey,
+                origin_lat: origin.lat,
+                origin_lon: origin.lon,
+                destination_city: destination.city,
+                destination_key: destinationKey,
+                destination_lat: destination.lat,
+                destination_lon: destination.lon,
+                departure_time: new Date(trip.departureTime),
+                price: BigDecimal.fromString(String(trip.price)),
+                seats_total: trip.seatsTotal,
+                seats_left: trip.seatsLeft,
+                status: trip.status,
+                version: FIRST_VERSION,
+                pets: options.pets,
+                smoking: options.smoking,
+                luggage: options.luggage,
+                created_at: new Date(trip.createdAt),
+            };
             await getClient().batch(
-                [
-                    {
-                        query: INSERT_TRIP,
-                        params: [
-                            tripId,
-                            driverId,
-                            origin.city,
-                            originKey,
-                            origin.lat,
-                            origin.lon,
-                            destination.city,
-                            destinationKey,
-                            destination.lat,
-                            destination.lon,
-                            departure,
-                            price,
-                            trip.seatsTotal,
-                            trip.seatsLeft,
-                            trip.status,
-                            options.pets,
-                            options.smoking,
-                            options.luggage,
-                            new Date(trip.createdAt),
-                        ],
-                    },
-                    {
-                        query: INSERT_BY_ROUTE_DATE,
-                        params: [
-                            originKey,
-                            destinationKey,
-                            LocalDate.fromString(day),
-                            departure,
-                            tripId,
-                            origin.city,
-                            destination.city,
-                            driverId,
-                            price,
-                            trip.seatsLeft,
-                        ],
-                    },
-                    {
-                        query: INSERT_BY_DRIVER,
-                        params: [
-                            driverId,
-                            departure,
-                            tripId,
-                            origin.city,
-                            destination.city,
-                            price,
-                            trip.seatsTotal,
-                            trip.seatsLeft,
-                            trip.status,
-                        ],
-                    },
-                ],
+                [{ query: INSERT_TRIP, params: tripParams(row) }, ...copyStatements(row, LocalDate.fromString(day))],
                 { ...QUORUM, logged: true },
             );
         },
