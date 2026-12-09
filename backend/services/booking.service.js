@@ -43,9 +43,11 @@ export function createBookingService({
                     seats,
                 }),
             );
-            if (result.applied) return { seatsLeft: result.seatsLeft, version: result.version };
+            if (result.applied) return result.seatsLeft;
 
-            if (!result.exists) throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
+            if (result.currentStatus === null) {
+                throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
+            }
             if (result.currentStatus !== "planned") {
                 throw AppError.conflict("Trip is not open for booking", "TRIP_NOT_PLANNED");
             }
@@ -53,36 +55,9 @@ export function createBookingService({
                 throw AppError.conflict("Not enough seats left", "NO_SEATS_LEFT");
             }
             expectedSeatsLeft = result.currentSeatsLeft;
-            expectedVersion = result.currentVersion;
         }
 
-        throw AppError.serviceUnavailable("Could not reserve seats due to concurrent updates");
-    }
-
-    async function restoreSeatsWithRetry(tripId, initialSeatsLeft, initialVersion, seats) {
-        let expectedSeatsLeft = initialSeatsLeft;
-        let expectedVersion = initialVersion;
-
-        for (let attempt = 0; attempt < MAX_SEAT_RETRIES; attempt += 1) {
-            try {
-                const result = await bookings.restoreTripSeats({
-                    tripId,
-                    expectedSeatsLeft,
-                    expectedVersion,
-                    seats,
-                });
-                if (result.applied) return { seatsLeft: result.seatsLeft, version: result.version };
-                if (!result.exists) return null;
-                expectedSeatsLeft = result.currentSeatsLeft;
-                expectedVersion = result.currentVersion;
-            } catch (err) {
-                console.error(`Cassandra: failed to restore ${seats} seat(s) on trip ${tripId}: ${err.message}`);
-                return null;
-            }
-        }
-
-        console.error(`Cassandra: exhausted ${MAX_SEAT_RETRIES} retries restoring ${seats} seat(s) on trip ${tripId}`);
-        return null;
+        throw AppError.conflict("Could not reserve seats due to concurrent bookings");
     }
 
     async function syncSideEffects(eventType, trip, bookingId, seatsLeft, version, occurredAt) {
@@ -174,12 +149,13 @@ export function createBookingService({
             );
             if (!claimed) throw AppError.conflict("You already have a booking for this trip", "ALREADY_BOOKED");
 
-            // Step 2: decrement seats_left and bump version (release pending slot on ANY failure, including 503)
-            let taken;
+            // Step 2: decrement seats_left with LWT. Whatever the failure (no seat left, trip gone, database outage turned
+            // into a 503), the pending slot of step 1 is released, or the passenger could never book this trip again.
+            let newSeatsLeft;
             try {
-                taken = await takeSeatsWithRetry(trip, seats);
+                newSeatsLeft = await takeSeatsWithRetry(trip, seats);
             } catch (err) {
-                await safeReleaseSlot(tripId, userId, bookingId);
+                await safeReleaseSlot(tripId, userId);
                 throw err;
             }
 

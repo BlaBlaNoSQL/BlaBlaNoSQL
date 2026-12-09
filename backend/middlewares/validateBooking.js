@@ -5,6 +5,8 @@ const CURSOR_PATTERN = /^[0-9a-f]+$/i;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const MAX_CURSOR_LENGTH = 512;
+/** The Cassandra driver gives its page state as a hexadecimal string; anything else would make the driver fail (500). */
+const CURSOR_PATTERN = /^[0-9a-f]+$/i;
 
 /**
  * Validates path parameter `:id` (trip UUID) and optional body `{ seats }` (default 1, integer >= 1).

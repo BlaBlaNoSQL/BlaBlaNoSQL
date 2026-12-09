@@ -62,10 +62,13 @@ jobs:
           touched() { [[ $all == true ]] || grep -qE "$1" <<<"$files"; }
 
           projects=()
-          for project in backend frontend; do
+          for project in backend frontend scripts; do
             if [[ ! -f $project/package.json ]]; then
               echo "::notice::$project : pas encore de package.json, job ignoré."
             elif touched "^($project/|\.nvmrc$|\.github/workflows/ci\.yml$)"; then
+              projects+=("$project")
+            # scripts/ importe backend/utils/tripKeys.js : un changement de ce fichier relance aussi ses tests.
+            elif [[ $project == scripts ]] && touched '^backend/utils/tripKeys\.js$'; then
               projects+=("$project")
             fi
           done

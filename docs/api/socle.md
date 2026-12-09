@@ -203,6 +203,11 @@ En plus du model factice des trajets, `models/` contient :
 | `models/loginAttempt.model.js`  | Compteurs de tentatives de connexion par IP et par e-mail haché ([redis.md](../bases/redis.md))        |
 | `models/tokenRevocation.model.js` | Révocation des jetons d'accès (`jwt:revoked`, `jwt:revoked-before`)                                  |
 | `models/position.model.js`      | Dernière position d'un trajet, carte des trajets en circulation, canal en direct                       |
+| `models/tripEvent.model.js`     | Publication des événements `events:trips` après une écriture Cassandra ([redis.md](../bases/redis.md)) |
+
+Deux utilitaires servent aux models et aux services : `utils/writeThenPublish.js` fait l'écriture Cassandra puis publie
+l'événement qui la décrit (à utiliser pour toute écriture de trajet, de réservation ou d'avis), et `utils/isUuid.js`
+vérifie le format UUID d'un identifiant (partagé par les models et le futur middleware de validation des ids).
 
 `services/position.service.js` calcule la progression d'un trajet le long de son itinéraire (`buildRoute`,
 `computeProgress`, `distanceMeters`) : voir « Pour le pôle API » dans [requetes.md](../bases/requetes.md). Le client

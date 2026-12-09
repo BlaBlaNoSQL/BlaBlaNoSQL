@@ -51,7 +51,7 @@ l'ingestion continue et les historiques volumineux, ce que le sujet met en avant
 |---|---|---|
 | Historique des positions et rejeu | ✅ Excellent | `positions_by_trip`, partition `(trip_id, day)`, clustering `ts` : lecture par plage native |
 | Trajets, réservations, utilisateurs, avis | ✅ Bon | Une table par requête, dénormalisation assumée |
-| Places restantes sans surréservation | ✅ Possible | Transaction légère `SET seats_left = ? IF seats_left = ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
+| Places restantes sans surréservation | ✅ Possible | Transaction légère `SET seats_left = ?, version = ? IF seats_left = ? AND version = ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
 | Recherche départ / arrivée / date | ✅ Bon | Partition `(origin_city, destination_city, day)` |
 | Filtres secondaires (prix max, note min, places) | ⚠️ Moyen | Pas de filtre hors clé sans `ALLOW FILTERING` (anti-pattern du cours) ; filtrage côté API sur une partition bornée, ou index SAI de Cassandra 5 à valider |
 | Recherche par proximité (« départs à moins de 10 km ») | ❌ Faible | Aucun index géospatial natif |
@@ -169,7 +169,7 @@ flowchart LR
 - Le consommateur fait un *upsert* par `trip_id` : rejouer un événement ne crée pas de doublon (**idempotence**,
   bonne pratique du cours sur la cohérence).
 - Les messages non acquittés (`XPENDING`) sont retraités au redémarrage du consommateur.
-- Si l'API plante entre l'étape 1 et l'étape 2, l'événement est perdu : un script `scripts/reindex-mongo` reconstruit
+- Si l'API plante entre l'étape 1 et l'étape 2, l'événement est perdu : un script `scripts/reindex-mongo.js` reconstruit
   MongoDB depuis Cassandra (lancé au démarrage et à la demande). Ce choix évite un mécanisme de type *outbox*, trop
   lourd pour 16 h ; il est documenté comme compromis.
 - Événements émis : `trip.created`, `trip.updated`, `trip.deleted`, `booking.created`, `booking.cancelled` (mise à
@@ -402,7 +402,7 @@ historique des positions.
   lent) ; aucune donnée métier n'est perdue. Les événements émis pendant la panne sont rattrapés par la reconstruction
   de MongoDB.
 - Perte de MongoDB : la recherche avancée et les statistiques sont indisponibles ; la recherche simple retombe sur
-  `trips_by_route_date` dans Cassandra. Au retour, `scripts/reindex-mongo` resynchronise la copie.
+  `trips_by_route_date` dans Cassandra. Au retour, `scripts/reindex-mongo.js` resynchronise la copie.
 
 ---
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLogoutOnExpiredSession } from "./useLogoutOnExpiredSession.js";
 
 /**
  * @typedef {object} SubmitState
@@ -15,6 +16,7 @@ import { useState } from "react";
  */
 export function useFormSubmit(action) {
     const [state, setState] = useState({ status: "idle", error: null });
+    useLogoutOnExpiredSession(state.error);
 
     const submit = async (values) => {
         if (state.status === "loading") return;

@@ -105,7 +105,6 @@ Le détail est dans [docs/equipe/organisation-git.md](docs/equipe/organisation-g
 | Stockage du jeton, refresh token | [docs/securite/jwt.md](docs/securite/jwt.md)                                                    |
 | Suivi de position        | Interrogation régulière de l'API ou WebSocket                                                           |
 | Pagination               | Par page ou par curseur : [docs/api/api-rest.md](docs/api/api-rest.md)                                          |
-| Places restantes         | Transaction légère ou compteur séparé : [docs/bases/cassandra.md](docs/bases/cassandra.md)                  |
 | Périmètre du cluster     | Deux datacenters simulés ou un seul nœud : [docs/architecture/architecture.md](docs/architecture/architecture.md)                 |
 
 Une fois un point tranché : l'écrire dans le fichier de `docs/` concerné, l'ajouter à

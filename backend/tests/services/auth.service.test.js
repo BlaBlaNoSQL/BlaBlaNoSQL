@@ -2,6 +2,7 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
 import cassandra from "cassandra-driver";
+import { errorHandler } from "../../middlewares/errorHandler.js";
 import { createAuthService, MAX_LOGIN_ATTEMPTS } from "../../services/auth.service.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -35,7 +36,7 @@ function setup(overrides = {}) {
             register: mock.fn(async () => ({ ip: 1, email: 1 })),
             resetEmail: mock.fn(async () => {}),
         },
-        tokens: { sign: mock.fn(() => "signed.jwt.token") },
+        sessions: { open: mock.fn(async () => ({ accessToken: "signed.jwt.token", refreshToken: "refresh-token" })) },
         hashSecret: () => "hmac_secret",
         ...overrides,
     };
@@ -84,10 +85,10 @@ describe("authService", () => {
     });
 
     describe("login", () => {
-        it("returns an access token and clears the email counter, not the IP one", async () => {
+        it("opens a session and clears the email counter, not the IP one", async () => {
             const { deps, service } = setup();
-            assert.deepEqual(await service.login(LOGIN), { accessToken: "signed.jwt.token" });
-            assert.deepEqual(deps.tokens.sign.mock.calls[0].arguments[0], { userId: USER_ID, role: "conducteur" });
+            assert.deepEqual(await service.login(LOGIN), { accessToken: "signed.jwt.token", refreshToken: "refresh-token" });
+            assert.deepEqual(deps.sessions.open.mock.calls[0].arguments[0], { userId: USER_ID, role: "conducteur" });
             assert.equal(deps.attempts.resetEmail.mock.callCount(), 1);
             assert.equal(deps.users.findByEmail.mock.calls[0].arguments[0], "lea@example.com");
         });
@@ -121,13 +122,13 @@ describe("authService", () => {
             assert.equal(wrong.deps.attempts.resetEmail.mock.callCount(), 0);
         });
 
-        it("answers 403 for a banned account with the right password, without issuing a token", async () => {
+        it("answers 403 for a banned account with the right password, without opening a session", async () => {
             const { deps, service } = setup();
             const account = await deps.users.findByEmail();
             deps.users.findByEmail.mock.mockImplementation(async () => ({ ...account, status: "banned" }));
 
             await assert.rejects(service.login(LOGIN), (err) => err.status === 403 && err.code === "FORBIDDEN");
-            assert.equal(deps.tokens.sign.mock.callCount(), 0);
+            assert.equal(deps.sessions.open.mock.callCount(), 0);
         });
 
         it("answers 401, not 403, for a banned account with a wrong password", async () => {
@@ -198,6 +199,23 @@ describe("authService", () => {
             const { deps, service } = setup();
             deps.users.findById.mock.mockImplementation(async () => null);
             await assert.rejects(service.getProfile(USER_ID), (err) => err.status === 404);
+        });
+
+        it("lets the model error for a malformed sub through, so that it ends as a logged 500 and never a 404", async (t) => {
+            const logError = t.mock.method(console, "error", () => {});
+            const bug = new Error("findById expects a uuid");
+            const { deps, service } = setup();
+            deps.users.findById.mock.mockImplementation(async () => Promise.reject(bug));
+
+            const err = await service.getProfile("not-a-uuid").catch((e) => e);
+            assert.equal(err, bug);
+
+            // What the client then receives, through the only error exit of the API
+            const res = { status: mock.fn(() => res), json: mock.fn() };
+            errorHandler(err, {}, res, () => {});
+            assert.equal(res.status.mock.calls[0].arguments[0], 500);
+            assert.equal(res.json.mock.calls[0].arguments[0].error.code, "INTERNAL_ERROR");
+            assert.equal(logError.mock.calls[0].arguments[0], bug);
         });
     });
 });

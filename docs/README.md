@@ -8,7 +8,7 @@ Les règles de travail, elles, sont dans [AGENTS.md](../AGENTS.md) et dans le `A
 | Tiroir                          | Ce qu'on y trouve                                                                  | Tenu par                              |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------- |
 | [architecture/](architecture/)  | [architecture.md](architecture/architecture.md) : schéma global, répartition des données, CAP, réplication · [analyse-bdd.md](architecture/analyse-bdd.md) : analyse et architecture des trois bases | Architecte NoSQL        |
-| [bases/](bases/)                | [requetes.md](bases/requetes.md) : toutes les requêtes (*query-first*) · [cassandra.md](bases/cassandra.md) : requêtes et tables · [redis.md](bases/redis.md) : clés et événements · [mongodb.md](bases/mongodb.md) : collection `trips_search`, validation et index · [seconde-base.md](bases/seconde-base.md) : choix et justification · [securite.md](bases/securite.md) : comptes, droits, sauvegardes | Pôles base principale et base secondaire |
+| [bases/](bases/)                | [requetes.md](bases/requetes.md) : toutes les requêtes (*query-first*) · [cassandra.md](bases/cassandra.md) : requêtes et tables · [redis.md](bases/redis.md) : clés et événements · [mongodb.md](bases/mongodb.md) : collection `trips_search`, validation et index · [seconde-base.md](bases/seconde-base.md) : choix et justification · [securite.md](bases/securite.md) : comptes, droits, sauvegardes · [charge-positions.md](bases/charge-positions.md) : test de charge des positions (Redis) | Pôles base principale et base secondaire |
 | [api/](api/)                    | [api-rest.md](api/api-rest.md) : le contrat entre le back et le front · [socle.md](api/socle.md) : démarrage, connexion aux bases, CORS, erreurs, model factice, tests | Pôle API |
 | [securite/](securite/)          | [jwt.md](securite/jwt.md) : rôles, jeton, middlewares, cas à tester                | Pôle Sécurité JWT                     |
 | [front/](front/)                | [accessibilite.md](front/accessibilite.md) : règles d'accessibilité et vérifications · [maquettes.md](front/maquettes.md) : écrans de v0.2 et v0.3, palette et contrastes | Pôle React |
@@ -33,7 +33,7 @@ Les règles de travail, elles, sont dans [AGENTS.md](../AGENTS.md) et dans le `A
 | Documentation de l'API   | [api/api-rest.md](api/api-rest.md)                                           |
 | Schéma des bases         | [bases/cassandra.md](bases/cassandra.md), [bases/mongodb.md](bases/mongodb.md), [bases/seconde-base.md](bases/seconde-base.md), fichiers `.cql` et scripts MongoDB de `database/` |
 | Justification de la seconde base | [bases/seconde-base.md](bases/seconde-base.md)                       |
-| Jeu de données de démo   | Comptes générés : `database/seed-users.cql`. Jeu volumineux (import dans `scripts/`) : prévu, pas encore livré ; sa source et sa licence y seront notées |
+| Jeu de données de démo   | Comptes générés : `database/seed-users.cql`. Trajets générés : `scripts/seed-trips.js` ([bases/cassandra.md](bases/cassandra.md), « Données de démo »). Jeu volumineux (import dans `scripts/`) : prévu, pas encore livré ; sa source et sa licence y seront notées |
 
 ## Tenir la documentation à jour
 
