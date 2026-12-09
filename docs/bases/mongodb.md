@@ -83,7 +83,10 @@ Plus l'index `_id_` créé par MongoDB, qui sert les *upserts* par `trip_id`.
 
 **Collation de `route_departure_price`** (issue #20) : les villes sont comparées en français sans tenir compte de la
 casse, des accents, des espaces ni de la ponctuation. « saint etienne » trouve donc « Saint-Étienne », comme la clé
-`cityKey` des tables Cassandra. Une requête n'utilise cet index pour les villes **que si elle porte la même
+`cityKey` des tables Cassandra. Les deux règles ne sont pas identiques : la collation colle les mots (« saintetienne »
+trouve « Saint-Étienne », pas `cityKey`, qui donne `saintetienne` au lieu de `saint-etienne`) et compare les lettres
+non latines, que `cityKey` retire. Une même recherche peut donc trouver plus de trajets sur MongoDB que sur le repli
+Cassandra (Q10). Une requête n'utilise cet index pour les villes **que si elle porte la même
 collation** (`CITY_COLLATION`, `backend/models/tripSearchQuery.model.js`) : sans elle, MongoDB lit toute la collection.
 
 ## Créer ou mettre à jour la collection
@@ -210,8 +213,14 @@ Cassandra (Q10) restent les siens.
 - **Cache** : seul Q11 est mis en cache, 60 s, sous `search:<hash>` ([redis.md](redis.md)). Le deuxième appel identique
   est servi par Redis sans lire MongoDB. Q12 ne l'est pas : une même position revient rarement. Pendant ces 60 s, un
   résultat peut montrer une place déjà prise ou un trajet parti depuis : la réservation (Q13) revérifie tout dans
-  Cassandra. Redis en panne ou lent (500 ms) : la recherche se fait sans cache, l'incident est journalisé, jamais de
-  503 pour le cache seul.
+  Cassandra. Redis en panne ou lent (500 ms) : la recherche se fait sans cache, jamais de 503 pour le cache seul.
+  `withRedis` journalise la cause, le service seulement l'étape sautée (`Search cache: read of <clé> skipped`). Clé
+  d'une recherche : [redis.md](redis.md).
+- **Entrées** : le pôle API valide chaque paramètre avant d'appeler le service. Le service refuse en plus avec 400
+  (`VALIDATION_ERROR`, champ dans `details`), avant toute lecture, les valeurs qui feraient échouer MongoDB : `sort`
+  hors de `departureTime`, `price`, `rating` ; `limit` qui n'est pas un entier ; pour Q12, `lat` hors de -90 à 90,
+  `lon` hors de -180 à 180, `radiusKm` qui n'est pas un nombre > 0. Une limite entière hors de 1 à 50 et un rayon
+  au-delà de 50 km sont bornés, pas refusés.
 - **MongoDB injoignable** : 503 (`withMongo`). Une autre erreur (requête cassée) reste une 500 visible.
 
 Essai sur un vrai MongoDB 8.2 et un vrai Redis 8.0 (conteneurs jetables, dix trajets) : bornes du jour de Paris (départ
