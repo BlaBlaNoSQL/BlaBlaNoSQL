@@ -57,7 +57,7 @@ Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md
 | bookings_by_trip | trip_id | user_id | booking_id, first_name, last_name, seats, status, created_at |
 | bookings_by_user | user_id | created_at DESC, booking_id | trip_id, seats, status |
 | reviews_by_user | target_user_id | created_at DESC, review_id | author_id, trip_id, rating, comment, author_role |
-| positions_by_trip | (trip_id, day) | ts DESC | lat, lon, speed |
+| positions_by_trip | (trip_id, day), day en UTC | ts ASC | lat, lon, speed |
 
 ## Tables créées
 
@@ -357,7 +357,7 @@ position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)).
 
 | Table | Requête servie | Clé de partition | Clustering |
 |---|---|---|---|
-| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré | `(trip_id, day)` | `ts DESC` |
+| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré | `(trip_id, day)` | `ts ASC` |
 
 | Colonne | Type | Rôle |
 |---|---|---|
@@ -375,11 +375,15 @@ position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)).
 - **`day` en UTC**, et non à l'heure de Paris comme `trips_by_route_date` : ici, personne ne cherche « le jour » ; il
   faut seulement que toutes les instances de l'API rangent un point dans la même partition, sans dépendre de leur
   fuseau ni du changement d'heure.
-- **`ts DESC`** : la dernière position (repli de Q21) est la première ligne de la partition du jour. Le rejeu lit dans
-  l'autre sens (`ORDER BY ts ASC`), ce que Cassandra permet sur une partition.
+- **`ts ASC`** : le rejeu, lecture principale de la table, lit dans l'ordre du clustering. La dernière position (repli
+  de Q21, Redis la sert d'habitude) se lit à rebours, avec `ORDER BY ts DESC LIMIT 1` : une seule ligne. L'ordre ne
+  peut plus changer une fois la table créée (il faudrait une nouvelle table) : il est choisi pour la lecture fréquente.
 - **Pas de TTL** : le sujet demande de conserver l'historique ([analyse-bdd.md](../architecture/analyse-bdd.md)).
 - **Compaction `TimeWindowCompactionStrategy`** par fenêtre d'un jour : série temporelle écrite une fois et jamais
-  modifiée, chaque fenêtre est compactée une seule fois.
+  modifiée, chaque fenêtre est compactée une seule fois. Sans TTL, rien ne retire les fenêtres : un fichier par jour
+  s'accumule, sans gêne pour une lecture, qui ne vise qu'un jour. La fenêtre dépend de l'**heure d'écriture**, pas de
+  `ts` : un lot renvoyé le lendemain, ou un jeu de démo daté du passé, tombe dans la fenêtre du jour d'écriture.
+  Cela ne change rien aux résultats, seulement au rangement des fichiers.
 - **Aucun index ni `ALLOW FILTERING`** : chaque requête désigne une partition complète et borne `ts`.
 
 #### Écritures et lectures (à appliquer par le pôle API)
@@ -401,14 +405,31 @@ position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)).
 - **Q22, bornes** : `from` et `to` sont **inclus**. Si le contrat les laisse vides, le service choisit les bornes :
   par exemple `from` = départ du trajet (`trips.departure_time`) et `to` = maintenant, ou `from` + 2 jours si le
   trajet est fini. `from` après `to` : le middleware répond 400 avant l'appel (le model renvoie une liste vide).
-- **Q22, durée** : au plus `MAX_REPLAY_DAYS` (7) jours UTC couverts, soit au plus 7 requêtes. Le middleware refuse une
-  plage plus longue en 400 ; le model la refuse aussi, par une erreur non typée (500), sans lire la base.
+- **Q22, durée** : au plus `MAX_REPLAY_DAYS` (7) **jours UTC couverts**, soit au plus 7 requêtes. Ce n'est pas une
+  durée de 7 × 24 h : du 1er à midi au 8 à minuit, la plage dure 6,5 jours mais touche 8 jours UTC. Le middleware de
+  `GET /trips/:id/positions` compte avec `countReplayDays(from, to)`, exportée par le model, et répond 400 au-delà de
+  7 : c'est la même fonction que le model, donc la même règle. Le model la refuse aussi, par une erreur non typée
+  (500), sans lire la base ni lister les jours. Ce cas 400 est à ajouter au [contrat d'API](../api/api-rest.md).
+- **Heures** : `ts`, `from` et `to` sont des chaînes ISO 8601 **avec fuseau** (`Z` ou `+01:00`), vérifiées par
+  `isIsoDateTime` (`backend/utils/isIsoDateTime.js`). Une heure sans fuseau serait lue à l'heure du serveur, et le point
+  partirait dans une autre partition sur une instance d'un autre fuseau : le model la refuse.
+- **Points** : `lat` (-90 à 90) et `lon` (-180 à 180) sont obligatoires, `speed` est absente ou ≥ 0, comme dans le
+  contrat. Le model refuse un lot dont un point sort de ces bornes, avant toute écriture.
 - **Q22, volume** : toutes les pages d'un jour sont lues (le driver suit le `pageState`). La réponse n'est pas paginée,
   comme le prévoit le contrat ; à revoir avec le choix « Pagination » ([AGENTS.md](../../AGENTS.md) §7) si les
   plages deviennent longues.
-- **Q21, repli** : pas encore de méthode. Elle lira `LIMIT 1` dans la partition du jour, puis de la veille.
+- **Q21, repli** : pas encore de méthode. Elle lira `ORDER BY ts DESC LIMIT 1` dans la partition du jour, puis de la
+  veille.
+- **Droits (pôle API)** : le model n'en vérifie aucun. Avant `findRange`, la route vérifie que l'utilisateur participe
+  au trajet de l'`id` de l'URL (contrat : « participant »). Un passager voit alors tout l'historique du trajet, y
+  compris avant sa montée : à confirmer avec le pôle API.
+- **Ordre de Q20** : Cassandra d'abord, la donnée durable ([analyse-bdd.md](../architecture/analyse-bdd.md)). Si
+  Cassandra est indisponible, Redis n'est pas écrit et le suivi en direct s'arrête aussi (503). Choix à confirmer avec
+  le pôle API.
 - **Cohérence `ONE`** : un point perdu ou lu en retard est remplacé par le suivant quelques secondes après ; la
   disponibilité de l'écriture compte plus que l'exactitude d'un point ([architecture.md](../architecture/architecture.md)).
+  Si le cluster à deux datacenters est retenu, passer à `LOCAL_ONE`, qui ne sort pas du datacenter local (point
+  « Périmètre du cluster », [AGENTS.md](../../AGENTS.md) §7). Sur un seul nœud, les deux sont équivalents.
 
 ## Données de démo
 

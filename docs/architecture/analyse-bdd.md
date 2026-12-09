@@ -180,7 +180,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     SIM[Simulateur GPS] -->|POST /trips/:id/positions<br/>lot de points| API[API Express]
-    API -->|INSERT asynchrone, consistency ONE| C[(Cassandra<br/>positions_by_trip)]
+    API -->|INSERT en parallèle, sans lecture, consistency ONE| C[(Cassandra<br/>positions_by_trip)]
     API -->|script Lua EVAL : HSET + EXPIRE + GEOADD + ZADD + PUBLISH| R[(Redis<br/>état courant)]
     R -->|Pub/Sub| API
     API -->|Server-Sent Events| FRONT[React : suivi en direct]
@@ -313,8 +313,10 @@ front.
 
 - **Requêtes préparées** partout et politique de répartition *token-aware* et *DC-aware* du driver (requête envoyée
   directement à un nœud qui possède la donnée, dans le DC local).
-- **Écritures de positions asynchrones** (`executeConcurrent`) en `ONE`, sans lecture préalable.
-- **`positions_by_trip`** : partition `(trip_id, day)`, tri `ts DESC`, compaction `TimeWindowCompactionStrategy`
+- **Écritures de positions asynchrones** : un `INSERT` par point, tous en parallèle (100 points au plus par lot), en
+  `ONE`, sans lecture préalable. Pas `executeConcurrent` : il ne laisse choisir la cohérence que par un profil
+  d'exécution, que le client partagé n'a pas ([cassandra.md](../bases/cassandra.md), « Historique des positions »).
+- **`positions_by_trip`** : partition `(trip_id, day)` (jour UTC), tri `ts ASC` (celui du rejeu), compaction `TimeWindowCompactionStrategy`
   (adaptée aux séries temporelles qu'on ne modifie jamais). Pas de TTL par défaut : le sujet demande une conservation
   durable de l'historique.
 - **Tables lues plus qu'écrites** (`trips`, `users`) : compaction `LeveledCompactionStrategy` pour des lectures plus

@@ -133,8 +133,9 @@ CREATE TABLE IF NOT EXISTS blablanosql.bookings_by_user (
 
 -- Q20 (write) and Q22 (replay by time range): position history of a trip, the reference
 -- copy of the live position kept in Redis. day is the UTC date of ts: it bounds each partition
--- to one day of one trip. Rows are only inserted, never read before a write nor updated: a
--- point sent twice (same ts) overwrites itself. Written and read at ONE (docs/bases/cassandra.md).
+-- to one day of one trip. ts ASC: the replay, the main read, follows the clustering order.
+-- Rows are only inserted, never read before a write nor updated: a point sent twice (same ts)
+-- overwrites itself. Written and read at ONE (docs/bases/cassandra.md).
 -- No TTL: the history is kept. TimeWindowCompactionStrategy suits a time series written once.
 CREATE TABLE IF NOT EXISTS blablanosql.positions_by_trip (
   trip_id uuid,
@@ -144,7 +145,7 @@ CREATE TABLE IF NOT EXISTS blablanosql.positions_by_trip (
   lon double,
   speed double,
   PRIMARY KEY ((trip_id, day), ts)
-) WITH CLUSTERING ORDER BY (ts DESC)
+) WITH CLUSTERING ORDER BY (ts ASC)
   AND compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'DAYS', 'compaction_window_size': 1};
 
 -- Columns added after the first version of a table: CREATE TABLE IF NOT EXISTS leaves an
