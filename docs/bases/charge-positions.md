@@ -95,9 +95,9 @@ supprimées à la fin : la table est vide après le test.
   l'écriture Cassandra reste à 2 ms au p95, et l'écriture complète (Cassandra puis Redis) à 4 ms au p95. Ajouter
   Cassandra devant Redis garde le délai de diffusion à quelques millisecondes (4 ms au p95 à 10 000/s, contre 2 ms
   pour Redis seul).
-- **Les maximums viennent de Cassandra** (jusqu'à 229 ms à 5 000/s, contre 18 ms au même palier et 103 ms au plus
-  pour Redis seul), en même temps que les pics de processeur. Cause non mesurée ; probablement l'écriture sur disque des données en mémoire
-  (*flush*) ou la compaction, qui arrivent par à-coups. Le p95 ne bouge pas : ce sont des cas isolés.
+- **Les maximums viennent de Cassandra** (jusqu'à 229 ms à 5 000/s, contre 18 ms au même palier et 103 ms au plus pour
+  Redis seul), en même temps que les pics de processeur. Cause non mesurée ; probablement l'écriture sur disque des
+  données en mémoire (*flush*) ou la compaction, qui arrivent par à-coups. Le p95 ne bouge pas : ce sont des cas isolés.
 
 - **Redis seul : la cible est tenue avec une marge de 25 fois** : 10 000 positions/s, soit 25 fois les 400/s estimés,
   passent sans erreur, avec une diffusion en 2 ms au p95 jusqu'aux 8 000 suiveurs. Redis envoie un message par position

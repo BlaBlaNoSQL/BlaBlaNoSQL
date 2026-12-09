@@ -104,7 +104,8 @@ Format commun du contrat d'API : `{ "error": { "code": "...", "message": "..." }
 ## Règles de sécurité
 
 - Validation des entrées sur toutes les routes (types, longueurs) ; les champs inconnus sont retirés.
-- CORS limité à l'origine du front, en-tête `X-Powered-By` retiré, limite de taille du corps des requêtes (413). `helmet` n'est pas installé : les autres en-têtes de sécurité ne sont pas posés.
+- CORS limité à l'origine du front, en-tête `X-Powered-By` retiré, limite de taille du corps des requêtes (413).
+  `helmet` n'est pas installé : les autres en-têtes de sécurité ne sont pas posés (à décider par le pôle Sécurité).
 - Pas de secret ni de donnée sensible dans les logs ; messages d'erreur génériques côté client.
 - Requêtes CQL préparées (pas de concaténation) ; pas d'objet de la requête passé tel quel comme filtre MongoDB.
 - Référentiels : OWASP API Security Top 10 (2023), complété par le Top 10 web (2021) pour la cryptographie (A02) et l'injection (A03).
@@ -119,7 +120,8 @@ Format commun du contrat d'API : `{ "error": { "code": "...", "message": "..." }
 - Refresh token réutilisé (présent dans `jwt:refresh-used`) : `jwt:revoked-before` posé, access et refresh de l'utilisateur refusés (401).
 - Refresh token inconnu ou expiré : 401, sans révocation.
 - Compte supprimé ou banni : accès refusé à la requête suivante.
-- 10 connexions ratées en 15 minutes : 429, avec le même résultat pour un e-mail inscrit et un e-mail inconnu.
+- 10 tentatives de connexion en 15 minutes (réussies comprises) : 429 à la 11e, avec le même résultat pour un e-mail
+  inscrit et un e-mail inconnu.
 - Mot de passe de plus de 72 octets : 400.
 - Déconnexion : le cookie arrive bien sur `/api/auth/logout`, `jwt:refresh:<jti>` est supprimé et le cookie effacé ; le refresh volé avant la déconnexion est refusé.
 - Deux refresh simultanés avec le même cookie (moins de 10 secondes) : le second reçoit 401, sans révocation des jetons.

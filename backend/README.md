@@ -45,14 +45,15 @@ n'arrivent pas dans MongoDB. Il refuse de démarrer tant que `database/mongodb/t
 depuis l'ajout de `version` à la validation. Fonctionnement, ordre des événements et reprise après panne :
 [../docs/bases/mongodb.md](../docs/bases/mongodb.md#le-consommateur-trip-indexer).
 
-Limite actuelle : `POST /trips` ne publie pas encore `trip.created` (seules les réservations publient leurs
-événements). Un trajet publié par l'API n'arrive donc dans MongoDB qu'avec la reconstruction (`npm run reindex:mongo`
-dans `scripts/`).
+Limite actuelle : `POST /trips` ne publie pas encore `trip.created` (parmi les routes livrées, seules les réservations
+publient leurs événements). Un trajet publié par l'API n'arrive donc dans MongoDB qu'avec la reconstruction
+(`npm run reindex:mongo` dans `scripts/`).
 
 ### Authentification
 
 Routes `register`, `login`, `refresh`, `logout` et `me` : contrat dans
-[../docs/api/api-rest.md](../docs/api/api-rest.md), règles dans [../docs/securite/jwt.md](../docs/securite/jwt.md). Variables de `.env` :
+[../docs/api/api-rest.md](../docs/api/api-rest.md), règles dans
+[../docs/securite/jwt.md](../docs/securite/jwt.md). Variables de `.env` :
 
 - `JWT_SECRET` : 32 caractères au moins, sinon toute émission ou vérification de jeton échoue (500).
 - `JWT_EXPIRES_IN` : durée du jeton d'accès (`15m` par défaut).

@@ -327,10 +327,9 @@ front.
   donc contention uniquement entre passagers du même trajet). Les autres étapes qui ne doivent compter qu'une fois sont
   aussi des transactions légères : la ligne du passager dans `bookings_by_trip` est réclamée par `IF NOT EXISTS`, puis
   `bookings` est écrite de même, et la ligne du passager passe à `confirmed` sous condition ; `bookings_by_user` est
-  une écriture simple. Aucun `BATCH` sur ces tables : une
-  transaction légère ne se mélange pas à un batch multi-partitions. Une étape qui échoue de façon certaine défait les
-  précédentes (places rendues, ligne du passager `cancelled`). Détail : Q13 dans
-  [bases/requetes.md](../bases/requetes.md).
+  une écriture simple. Aucun `BATCH` sur ces tables : une transaction légère ne se mélange pas à un batch
+  multi-partitions. Une étape qui échoue de façon certaine défait les précédentes (places rendues, ligne du passager
+  `cancelled`). Détail : Q13 dans [bases/requetes.md](../bases/requetes.md).
 - **Note moyenne sans lecture préalable :** table de compteurs `user_rating (somme, nombre)` incrémentée à chaque avis ;
   la moyenne se calcule à la lecture.
 - **Pagination** avec le `pageState` du driver, jamais d'`OFFSET`.
@@ -432,8 +431,9 @@ Pistes open data à vérifier (licence et format) pour le script d'import dans `
 1. Répartition des rôles : un responsable Redis et un responsable MongoDB (le sujet ne prévoit qu'un « responsable
    base secondaire »).
 2. Suivi en direct côté front : Server-Sent Events alimentés par Redis Pub/Sub (proposé en section 8), ou
-   interrogation régulière de l'API si le temps manque. État du code au 09/12/2026 : le flux SSE est livré
-   (`GET /trips/:id/positions/stream`), la décision reste à consigner (AGENTS.md §7).
+   interrogation régulière de l'API si le temps manque. État du code au 09/12/2026 : le code livre un flux SSE
+   (`GET /trips/:id/positions/stream`) ; l'équipe doit encore trancher (AGENTS.md §7) et l'inscrire dans
+   [decisions.md](../decisions.md).
 3. Reconstruction de MongoDB : script manuel seulement, ou aussi au démarrage de l'API. État du code au 09/12/2026 :
    script manuel seulement.
 4. Périmètre réel de la démonstration : cluster Docker à 2 DC simulés, ou un seul nœud avec la cible théorique
