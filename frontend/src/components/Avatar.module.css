@@ -1,0 +1,31 @@
+.avatar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-pill);
+    font-weight: 600;
+    line-height: 1;
+}
+
+.md {
+    width: 2.75rem;
+    height: 2.75rem;
+    font-size: 0.875rem;
+}
+
+.sm {
+    width: 2rem;
+    height: 2rem;
+    font-size: 0.6875rem;
+}
+
+.primary {
+    background: var(--color-primary-tint);
+    color: var(--color-primary);
+}
+
+.warm {
+    background: var(--color-warning-tint);
+    color: var(--color-warning-text);
+}

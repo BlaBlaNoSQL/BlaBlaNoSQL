@@ -10,6 +10,7 @@ import { AuthContext } from "./AuthContext.js";
  */
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
+    const [hasExpired, setHasExpired] = useState(false);
     const tokenRef = useRef(null);
 
     const login = useCallback(async (credentials) => {
@@ -17,6 +18,7 @@ export function AuthProvider({ children }) {
         const loggedUser = await authService.getMe(token);
         tokenRef.current = token;
         setUser(loggedUser);
+        setHasExpired(false);
     }, []);
 
     const register = useCallback(
@@ -45,7 +47,19 @@ export function AuthProvider({ children }) {
         }
     }, []);
 
-    const value = useMemo(() => ({ user, login, register, logout }), [user, login, register, logout]);
+    // The API refused the token: nothing to tell it, the session is closed here and the login screen says why
+    const expireSession = useCallback(() => {
+        tokenRef.current = null;
+        setUser(null);
+        setHasExpired(true);
+    }, []);
+
+    const getToken = useCallback(() => tokenRef.current, []);
+
+    const value = useMemo(
+        () => ({ user, hasExpired, login, register, logout, expireSession, getToken }),
+        [user, hasExpired, login, register, logout, expireSession, getToken],
+    );
 
     return <AuthContext value={value}>{children}</AuthContext>;
 }

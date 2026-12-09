@@ -1,0 +1,101 @@
+.card {
+    position: relative;
+    display: grid;
+    grid-template-areas:
+        "route route"
+        "driver offer";
+    align-items: center;
+    gap: 1rem;
+    padding: clamp(1rem, 2.5vw, 1.25rem) clamp(1rem, 2.5vw, 1.5rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    background: var(--color-surface);
+    transition: box-shadow 120ms ease;
+}
+
+.card:hover {
+    box-shadow: var(--shadow-card);
+}
+
+/* The heading only holds the link; the visible content of the card names the trip */
+.heading {
+    position: static;
+    /* Shares the cell of the route, so that it does not add an empty row to the grid */
+    grid-area: route;
+    margin: 0;
+}
+
+/* Stretched over the whole card, so that a click anywhere opens the trip */
+.link::after {
+    position: absolute;
+    border-radius: var(--radius-card);
+    content: "";
+    inset: 0;
+}
+
+.link:focus-visible {
+    outline: none;
+}
+
+.link:focus-visible::after {
+    outline: var(--focus-ring-width) solid var(--color-focus);
+    outline-offset: 0.125rem;
+}
+
+.route {
+    grid-area: route;
+}
+
+.driver {
+    display: flex;
+    min-width: 0;
+    grid-area: driver;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.offer {
+    grid-area: offer;
+    text-align: end;
+}
+
+.price {
+    font-family: var(--font-heading);
+    font-size: 1.5rem;
+    font-weight: 700;
+    line-height: 1.1;
+}
+
+.seats,
+.fullLabel {
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+/* A full trip stays listed, quieter, but the word "Complet" keeps its full contrast (maquettes.md §5) */
+.full .route,
+.full .driver,
+.full .price {
+    opacity: 0.75;
+}
+
+.fullLabel {
+    color: var(--color-ink);
+    font-weight: 600;
+}
+
+@media (min-width: 48rem) {
+    .card {
+        grid-template-areas: "route driver offer";
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        gap: 1.5rem;
+    }
+
+    .offer {
+        min-width: 8rem;
+        padding-inline-start: 1.5rem;
+        border-inline-start: 1px solid var(--color-border);
+    }
+}
