@@ -32,4 +32,39 @@ describe("isIsoDateTime", () => {
             assert.equal(isIsoDateTime(value), false, String(value));
         }
     });
+
+    it("refuses a date or a time that does not exist, which JavaScript would move to the next day", () => {
+        for (const value of [
+            "2026-02-29T10:00:00Z",
+            "2026-02-30T10:00:00Z",
+            "2026-04-31T10:00:00Z",
+            "2026-00-10T10:00:00Z",
+            "2026-12-00T10:00:00Z",
+            "2026-12-18T24:00:00Z",
+            "2026-12-18T23:60:00Z",
+            "2026-12-18T23:59:60Z",
+            "2026-12-18T23:59:59+24:00",
+            "2026-12-18T23:59:59+01:60",
+        ]) {
+            assert.equal(isIsoDateTime(value), false, value);
+        }
+    });
+
+    it("accepts the last day of each month, 29 February of a leap year and the time limits", () => {
+        for (const value of [
+            "2028-02-29T00:00:00Z",
+            "2000-02-29T12:00:00Z",
+            "2026-01-31T23:59:59.999Z",
+            "2026-04-30T00:00Z",
+            "2026-12-31T23:59:59-23:59",
+        ]) {
+            assert.equal(isIsoDateTime(value), true, value);
+        }
+    });
+
+    it("applies the leap years of years 0 to 99 as written, not as 1900 to 1999", () => {
+        assert.equal(isIsoDateTime("0004-02-29T00:00:00Z"), true);
+        assert.equal(isIsoDateTime("0000-02-29T00:00:00Z"), true);
+        assert.equal(isIsoDateTime("1900-02-29T00:00:00Z"), false);
+    });
 });
