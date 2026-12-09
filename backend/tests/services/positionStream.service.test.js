@@ -67,6 +67,16 @@ describe("positionStreamService", () => {
             assert.equal(received.length, 2);
         });
 
+        it("passes on a position without speed (optional when recorded)", async () => {
+            const model = fakeModel();
+            const received = [];
+            await createPositionStreamService(model).follow("42", (p) => received.push(p));
+
+            model.listener(JSON.stringify({ ...position, speed: null }));
+
+            assert.deepEqual(received, [{ ...position, speed: null }]);
+        });
+
         for (const [label, message] of [
             ["invalid JSON", "{not json"],
             ["null", "null"],

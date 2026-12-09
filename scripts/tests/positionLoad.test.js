@@ -4,6 +4,7 @@ import {
     aggregateStep,
     buildPosition,
     checkTtl,
+    createApiWritePath,
     stepFailed,
     countSends,
     createDeliveryCollector,
@@ -36,12 +37,19 @@ const tripIds = ["t0", "t1", "t2", "t3"];
 describe("parseArgs", () => {
     it("gives the peak of the load estimation without arguments", () => {
         assert.deepEqual(parseArgs([]), DEFAULT_OPTIONS);
-        assert.deepEqual(DEFAULT_OPTIONS, { trips: 2000, interval: 5, steps: [400, 800, 2000], duration: 60, followers: 4 });
+        assert.deepEqual(DEFAULT_OPTIONS, {
+            trips: 2000,
+            interval: 5,
+            steps: [400, 800, 2000],
+            duration: 60,
+            followers: 4,
+            cassandra: false,
+        });
     });
 
     it("reads the options, with a space or an equals sign", () => {
         const options = parseArgs(["--trips", "10", "--steps=5, 20", "--duration", "3", "--followers=1", "--interval", "2"]);
-        assert.deepEqual(options, { trips: 10, interval: 2, steps: [5, 20], duration: 3, followers: 1 });
+        assert.deepEqual(options, { trips: 10, interval: 2, steps: [5, 20], duration: 3, followers: 1, cassandra: false });
     });
 
     it("does not change the defaults between two calls", () => {
@@ -503,5 +511,69 @@ describe("stepFailed", () => {
 
     it("passes an empty step (nothing sent, nothing expected)", () => {
         assert.equal(stepFailed({ errors: 0, received: 0, expected: 0, malformed: 0 }, { ok: true }), false);
+    });
+});
+
+describe("parseArgs --cassandra", () => {
+    it("is off by default and on when present, without a value", () => {
+        assert.equal(parseArgs([]).cassandra, false);
+        assert.equal(parseArgs(["--cassandra", "--trips", "10"]).cassandra, true);
+        assert.equal(parseArgs(["--trips", "10", "--cassandra"]).trips, 10);
+    });
+
+    it("refuses a value", () => {
+        assert.throws(() => parseArgs(["--cassandra=yes"]), /takes no value/);
+    });
+});
+
+describe("createApiWritePath", () => {
+    const position = { lat: 48.8, lon: 2.3, speed: 90, ts: "2026-12-09T15:00:00.000Z", progress: 0.1 };
+
+    it("writes the history first, then the live position, and times the Cassandra write", async () => {
+        const calls = [];
+        const times = [];
+        let clock = 0;
+        const live = { save: async (id, p) => (calls.push(["live", id, p.progress]), true) };
+        const history = { saveMany: async (id, points) => ((clock += 4), calls.push(["history", id, points])) };
+        const writer = createApiWritePath(
+            live,
+            history,
+            () => clock,
+            (ms) => times.push(ms),
+        );
+
+        assert.equal(await writer.save("t1", position), true);
+        assert.deepEqual(calls, [
+            ["history", "t1", [{ lat: 48.8, lon: 2.3, speed: 90, ts: "2026-12-09T15:00:00.000Z" }]],
+            ["live", "t1", 0.1],
+        ]);
+        assert.deepEqual(times, [4]);
+    });
+
+    it("stops before Redis when Cassandra fails, like the API", async () => {
+        let liveCalled = false;
+        const live = { save: async () => (liveCalled = true) };
+        const history = { saveMany: async () => Promise.reject(new Error("Cassandra down")) };
+        const times = [];
+        const writer = createApiWritePath(
+            live,
+            history,
+            () => 0,
+            (ms) => times.push(ms),
+        );
+
+        await assert.rejects(writer.save("t1", position), /Cassandra down/);
+        assert.equal(liveCalled, false);
+        assert.deepEqual(times, []);
+    });
+
+    it("returns what Redis answers for an older position (ignored)", async () => {
+        const writer = createApiWritePath(
+            { save: async () => false },
+            { saveMany: async () => {} },
+            () => 0,
+            () => {},
+        );
+        assert.equal(await writer.save("t1", position), false);
     });
 });

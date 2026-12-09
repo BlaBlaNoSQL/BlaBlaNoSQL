@@ -97,6 +97,15 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
 - Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
   Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
   `GET /users/me/trips` restent à faire.
+- Entrées déjà validées par des middlewares de `backend/middlewares/validateTrip.js`, pas encore branchés sur une route :
+  - `PUT /trips/:id` : au moins un champ parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`,
+    `options`, avec les mêmes règles qu'à la publication ; `status` parmi les valeurs proposées ci-dessus ; les champs
+    inconnus et les champs absents sont écartés. Villes de départ et d'arrivée comparées seulement quand les deux sont
+    envoyées : si une seule l'est, le service compare avec la ville enregistrée.
+  - `GET /trips/nearby` : `lat`, `lon` et `radiusKm` obligatoires, `radiusKm` supérieur à 0 et au plus 100 km ; mêmes
+    filtres facultatifs que `/trips/search` (`date`, `priceMax`, `seatsMin`, `sort`), avec les mêmes refus pour `minRating`,
+    `pets`, `smoking`, `luggage`.
+  - `GET /users/me/trips` : pagination, voir Conventions.
 
 ## Réservations
 
@@ -155,7 +164,7 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
 | Route | Paramètres de requête (`query`) | Réponse | Erreurs |
 |---|---|---|---|
 | GET /trips/search | `from` (ville de départ), `to` (ville d'arrivée), `date` (`YYYY-MM-DD`, heure de Paris), `priceMax` (nombre ≥ 0), `seatsMin` (entier ≥ 1), `minRating` (nombre 0 à 5), `pets` (`true`/`false`), `smoking` (`true`/`false`), `luggage` (`small`/`medium`/`large`), `sort` (`departureTime`, `price`, `rating`), pagination | 200 : `{ items: [{ id, origin, destination, departureTime, price, seatsTotal, seatsLeft, status, driver: { id, name, rating, ratingCount }, options }], pagination }` | 400 (paramètre invalide), 503 |
-| GET /trips/nearby | `lat` (obligatoire, -90 à 90), `lon` (obligatoire, -180 à 180), `radiusKm` (nombre > 0, borné côté serveur), `date` (optionnel) et mêmes filtres facultatifs que `/trips/search`, pagination | 200 : même structure que `/trips/search`, avec `distanceKm` depuis le point demandé | 400 (`lat`/`lon` manquants ou hors bornes, `radiusKm` hors bornes), 503 |
+| GET /trips/nearby | `lat` (obligatoire, -90 à 90), `lon` (obligatoire, -180 à 180), `radiusKm` (obligatoire, nombre > 0 et ≤ 100), `date` (optionnel) et mêmes filtres facultatifs que `/trips/search`, pagination | 200 : même structure que `/trips/search`, avec `distanceKm` depuis le point demandé | 400 (`lat`/`lon` manquants ou hors bornes, `radiusKm` hors bornes), 503 |
 
 - Service nominal sur MongoDB `trips_search` (cache Redis 60 s pour `/trips/search`). Si MongoDB est indisponible,
   `/trips/search` peut basculer en mode dégradé sur Cassandra `trips_by_route_date` (Q10, sur `from` + `to` + `date`
@@ -201,10 +210,22 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/req
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
 | POST /trips/:id/positions | Paramètre d'URL `id` (UUID) ; corps `{ lat, lon, speed?, ts? }` (`lat` -90 à 90, `lon` -180 à 180, `speed` ≥ 0 en km/h, `ts` ISO 8601 UTC par défaut maintenant) | 201 : `{ lat, lon, speed, ts, progress }` (`progress` entre 0 et 1) | 400, 401, 403 (non propriétaire du trajet), 404 `TRIP_NOT_FOUND`, 503 |
-| GET /trips/:id/positions/current | Paramètre d'URL `id` (UUID) | 200 : `{ lat, lon, speed, ts, progress }` | 400, 401, 403 (non participant), 404 (trajet ou aucune position enregistrée), 503 |
-| GET /trips/:id/positions | Paramètre d'URL `id` (UUID) ; `query` optionnels `from`, `to` (ISO 8601 UTC) | 200 : `{ items: [{ lat, lon, speed, ts }] }` | 400 (`from` > `to` ou format invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
+| GET /trips/:id/positions/current | Paramètre d'URL `id` (UUID) | 200 : `{ lat, lon, speed, ts, progress }` | 400, 401, 403 (non participant), 404 `TRIP_NOT_FOUND` (trajet inconnu) ou `POSITION_NOT_FOUND` (aucune position en direct), 503 |
+| GET /trips/:id/positions | Paramètre d'URL `id` (UUID) ; `query` optionnels `from`, `to` (ISO 8601 UTC) | 200 : `{ items: [{ lat, lon, speed, ts }] }` | 400 (`from` > `to`, plage de plus de 7 jours UTC ou format invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /trips/:id/progress | Paramètre d'URL `id` (UUID) | 200 : `{ tripId, progress }` (`progress` entre 0 et 1, ou `0` avant la première position) | 400, 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /trips/live | `query` `lat`, `lon`, `radiusKm` (obligatoires, bornés) | 200 : `{ items: [{ tripId, lat, lon, speed, ts, progress }] }` | 400, 401, 403 (réservé `admin`), 503 |
+
+- **Implémentées** : `POST /trips/:id/positions`, `GET /trips/:id/positions/current`, `GET /trips/:id/positions` et
+  `GET /trips/:id/positions/stream`. `GET /trips/:id/progress` et `GET /trips/live` restent à faire (le front lit la
+  progression dans chaque position).
+- Participants : le conducteur du trajet et les passagers dont la réservation est `confirmed`. Pas d'accès admin.
+- `POST` : `speed` de 0 à 300 km/h, `null` quand il est absent (relu `null` partout, flux compris) ; `ts` avec un
+  fuseau (`Z` ou `+01:00`), au plus 1 minute dans le futur, enregistré en UTC.
+- Historique sans `to` : jusqu'à maintenant. Sans `from` : depuis la publication du trajet, sur 7 jours UTC au plus.
+- Progression calculée **en ligne droite** entre le départ et l'arrivée tant que l'itinéraire routier (`trip_routes`,
+  Q27) n'existe pas.
+- Position courante : 404 `POSITION_NOT_FOUND` dès que la clé Redis a expiré (10 min sans point), au lieu de relire la
+  dernière ligne de l'historique.
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
@@ -219,8 +240,12 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 - Une ligne de commentaire (`: ping`) toutes les 25 s garde la connexion ouverte ; `retry: 5000` règle le délai de
   reconnexion. Le flux ne renvoie pas la position courante à l'ouverture : la lire avec `/positions/current`.
 - Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
-- **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. À trancher avec le pôle
-  Sécurité JWT : lire le flux avec `fetch` (en-tête possible), ou autre moyen d'authentifier la connexion.
+- Erreurs avant l'ouverture : 400 (UUID invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 429 (plus de 5 flux
+  ouverts par personne), 503. Le flux se ferme de lui-même à l'expiration du jeton (voir
+  [securite/jwt.md](../securite/jwt.md#flux-en-direct-sse)) : le client en rouvre un avec un jeton rafraîchi.
+- **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. Le front lit donc le flux avec
+  `fetch` et l'en-tête `Authorization: Bearer` habituel (choix du pôle React, 09/12/2026) : la route utilise
+  `authenticate` comme les autres, sans jeton dans l'URL.
 
 ## Statistiques
 
@@ -242,7 +267,12 @@ Contrat détaillé (à implémenter en v0.4 ; requête Q26 de [bases/requetes.md
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).
 - Erreurs : `{ "error": { "code": "...", "message": "...", "details": ... } }`. `details` est facultatif : il liste par
   exemple les champs invalides d'une erreur de validation (400).
-- Pagination des listes : `?limit=` et `?page=` (ou curseur, à décider).
+- Pagination des listes : en l'état du code, par curseur (choix à confirmer, AGENTS.md §7). `?limit=` (entier de 1 à 50,
+  20 par défaut) et `?cursor=` (valeur `nextCursor` de la page précédente, texte hexadécimal d'au plus 512 caractères) ;
+  la réponse porte `pagination: { limit, nextCursor }`, `nextCursor` valant `null` sur la dernière page. Un `limit` ou un
+  `cursor` invalide, ou répété (`?limit=1&limit=2`), répond 400. Un seul middleware, `validatePagination`
+  (`backend/middlewares/validate.js`), sert `GET /users/me/bookings` et `GET /users/me/trips`. La recherche n'est pas
+  encore paginée.
 - Les routes fixes sous `/trips` (`/trips/search`, `/trips/nearby`, `/trips/live`) sont déclarées **avant**
   `/trips/:id`, sinon Express les prend pour un identifiant.
 - Requête faite aux bases par chaque route : [bases/requetes.md](../bases/requetes.md).
