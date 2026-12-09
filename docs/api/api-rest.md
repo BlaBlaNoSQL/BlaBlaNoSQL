@@ -245,8 +245,16 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   affichent les coordonnées et la vitesse ;
 - `GET /positions` : le front lit la première page et trie par `ts` ; `progress` n'y figure pas, il vient de `current` et
   du flux.
-- Rien ne passe encore un trajet à `in_progress` (`PUT /trips/:id` absent) : à décider avec le pôle API. En attendant, le
-  front suit comme « en route » un trajet `planned` qui a au moins une position.
+- Rien ne passe encore un trajet à `in_progress` (`PUT /trips/:id` absent) ni à `done` : à décider avec le pôle API, la
+  demande couvre `planned → in_progress` **et** `in_progress → done`. En attendant, le suivi du front déduit le statut d'un
+  trajet `planned` : « en route » s'il a une position courante (moins de 10 min) ou des positions reçues en direct,
+  « terminé » (rejeu, sans flux) s'il n'a que l'historique, inchangé sans aucune position.
+- Limites connues du front : une fois l'heure de départ passée, « Mes trajets » range le trajet dans « Passés » (« Terminé »,
+  « Revoir le parcours ») alors que le suivi dit « En route » ; et la notation n'est proposée que pour un trajet `done`,
+  que rien ne produit encore.
+- « Terminé » pour un trajet `planned` qui n'a que l'historique est déduit de l'absence de position récente (10 min), pas
+  confirmé : un trajet arrêté en cours de route apparaît donc « Terminé » à 100 %. C'est un argument de plus pour que l'API
+  passe le trajet à `done`.
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
