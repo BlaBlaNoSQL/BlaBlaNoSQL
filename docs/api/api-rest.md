@@ -247,8 +247,6 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/req
   Q27) n'existe pas.
 - Position courante : 404 `POSITION_NOT_FOUND` dès que la clé Redis a expiré (10 min sans point), au lieu de relire la
   dernière ligne de l'historique.
-- Avant le départ (trajet `planned` sans position), le front n'ouvre pas le flux (5 flux ouverts au plus par personne) : il
-  lit `/positions/current` toutes les 10 s, onglet visible seulement, jusqu'à la première position, puis ouvre le flux.
 
 Demandes du front au pôle API pour les positions (listées en tête de `frontend/src/services/positions.service.js`) :
 
@@ -260,7 +258,10 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   pas implémentée, et aucun passage automatique n'est prévu. À décider avec le pôle API, pour `planned → in_progress`
   **et** `in_progress → done`. En attendant, le suivi du front déduit le statut d'un trajet `planned` de ses positions :
   règle et limites dans [frontend/README.md](../../frontend/README.md), section « Règles ».
-- Un événement, ou le passage à `in_progress`, rendrait inutile l'interrogation de `/positions/current` avant le départ.
+- Avant le départ (trajet `planned` sans position), le front n'ouvre pas le flux (5 flux ouverts au plus par personne) :
+  il lit `/positions/current` toutes les 10 s jusqu'à la première position (détail dans
+  [frontend/README.md](../../frontend/README.md), section « Règles »). Un événement, ou le passage à `in_progress`, rendrait
+  cette interrogation inutile.
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
