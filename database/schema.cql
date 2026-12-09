@@ -4,7 +4,7 @@
 -- Replayable: every statement is idempotent, so the file can be loaded on an empty
 -- keyspace or loaded again on an existing one. Run it with the admin account (see README):
 -- the API account is not allowed to create tables.
--- Each table serves one query of docs/bases/requetes.md (Q0..Q27), the single numbering of the project.
+-- Query numbers (Qn) are those of docs/bases/requetes.md, the single numbering of the project.
 
 -- Q3: profile by id. No password here: credentials live in users_by_email only.
 -- role is a display copy; users_by_email holds the authoritative one.

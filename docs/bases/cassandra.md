@@ -25,12 +25,12 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 ## Requêtes à couvrir
 
-La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes ; ce tableau ne garde que celles
-servies par Cassandra.
+La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes. Ce tableau ne garde que les
+**lectures** servies par Cassandra, avec leur table (présente ou prévue) ; les écritures (Q1, Q6, Q8, Q13, Q14, Q17,
+Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md](requetes.md).
 
 | # | Requête | Table |
 |---|---|---|
-| Q1 | Inscription | users puis users_by_email |
 | Q2 | Connexion par email | users_by_email |
 | Q3 | Profil par id | users |
 | Q7 | Détail d'un trajet | trips |
@@ -39,8 +39,10 @@ servies par Cassandra.
 | Q15 | Réservations d'un passager | bookings_by_user |
 | Q16 | Passagers d'un trajet | bookings_by_trip |
 | Q18 | Avis reçus par un utilisateur | reviews_by_user |
+| Q19 | Note moyenne d'un utilisateur | user_rating (compteurs) |
 | Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
 | Q22 | Historique des positions pour le rejeu | positions_by_trip |
+| Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | trip_routes |
 
 ## Tables proposées
 
