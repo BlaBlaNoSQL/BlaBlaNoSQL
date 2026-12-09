@@ -16,7 +16,12 @@ import { ApiError, request } from "./apiClient.js";
  * - book:    sent `{ seats }`, answer the Booking (409 when there are not enough seats left);
  * - Booking: `{ id, seats, status, createdAt, trip: Trip }` (`status`: "pending", "confirmed" or "cancelled");
  * - passengers of a trip: `{ passengers: [{ bookingId, firstName, lastName, seats, status }] }`;
- * - my trips: `{ trips: Trip[] }`, my bookings: `{ bookings: Booking[] }`, cancel: answer 204.
+ * - my trips: `{ trips: Trip[] }`, my bookings: `{ bookings: Booking[] }`, cancel: answer 204;
+ * - error codes: TRIP_NOT_FOUND, BOOKING_NOT_FOUND (404), OWN_TRIP, FORBIDDEN (403), ALREADY_BOOKED, NO_SEATS_LEFT (409).
+ *
+ * Still open with the API team: `price` as a JSON number (a Cassandra `decimal` is often sent as a string); the
+ * `?limit=` and `?page=` pagination of the lists (docs/api/api-rest.md), not read here yet; the day of a search and
+ * of a departure in the Europe/Paris time zone, as in database/schema.cql (the screens use the browser's).
  *
  * With `VITE_USE_MOCK_TRIPS=true` in development (never in a production build), the calls are answered by a fake
  * service (trips.mock.js) instead of the API.
@@ -102,9 +107,9 @@ const isCount = (value) => Number.isInteger(value) && value >= 0;
  * @throws {ApiError} "INVALID_RESPONSE" when a field is missing
  */
 export function toTrip(body) {
-    const { id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, driver } = body ?? {};
+    const { id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status, driver } = body ?? {};
     const valid =
-        [id, originCity, destinationCity, departureTime].every(isText) &&
+        [id, originCity, destinationCity, departureTime, status].every(isText) &&
         !Number.isNaN(Date.parse(departureTime)) &&
         typeof price === "number" &&
         isCount(seatsTotal) &&
@@ -121,7 +126,7 @@ export function toTrip(body) {
         price,
         seatsTotal,
         seatsLeft,
-        status: typeof body.status === "string" ? body.status : "active",
+        status,
         pets: body.pets === true,
         smoking: body.smoking === true,
         driver: { id: driver.id, firstName: driver.firstName, lastName: driver.lastName },
@@ -265,9 +270,10 @@ export async function getTripPassengers(token, tripId, { signal } = {}) {
     const body = await request(`/trips/${encodeURIComponent(tripId)}/bookings`, { signal, headers: bearer(token) });
     return readList(body, "passengers").map((passenger) => {
         const { bookingId, firstName, lastName, seats, status } = passenger ?? {};
-        if (!isText(bookingId) || !isText(firstName) || typeof lastName !== "string" || !isCount(seats)) {
+        const valid = [bookingId, firstName, status].every(isText) && typeof lastName === "string" && isCount(seats);
+        if (!valid) {
             throw new ApiError("INVALID_RESPONSE", "The API answered with a passenger that misses a field");
         }
-        return { bookingId, firstName, lastName, seats, status: isText(status) ? status : "confirmed" };
+        return { bookingId, firstName, lastName, seats, status };
     });
 }

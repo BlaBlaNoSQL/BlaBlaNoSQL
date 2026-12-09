@@ -34,6 +34,7 @@ function validate(formData) {
     const priceText = readField(formData, "price").replace(",", ".").trim();
     const price = Number(priceText);
     const departure = new Date(`${date}T${time}`);
+    const today = toDateInputValue();
 
     const cityError = (city, label) => {
         if (!city) return `Saisissez la ville ${label}.`;
@@ -46,14 +47,19 @@ function validate(formData) {
             (destinationCity.toLowerCase() === originCity.toLowerCase()
                 ? "La ville d'arrivée doit être différente de la ville de départ."
                 : null),
-        date: date ? null : "Choisissez la date du départ.",
+        date: !date
+            ? "Choisissez la date du départ."
+            : date < today
+              ? "Cette date est passée : choisissez aujourd'hui ou un jour à venir."
+              : null,
+        // Only today can have a time already past: an earlier day is reported on the date
         time: !time
             ? "Choisissez l'heure du départ."
-            : date && departure.getTime() <= Date.now()
-              ? "Le départ doit être dans le futur."
+            : date === today && departure.getTime() <= Date.now()
+              ? "Cette heure est passée : choisissez une heure à venir."
               : null,
         price:
-            priceText === "" || !Number.isFinite(price) || price <= 0 || price > PRICE_MAX
+            priceText === "" || !Number.isFinite(price) || price < 1 || price > PRICE_MAX
                 ? `Saisissez un prix entre 1 et ${PRICE_MAX} €, par exemple 18.`
                 : null,
     });

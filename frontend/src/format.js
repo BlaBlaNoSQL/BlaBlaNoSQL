@@ -5,7 +5,8 @@ const LOCALE = "fr-FR";
 const dayShort = new Intl.DateTimeFormat(LOCALE, { weekday: "short", day: "numeric", month: "short" });
 const dayLong = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric", month: "long" });
 const time = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
-const euros = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "EUR", minimumFractionDigits: 0 });
+const wholeEuros = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "EUR", minimumFractionDigits: 0 });
+const euros = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "EUR" });
 
 /** @param {string} text @returns {string} */
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -20,7 +21,7 @@ export const formatLongDay = (iso) => capitalize(dayLong.format(new Date(iso)));
 export const formatTime = (iso) => time.format(new Date(iso));
 
 /** @param {number} amount @returns {string} e.g. "18 €", "18,50 €" */
-export const formatPrice = (amount) => euros.format(amount);
+export const formatPrice = (amount) => (Number.isInteger(amount) ? wholeEuros : euros).format(amount);
 
 /** @param {number} seatsLeft @returns {string} "Complet", "1 place restante", "3 places restantes" */
 export function formatSeatsLeft(seatsLeft) {

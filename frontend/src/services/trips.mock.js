@@ -134,7 +134,7 @@ export async function searchTrips({ from, to, date, seatsMin = 1, priceMax, sort
             cityKey(trip.originCity) === cityKey(from) &&
             cityKey(trip.destinationCity) === cityKey(to) &&
             localDay(trip.departureTime) === date &&
-            // A full trip is still listed, marked "Complet" (mock-up 02), unless more seats are asked for
+            // A full trip is still listed, marked "Complet" (mock-up 02), whatever the number of seats asked for
             (trip.seatsLeft === 0 || trip.seatsLeft >= seatsMin) &&
             (priceMax === undefined || trip.price <= priceMax),
     );
