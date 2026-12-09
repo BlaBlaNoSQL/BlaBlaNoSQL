@@ -35,7 +35,7 @@ function setup(overrides = {}) {
             register: mock.fn(async () => ({ ip: 1, email: 1 })),
             resetEmail: mock.fn(async () => {}),
         },
-        tokens: { sign: mock.fn(() => "signed.jwt.token") },
+        sessions: { open: mock.fn(async () => ({ accessToken: "signed.jwt.token", refreshToken: "refresh-token" })) },
         hashSecret: () => "hmac_secret",
         ...overrides,
     };
@@ -84,10 +84,10 @@ describe("authService", () => {
     });
 
     describe("login", () => {
-        it("returns an access token and clears the email counter, not the IP one", async () => {
+        it("opens a session and clears the email counter, not the IP one", async () => {
             const { deps, service } = setup();
-            assert.deepEqual(await service.login(LOGIN), { accessToken: "signed.jwt.token" });
-            assert.deepEqual(deps.tokens.sign.mock.calls[0].arguments[0], { userId: USER_ID, role: "conducteur" });
+            assert.deepEqual(await service.login(LOGIN), { accessToken: "signed.jwt.token", refreshToken: "refresh-token" });
+            assert.deepEqual(deps.sessions.open.mock.calls[0].arguments[0], { userId: USER_ID, role: "conducteur" });
             assert.equal(deps.attempts.resetEmail.mock.callCount(), 1);
             assert.equal(deps.users.findByEmail.mock.calls[0].arguments[0], "lea@example.com");
         });
@@ -121,13 +121,13 @@ describe("authService", () => {
             assert.equal(wrong.deps.attempts.resetEmail.mock.callCount(), 0);
         });
 
-        it("answers 403 for a banned account with the right password, without issuing a token", async () => {
+        it("answers 403 for a banned account with the right password, without opening a session", async () => {
             const { deps, service } = setup();
             const account = await deps.users.findByEmail();
             deps.users.findByEmail.mock.mockImplementation(async () => ({ ...account, status: "banned" }));
 
             await assert.rejects(service.login(LOGIN), (err) => err.status === 403 && err.code === "FORBIDDEN");
-            assert.equal(deps.tokens.sign.mock.callCount(), 0);
+            assert.equal(deps.sessions.open.mock.callCount(), 0);
         });
 
         it("answers 401, not 403, for a banned account with a wrong password", async () => {
