@@ -51,7 +51,7 @@ function setDotted(doc, changes) {
     }
 }
 
-/** The few aggregation expressions of replaceTrip: field path, $literal, $mergeObjects, $cond and $gt. */
+/** The few aggregation expressions of replaceTrip: field path, $literal, $mergeObjects, $cond, $and, $eq, $gt. */
 function evaluate(expression, doc) {
     if (typeof expression === "string" && expression.startsWith("$")) return valueAt(doc, expression.slice(1));
     if (expression === null || typeof expression !== "object" || expression instanceof Date) return expression;
@@ -60,6 +60,11 @@ function evaluate(expression, doc) {
     if ("$cond" in expression) {
         const { if: test, then, else: otherwise } = expression.$cond;
         return evaluate(test, doc) ? evaluate(then, doc) : evaluate(otherwise, doc);
+    }
+    if ("$and" in expression) return expression.$and.every((e) => evaluate(e, doc));
+    if ("$eq" in expression) {
+        const [left, right] = expression.$eq.map((e) => evaluate(e, doc));
+        return left === right;
     }
     if ("$gt" in expression) {
         const [left, right] = expression.$gt.map((e) => evaluate(e, doc));
@@ -113,6 +118,14 @@ function fakeCollection() {
     };
 }
 
+/** The database around trips_search, created by database/mongodb/trips-search.js (validation knowing version). */
+function fakeDb(
+    collection,
+    collections = [{ name: "trips_search", options: { validator: { $jsonSchema: { properties: { version: {} } } } } }],
+) {
+    return { collection: () => collection, listCollections: () => ({ toArray: async () => collections }) };
+}
+
 /** In-memory events:trips with the pending list of one consumer, as the model returns its entries. */
 function fakeStream(datas = []) {
     let next = 1;
@@ -148,7 +161,7 @@ function setup(datas, { search } = {}) {
     const logger = { info: mock.fn(), error: mock.fn() };
     const indexer = createTripIndexer({
         events,
-        search: search ?? createTripSearchModel(() => ({ collection: () => collection })),
+        search: search ?? createTripSearchModel(() => fakeDb(collection)),
         retryMs: 0,
         logger,
     });
@@ -306,14 +319,15 @@ describe("tripIndexer", () => {
             assert.equal(copy().seatsLeft, 3);
         });
 
-        it("keeps the driver rating of the copy when an update carries an older one", async () => {
+        it("keeps the driver rating of the copy when an update carries an older one, the name of the update", async () => {
             const review = event("review.created", REVIEW_ID, { targetUserId: DRIVER_ID, rating: 4.5, ratingCount: 2 });
-            const { copy, step } = setup([created(1), review, updated(2, { price: 25 })]);
+            const driver = { id: DRIVER_ID, name: "Camille D.", rating: 4, ratingCount: 1 };
+            const { copy, step } = setup([created(1), review, updated(2, { price: 25, driver })]);
 
             await step();
 
             assert.equal(copy().price, 25);
-            assert.deepEqual(copy().driver, { id: DRIVER_ID, name: "Camille", rating: 4.5, ratingCount: 2 });
+            assert.deepEqual(copy().driver, { id: DRIVER_ID, name: "Camille D.", rating: 4.5, ratingCount: 2 });
         });
 
         it("takes a newer driver rating from an update", async () => {
@@ -388,7 +402,7 @@ describe("tripIndexer", () => {
     describe("failures and restarts", () => {
         function failingOnce() {
             const collection = fakeCollection();
-            const model = createTripSearchModel(() => ({ collection: () => collection }));
+            const model = createTripSearchModel(() => fakeDb(collection));
             let failures = 1;
             const search = {
                 ...model,
@@ -467,6 +481,27 @@ describe("tripIndexer", () => {
             assert.match(logger.error.mock.calls[0].arguments[0], /MongoDB down; pending entries read again/);
             assert.match(logger.info.mock.calls[0].arguments[0], /group trip-indexer created/);
         });
+
+        for (const [label, collections, message] of [
+            ["missing", [], /collection trips_search missing: run database\/mongodb\/trips-search.js first/],
+            [
+                "without version in its validation",
+                [{ name: "trips_search", options: { validator: { $jsonSchema: { properties: { price: {} } } } } }],
+                /validation of trips_search does not know version: run database\/mongodb\/trips-search.js again/,
+            ],
+            ["without validation", [{ name: "trips_search", options: {} }], /does not know version/],
+        ]) {
+            it(`run: refuses to start, before reading the stream, when trips_search is ${label}`, async () => {
+                const collection = fakeCollection();
+                const search = createTripSearchModel(() => fakeDb(collection, collections));
+                const { events, indexer } = setup([created(1)], { search });
+
+                await assert.rejects(indexer.run({ signal: new AbortController().signal }), message);
+
+                assert.equal(events.ensureGroup.mock.callCount(), 0);
+                assert.equal(events.readNew.mock.callCount(), 0);
+            });
+        }
 
         it("run: stops at once when the signal is already aborted, after creating the group", async () => {
             const { events, indexer } = setup([created(1)]);

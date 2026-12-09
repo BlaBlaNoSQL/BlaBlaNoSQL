@@ -40,16 +40,28 @@ function liveNotNewerThan(tripId, version) {
 }
 
 /**
- * Update pipeline that turns the copy into `document`, except `driver`, kept when the copy counts more reviews: a
- * trip.updated may carry a rating read before a review.created already applied. Values go through $literal, so that a
- * text starting with `$` is never read as a field path.
- * @param {{ driver: { ratingCount: number } }} document
+ * Update pipeline that turns the copy into `document`, except the driver rating (`rating`, `ratingCount`), kept when
+ * the copy counts more reviews of the same driver: a trip.updated may carry a rating read before a review.created
+ * already applied. The rest of `driver` (name) comes from the event. Values go through $literal, so that a text
+ * starting with `$` is never read as a field path.
+ * @param {{ driver: { id: string, ratingCount: number } }} document
  */
 function replaceKeepingNewerRating(document) {
-    const newerRating = { $gt: ["$driver.ratingCount", { $literal: document.driver.ratingCount }] };
-    const driver = { $cond: { if: newerRating, then: "$driver", else: { $literal: document.driver } } };
+    const newerRating = {
+        $and: [
+            { $eq: ["$driver.id", { $literal: document.driver.id }] },
+            { $gt: ["$driver.ratingCount", { $literal: document.driver.ratingCount }] },
+        ],
+    };
+    const copyRating = { rating: "$driver.rating", ratingCount: "$driver.ratingCount" };
+    const driver = {
+        $mergeObjects: [{ $literal: document.driver }, { $cond: { if: newerRating, then: copyRating, else: {} } }],
+    };
     return [{ $replaceWith: { $mergeObjects: [{ $literal: document }, { driver }] } }];
 }
+
+/** Collection options database/mongodb/trips-search.js gives: the validation must know `version`. */
+const knowsVersion = (info) => Boolean(info?.options?.validator?.$jsonSchema?.properties?.version);
 
 /**
  * Writes of the trip-indexer consumer into trips_search. Each one applies only to a copy that is not newer than the
@@ -58,10 +70,14 @@ function replaceKeepingNewerRating(document) {
  * @param {() => import("mongodb").Db | undefined} getDb Read at call time
  */
 export function createTripSearchModel(getDb) {
+    function db() {
+        const database = getDb();
+        if (!database) throw new Error("MongoDB is not connected: call connectMongodb first");
+        return database;
+    }
+
     function collection() {
-        const db = getDb();
-        if (!db) throw new Error("MongoDB is not connected: call connectMongodb first");
-        return db.collection(TRIPS_SEARCH);
+        return db().collection(TRIPS_SEARCH);
     }
 
     async function replaceIfOlder(document) {
@@ -72,8 +88,24 @@ export function createTripSearchModel(getDb) {
 
     return {
         /**
+         * Fails unless trips_search exists with the validation of database/mongodb/trips-search.js, `version`
+         * included. Without it, every write of a trip would be refused (code 121) then acknowledged, so lost; and a
+         * missing collection would be created by the first upsert, with no validation at all.
+         * @throws {Error} with the script to run
+         */
+        async checkValidation() {
+            const [info] = await db().listCollections({ name: TRIPS_SEARCH }, { nameOnly: false }).toArray();
+            if (!info) throw new Error(`collection ${TRIPS_SEARCH} missing: run database/mongodb/trips-search.js first`);
+            if (!knowsVersion(info)) {
+                throw new Error(
+                    `the validation of ${TRIPS_SEARCH} does not know version: run database/mongodb/trips-search.js again`,
+                );
+            }
+        },
+
+        /**
          * Writes the whole copy of a trip (trip.created, trip.updated): replaced unless newer or deleted, created if
-         * missing, the driver rating of the copy kept when it counts more reviews. When the copy is newer or deleted,
+         * missing, the driver rating of the copy kept when it counts more reviews of the same driver. When the copy is newer or deleted,
          * the filter matches nothing, the upsert tries to insert the same _id and MongoDB refuses it (duplicate key).
          * @param {object} document Full document of trips_search, with `_id`, `version` and `driver.ratingCount`
          * @returns {Promise<boolean>} false when the copy was newer or deleted

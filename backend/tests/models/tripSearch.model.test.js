@@ -43,11 +43,15 @@ describe("tripSearchModel", () => {
             assert.deepEqual(options, { upsert: true });
         });
 
-        it("keeps the driver of the copy when it counts more reviews, every value as a $literal", async () => {
+        it("keeps the rating of the copy when it counts more reviews of the same driver, every value as a $literal", async () => {
             const { collection, model } = setup();
 
             await model.replaceTrip(DOCUMENT);
 
+            const newerRating = {
+                $and: [{ $eq: ["$driver.id", { $literal: DRIVER_ID }] }, { $gt: ["$driver.ratingCount", { $literal: 5 }] }],
+            };
+            const copyRating = { rating: "$driver.rating", ratingCount: "$driver.ratingCount" };
             assert.deepEqual(collection.updateOne.mock.calls[0].arguments[1], [
                 {
                     $replaceWith: {
@@ -55,11 +59,10 @@ describe("tripSearchModel", () => {
                             { $literal: DOCUMENT },
                             {
                                 driver: {
-                                    $cond: {
-                                        if: { $gt: ["$driver.ratingCount", { $literal: 5 }] },
-                                        then: "$driver",
-                                        else: { $literal: DOCUMENT.driver },
-                                    },
+                                    $mergeObjects: [
+                                        { $literal: DOCUMENT.driver },
+                                        { $cond: { if: newerRating, then: copyRating, else: {} } },
+                                    ],
                                 },
                             },
                         ],
@@ -101,6 +104,44 @@ describe("tripSearchModel", () => {
 
             await assert.rejects(model.replaceTrip(DOCUMENT), (err) => isRefusedByValidation(err));
             assert.equal(collection.updateOne.mock.callCount(), 1);
+        });
+    });
+
+    describe("checkValidation", () => {
+        const withCollections = (collections) => {
+            const listCollections = mock.fn(() => ({ toArray: async () => collections }));
+            const db = { collection: mock.fn(), listCollections };
+            return { listCollections, model: createTripSearchModel(() => db) };
+        };
+        const validated = (properties) => [{ name: TRIPS_SEARCH, options: { validator: { $jsonSchema: { properties } } } }];
+
+        it("passes when the validation of trips_search knows version, asking for that collection only", async () => {
+            const { listCollections, model } = withCollections(validated({ version: { bsonType: "int" } }));
+
+            await model.checkValidation();
+
+            assert.deepEqual(listCollections.mock.calls[0].arguments, [{ name: TRIPS_SEARCH }, { nameOnly: false }]);
+        });
+
+        it("fails when trips_search is missing", async () => {
+            const { model } = withCollections([]);
+
+            await assert.rejects(model.checkValidation(), /trips_search missing: run database\/mongodb\/trips-search.js first/);
+        });
+
+        it("fails when the validation does not know version, or is missing", async () => {
+            for (const collections of [validated({ price: {} }), [{ name: TRIPS_SEARCH, options: {} }]]) {
+                const { model } = withCollections(collections);
+
+                await assert.rejects(
+                    model.checkValidation(),
+                    /does not know version: run database\/mongodb\/trips-search.js again/,
+                );
+            }
+        });
+
+        it("fails when MongoDB is not connected", async () => {
+            await assert.rejects(createTripSearchModel(() => undefined).checkValidation(), /MongoDB is not connected/);
         });
     });
 

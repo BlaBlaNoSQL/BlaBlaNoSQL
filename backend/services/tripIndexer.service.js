@@ -219,9 +219,11 @@ export function createTripIndexer({
 
         /**
          * Runs until signal is aborted: the current batch is finished first, a blocked read ends within blockMs.
+         * Refuses to start when the validation of trips_search is missing or out of date.
          * @param {{ signal: AbortSignal }} options
          */
         async run({ signal }) {
+            await search.checkValidation();
             if (await events.ensureGroup()) logger.info("trip-indexer: group trip-indexer created on events:trips");
             logger.info(`trip-indexer: ${await events.countPending()} entr(ies) pending in the group`);
             let recovering = true;
