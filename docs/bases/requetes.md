@@ -226,12 +226,10 @@ arrêt, ne les rendent qu'une fois.
 
 À valider par les responsables de la base principale, puis à reporter dans [cassandra.md](cassandra.md) avant d'être codé.
 `bookings` et `bookings_by_trip` y sont depuis la #70 (tables des trajets et des réservations), `reviews_by_trip`,
-`reviews_by_user` et `user_rating` depuis la #34 ; restent :
+`reviews_by_user` et `user_rating` depuis la #34 ; reste :
 
 | Table proposée     | Clé de partition | Clustering                 | Pourquoi                                                                                              |
 | ------------------ | ---------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
-| `user_rating`      | `user_id`        | `role`                     | Q19 : compteurs `rating_sum` et `rating_count` par rôle de la personne notée, incrémentés sans lecture préalable |
 | `trip_routes`      | `trip_id`        |                            | Q27 : itinéraire routier du trajet, `points` (`frozen<list<frozen<tuple<double, double>>>>`, latitude puis longitude : écrit une fois, lu d'un bloc), `distance_m`, `source` (service qui l'a calculé), `created_at`. Une seule ligne par trajet : écrite à la publication (Q6), réécrite si Q8 change le départ ou l'arrivée ; écrite avec `IF NOT EXISTS` quand elle est demandée à la première position, pour qu'un seul appel l'emporte |
 
 Limite des compteurs de `user_rating` : un incrément rejoué (nouvel essai après un délai dépassé) compte deux fois, et
