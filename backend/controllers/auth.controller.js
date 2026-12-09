@@ -1,10 +1,12 @@
 import { authService } from "../services/auth.service.js";
+import { tokenService } from "../services/token.service.js";
 
 /**
  * HTTP side of the authentication routes; the body is already validated and whitelisted.
  * @param {typeof authService} [service] Replaced in tests
+ * @param {typeof tokenService} [tokens] Replaced in tests
  */
-export function createAuthController(service = authService) {
+export function createAuthController(service = authService, tokens = tokenService) {
     return {
         /** @type {import("express").RequestHandler} */
         async register(req, res) {
@@ -19,6 +21,13 @@ export function createAuthController(service = authService) {
         /** @type {import("express").RequestHandler} */
         async me(req, res) {
             res.json(await service.getProfile(req.user.sub));
+        },
+
+        // shortcut: no refresh cookie to delete or clear yet, add it with POST /auth/refresh
+        /** @type {import("express").RequestHandler} */
+        async logout(req, res) {
+            await tokens.revoke(req.user);
+            res.status(204).end();
         },
     };
 }

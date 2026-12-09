@@ -84,6 +84,19 @@ describe("tokenService", () => {
         mock.restoreAll();
     });
 
+    it("revokes a token by its jti until its expiry (logout)", async () => {
+        const revoke = mock.fn(async () => {});
+        await createTokenService({ revocation: { revoke } }).revoke({ sub: USER.userId, jti: "j1", exp: 1_900_000_000 });
+        assert.deepEqual(revoke.mock.calls[0].arguments, ["j1", 1_900_000_000]);
+    });
+
+    it("answers 503 when the revocation cannot be written", async () => {
+        mock.method(console, "error", () => {});
+        const service = createTokenService({ revocation: { revoke: async () => Promise.reject(new Error("down")) } });
+        await rejectsWith(service.revoke({ jti: "j1", exp: 1_900_000_000 }), 503);
+        mock.restoreAll();
+    });
+
     it("refuses to work with a secret shorter than 32 characters", () => {
         process.env.JWT_SECRET = "short";
         assert.throws(() => createTokenService({ revocation: notRevoked }).sign(USER), /at least 32/);

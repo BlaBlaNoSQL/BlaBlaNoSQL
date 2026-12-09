@@ -16,7 +16,8 @@ function secret() {
 
 /**
  * Access tokens (docs/securite/jwt.md, "Jeton"): HS256, claims sub, role, jti, iat, exp, no personal data.
- * @param {{ revocation?: { isRevoked(claims: object): Promise<boolean> } }} [deps] Replaced in tests
+ * @param {{ revocation?: { isRevoked(claims: object): Promise<boolean>, revoke(jti: string, exp: number): Promise<void> } }} [deps]
+ *   Replaced in tests
  */
 export function createTokenService({ revocation = tokenRevocationModel } = {}) {
     return {
@@ -54,6 +55,15 @@ export function createTokenService({ revocation = tokenRevocationModel } = {}) {
                 throw AppError.unauthorized("Invalid or expired token");
             }
             return { sub: claims.sub, role: claims.role, jti: claims.jti, exp: claims.exp };
+        },
+
+        /**
+         * Revokes a verified access token until it expires (logout).
+         * @param {{ jti: string, exp: number }} claims As returned by verify
+         * @throws {AppError} 503 when Redis does not answer
+         */
+        async revoke({ jti, exp }) {
+            await withRedis(() => revocation.revoke(jti, exp));
         },
     };
 }
