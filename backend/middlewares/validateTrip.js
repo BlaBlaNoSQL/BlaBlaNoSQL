@@ -1,4 +1,5 @@
 import { AppError } from "../utils/AppError.js";
+import { cityKey } from "../utils/tripKeys.js";
 import { checkFields, validateBody } from "./validate.js";
 
 const CITY_MAX_LENGTH = 100;
@@ -16,6 +17,12 @@ const optional = (check) => (value) => (value === undefined ? null : check(value
 function checkCity(city) {
     if (typeof city !== "string" || city.trim() === "" || city.trim().length > CITY_MAX_LENGTH) {
         return `City must be 1 to ${CITY_MAX_LENGTH} characters long`;
+    }
+    // cityKey throws when no Latin letter nor digit is left ("???", "Αθήνα"): such a city has no partition key
+    try {
+        cityKey(city);
+    } catch {
+        return "City must contain a Latin letter or a digit";
     }
     return null;
 }

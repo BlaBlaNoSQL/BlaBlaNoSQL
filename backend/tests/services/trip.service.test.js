@@ -1,7 +1,7 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
-import { cityKey, createTripService, SEARCH_LIMIT, toParisDay } from "../../services/trip.service.js";
+import { createTripService, SEARCH_LIMIT } from "../../services/trip.service.js";
 
 const DRIVER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const NOW = new Date("2026-12-09T10:00:00Z");
@@ -22,21 +22,6 @@ function service(trips) {
 }
 
 describe("tripService", () => {
-    describe("cityKey", () => {
-        it("gives the same key whatever the case, accents and separators", () => {
-            assert.equal(cityKey("Saint-Étienne"), "saint-etienne");
-            assert.equal(cityKey("  saint etienne "), "saint-etienne");
-            assert.equal(cityKey("SAINT--ÉTIENNE"), "saint-etienne");
-        });
-    });
-
-    describe("toParisDay", () => {
-        it("uses the Paris day, not the UTC one", () => {
-            assert.equal(toParisDay(new Date("2026-12-17T23:30:00Z")), "2026-12-18");
-            assert.equal(toParisDay(new Date("2026-07-17T21:30:00Z")), "2026-07-17"); // summer time: 23:30 in Paris
-        });
-    });
-
     describe("publish", () => {
         it("stores a planned trip with every seat left, owned by the driver", async () => {
             const insert = mock.fn(async () => {});

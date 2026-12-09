@@ -63,6 +63,7 @@ describe("validatePublishTrip", () => {
         ["a longitude out of bounds", { destination: { ...VALID_TRIP.destination, lon: -181 } }, "destination"],
         ["a blank city", { origin: { ...VALID_TRIP.origin, city: "  " } }, "origin"],
         ["a city of 101 characters", { origin: { ...VALID_TRIP.origin, city: "a".repeat(101) } }, "origin"],
+        ["a city without Latin letter nor digit", { origin: { ...VALID_TRIP.origin, city: "???" } }, "origin"],
         ["a departure in the past", { departureTime: "2020-01-01T08:00:00Z" }, "departureTime"],
         ["a departure without time zone", { departureTime: "2099-12-18T08:00:00" }, "departureTime"],
         ["a departure that is not a date", { departureTime: "2099-13-45T08:00:00Z" }, "departureTime"],

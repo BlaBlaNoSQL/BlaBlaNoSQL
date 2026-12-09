@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tripModel } from "../models/trip.model.js";
 import { AppError } from "../utils/AppError.js";
+import { cityKey, parisDay } from "../utils/tripKeys.js";
 import { withCassandra } from "../utils/withCassandra.js";
 
 /** Most results sent back by a search. */
@@ -8,30 +9,6 @@ export const SEARCH_LIMIT = 50;
 // shortcut: no pagination (undecided, AGENTS.md §7), at most SCAN_LIMIT rows of one route and day are filtered;
 // add the pagination chosen by the team, and MongoDB trips_search, when they land
 const SCAN_LIMIT = 200;
-
-const parisDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris" });
-
-/**
- * Partition key of a city (docs/bases/cassandra.md, "Villes normalisées dans la clé"): trimmed, lower case, no
- * accents, every run of other characters than letters and digits replaced by a dash. Same function to publish and
- * to search, or both would land on different partitions.
- * @param {string} city
- */
-export const cityKey = (city) =>
-    city
-        .trim()
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/\p{Diacritic}/gu, "")
-        .replace(/[^\p{L}\p{N}]+/gu, "-");
-
-/**
- * Day of a departure in Paris time, the one people search for (a departure at 0:30 in Paris on the 18th is the 17th
- * in UTC).
- * @param {Date} date
- * @returns {string} YYYY-MM-DD
- */
-export const toParisDay = (date) => parisDay.format(date);
 
 const toPlace = ({ city, lat, lon }) => ({ city: city.trim(), lat, lon });
 
@@ -63,7 +40,7 @@ export function createTripService({ trips = tripModel, now = () => new Date() } 
             const keys = {
                 originKey: cityKey(trip.origin.city),
                 destinationKey: cityKey(trip.destination.city),
-                day: toParisDay(new Date(trip.departureTime)),
+                day: parisDay(new Date(trip.departureTime)),
             };
             await withCassandra(() => trips.insert(trip, keys));
             return trip;
