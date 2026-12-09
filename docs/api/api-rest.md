@@ -140,9 +140,11 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
 - **État actuel (v0.3, en attendant MongoDB)** : `/trips/search` est servie seulement par la recherche de repli
   Cassandra (Q10). Paramètres acceptés : `from`, `to`, `date` (obligatoires), `priceMax`, `seatsMin`, `sort`
   (`departureTime` par défaut, ou `price`). `minRating`, `pets`, `smoking`, `luggage` et `sort=rating` répondent 400
-  (« Not supported yet ») au lieu d'être ignorés en silence. Réponse : `{ items: [{ id, origin: { city },
-  destination: { city }, departureTime, price, seatsLeft, driver: { id } }] }`, sans `pagination` (pagination à
-  décider, AGENTS.md §7) : au plus 50 trajets, sans ceux déjà partis. `/trips/nearby` n'est pas implémentée.
+  (« Not supported yet ») au lieu d'être ignorés en silence. Chaque résultat est complété par une lecture de `trips`
+  (Q7, 50 lectures au plus) : la réponse suit le contrat ci-dessus (`origin` et `destination` avec `lat` et `lon`,
+  `seatsTotal`, `status`, `options`), sauf `driver`, réduit à `{ id }` (ni nom ni note pour l'instant). Seuls les
+  trajets `planned` et pas encore partis sont renvoyés. Pas de `pagination` (à décider, AGENTS.md §7) : au plus
+  50 trajets. `/trips/nearby` n'est pas implémentée.
 
 ## Avis
 

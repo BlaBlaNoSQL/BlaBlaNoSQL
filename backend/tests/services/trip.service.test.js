@@ -18,8 +18,24 @@ const LATER = "2026-12-18T08:00:00.000Z";
 const item = (id, price, seatsLeft, departureTime = LATER) => ({ id, price, seatsLeft, departureTime });
 const outage = () => new cassandra.errors.NoHostAvailableError({});
 
+/** Trip as findById returns it (Q7). */
+const detail = (id, status = "planned") => ({
+    id,
+    driverId: DRIVER_ID,
+    origin: { city: "Limoges", lat: 45.83, lon: 1.26 },
+    destination: { city: "Bordeaux", lat: 44.84, lon: -0.58 },
+    departureTime: LATER,
+    price: 10,
+    seatsTotal: 3,
+    seatsLeft: 1,
+    status,
+    options: { pets: null, smoking: true, luggage: null },
+    createdAt: NOW.toISOString(),
+});
+
+/** Every trip found by the search exists and is planned, unless the test says otherwise. */
 function service(trips) {
-    return createTripService({ trips, now: () => NOW });
+    return createTripService({ trips: { findById: async (id) => detail(id), ...trips }, now: () => NOW });
 }
 
 describe("tripService", () => {
@@ -92,6 +108,37 @@ describe("tripService", () => {
                 ids.map((t) => t.id),
                 ["a", "b"],
             );
+        });
+
+        it("completes each result from trips with the fields of the contract, driver as { id }", async () => {
+            const findById = mock.fn(async (id) => detail(id));
+            const rows = [item("a", 10, 1), item("b", 20, 1)];
+            const result = await service({ findByRouteAndDay: async () => rows, findById }).search(QUERY);
+
+            assert.deepEqual(
+                findById.mock.calls.map((c) => c.arguments[0]),
+                ["a", "b"],
+            );
+            const { driverId, createdAt, ...expected } = detail("a");
+            assert.deepEqual(result[0], { ...expected, driver: { id: driverId } });
+            assert.equal(createdAt, NOW.toISOString());
+        });
+
+        it("keeps only the trips still planned, and drops one deleted since", async () => {
+            const statuses = { a: "planned", b: "cancelled", c: "in_progress" };
+            const findById = async (id) => (id === "gone" ? null : detail(id, statuses[id]));
+            const rows = ["a", "b", "c", "gone"].map((id) => item(id, 10, 1));
+            const result = await service({ findByRouteAndDay: async () => rows, findById }).search(QUERY);
+            assert.deepEqual(
+                result.map((t) => t.id),
+                ["a"],
+            );
+        });
+
+        it("answers 503 when the detail of a result cannot be read", async (t) => {
+            t.mock.method(console, "error", () => {});
+            const trips = { findByRouteAndDay: async () => [item("a", 10, 1)], findById: async () => Promise.reject(outage()) };
+            await assert.rejects(service(trips).search(QUERY), (err) => err.status === 503);
         });
 
         it("leaves out the trips that have already left", async () => {

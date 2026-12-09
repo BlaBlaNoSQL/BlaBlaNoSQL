@@ -57,7 +57,8 @@ export function createTripService({ trips = tripModel, now = () => new Date() } 
         },
 
         /**
-         * Q10 fallback search: route and Paris day, then departed trips, price and seats filtered out here.
+         * Q10 fallback search: route and Paris day, then departed trips, price and seats filtered out here, then
+         * each result completed from trips (Q7). Results carry `driver: { id }` only (no name nor rating yet).
          * @param {{ from: string, to: string, date: string, priceMax?: number, seatsMin?: number,
          *   sort: "departureTime" | "price" }} query Already validated
          */
@@ -74,7 +75,24 @@ export function createTripService({ trips = tripModel, now = () => new Date() } 
             );
             // rows come by departure time; the sort is stable, so equal prices keep that order
             if (sort === "price") items.sort((a, b) => a.price - b.price);
-            return items.slice(0, SEARCH_LIMIT);
+            // trips_by_route_date has no seatsTotal, status nor options, which the contract (and the front) require:
+            // read each result in trips (Q7), SEARCH_LIMIT reads at most. Only trips still open to booking are kept.
+            const found = items.slice(0, SEARCH_LIMIT);
+            const details = await withCassandra(() => Promise.all(found.map((item) => trips.findById(item.id))));
+            return details
+                .filter((trip) => trip?.status === "planned")
+                .map((trip) => ({
+                    id: trip.id,
+                    origin: trip.origin,
+                    destination: trip.destination,
+                    departureTime: trip.departureTime,
+                    price: trip.price,
+                    seatsTotal: trip.seatsTotal,
+                    seatsLeft: trip.seatsLeft,
+                    status: trip.status,
+                    driver: { id: trip.driverId },
+                    options: trip.options,
+                }));
         },
     };
 }
