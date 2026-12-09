@@ -194,6 +194,18 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q17 à Q19 de [bases/req
 | GET /users/:id/reviews | Paramètre d'URL `id` (UUID) ; pagination | 200 : `{ items: [{ id, tripId, authorId, authorRole, rating, comment, createdAt }], pagination }` triés par `createdAt DESC` | 400, 404 `USER_NOT_FOUND`, 503 |
 | GET /users/:id/rating | Paramètre d'URL `id` (UUID) | 200 : `{ userId, average, count }` (`average: null` si `count === 0`) | 400, 404 `USER_NOT_FOUND`, 503 |
 
+Demandes du front au pôle API pour les avis (listées en tête de `frontend/src/services/reviews.service.js`, rien n'est
+inventé côté front en attendant) :
+
+- aucune route ne dit quels trajets la personne connectée a déjà notés : le front lit les avis reçus par l'autre
+  personne (`GET /users/:id/reviews`, première page seulement) et cherche son `authorId` ;
+- un avis donne `authorId` et `authorRole` sans le nom de l'auteur : les écrans écrivent « un passager » ou
+  « un conducteur » ;
+- la longueur maximale de `comment` n'est pas donnée : le formulaire s'arrête à 500 caractères ;
+- à partir de quand un trajet peut être noté n'est pas dit : le front ne l'offre que pour un trajet au statut `done`
+  (un trajet resté `planned` après son heure de départ n'a peut-être jamais eu lieu). Il faut donc que l'API passe les
+  trajets à `done`.
+
 ## Positions (géolocalisation simulée)
 
 | Méthode | Route | Accès | Description |
@@ -227,6 +239,13 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/req
 - Position courante : 404 `POSITION_NOT_FOUND` dès que la clé Redis a expiré (10 min sans point), au lieu de relire la
   dernière ligne de l'historique.
 
+Demandes du front au pôle API pour les positions (listées en tête de `frontend/src/services/positions.service.js`) :
+
+- le contrat ne donne que des coordonnées : pas de nom de lieu ni d'heure d'arrivée estimée (maquette 04). Les écrans
+  affichent les coordonnées et la vitesse ;
+- `GET /positions` : le front lit la première page et trie par `ts` ; `progress` n'y figure pas, il vient de `current` et
+  du flux.
+
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
 - Réponse `text/event-stream`, gardée ouverte. Chaque position arrive en événement `position`, sa donnée a les mêmes
@@ -246,6 +265,13 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 - **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. Le front lit donc le flux avec
   `fetch` et l'en-tête `Authorization: Bearer` habituel (choix du pôle React, 09/12/2026) : la route utilise
   `authenticate` comme les autres, sans jeton dans l'URL.
+- **Ce que fait le front** : si le flux se coupe (réseau, 429, 503), il se reconnecte après le délai `retry` (1 s au
+  moins), doublé à chaque échec de suite jusqu'à 60 s, puis relit la position courante. Il s'arrête sans se reconnecter
+  sur 401, 403 et 404, et sur une réponse qui n'est pas `text/event-stream`. Il ignore un événement `position` illisible
+  et les événements d'un autre nom.
+- **Limite du front** : il ne rafraîchit pas encore le jeton (`POST /auth/refresh`). Quand le flux se ferme à
+  l'expiration du jeton, la reconnexion repart avec le même jeton, reçoit 401, et la personne est déconnectée en plein
+  suivi.
 
 ## Statistiques
 

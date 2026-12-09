@@ -1,6 +1,7 @@
 import { PageTitle } from "../components/PageTitle.jsx";
 import { useAuth } from "../hooks/useAuth.js";
 import { useFormSubmit } from "../hooks/useFormSubmit.js";
+import { ProfileRating } from "./ProfileRating.jsx";
 import styles from "./ProfilePage.module.css";
 
 /** What each role is called, and what it allows. The rights come from docs/securite/jwt.md. */
@@ -24,7 +25,7 @@ const ROLES = {
 /** @param {string} word @returns {string} First letter, in capital */
 const firstLetter = (word) => Array.from(word)[0]?.toUpperCase() ?? "";
 
-/** Profile screen (mock-up 08): who is logged in, and the button that ends the session. */
+/** Profile screen (mock-up 08): who is logged in, their average rating, and the button that ends the session. */
 export function ProfilePage() {
     const { user, logout } = useAuth();
     // Ending the session sends back to the login screen: RequireAuth does it, as soon as the session is gone
@@ -58,6 +59,8 @@ export function ProfilePage() {
                         </div>
                         <p className={styles.description}>{role.description}</p>
                     </section>
+
+                    <ProfileRating userId={user.id} />
 
                     <section className={styles.card} aria-labelledby="account-info">
                         <h2 id="account-info" className={styles.cardTitle}>

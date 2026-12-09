@@ -9,6 +9,7 @@ import { ProfilePage } from "./pages/ProfilePage.jsx";
 import { PublishPage } from "./pages/PublishPage.jsx";
 import { RegisterPage } from "./pages/RegisterPage.jsx";
 import { SearchPage } from "./pages/SearchPage.jsx";
+import { TrackingPage } from "./pages/TrackingPage.jsx";
 import { TripPage } from "./pages/TripPage.jsx";
 import { ROUTES } from "./routes.js";
 
@@ -27,6 +28,7 @@ export function App() {
                     <Route path={ROUTES.profile} element={<ProfilePage />} />
                     <Route path={ROUTES.publish} element={<PublishPage />} />
                     <Route path={ROUTES.myTrips} element={<MyTripsPage />} />
+                    <Route path={ROUTES.tracking} element={<TrackingPage />} />
                 </Route>
             </Route>
             {/* Any other address leads back to the home page */}

@@ -12,6 +12,46 @@
     line-height: 1.15;
 }
 
+.layout {
+    display: grid;
+    align-items: start;
+    gap: 1.5rem;
+}
+
+/* The rows follow the width of this column, not of the window: it narrows when the review panel opens */
+.main {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 1.5rem;
+    container-type: inline-size;
+}
+
+/* "Évaluation en attente" (mock-ups 06, 06b): under the list on a phone, beside it on a wide screen */
+.panel {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    padding: clamp(1.25rem, 3vw, 1.75rem);
+    border-radius: var(--radius-panel);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+}
+
+.eyebrow {
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.panelTrip {
+    margin-top: 0.25rem;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+}
+
 /* The bar keeps the width of its tabs, as on the mock-up */
 .tabsNav {
     align-self: flex-start;
@@ -121,7 +161,18 @@
     flex-basis: 100%;
 }
 
-@media (min-width: 48rem) {
+@media (min-width: 60rem) {
+    .withPanel {
+        grid-template-columns: minmax(0, 1fr) 25rem;
+    }
+
+    .panel {
+        position: sticky;
+        top: 1rem;
+    }
+}
+
+@container (min-width: 44rem) {
     .row {
         grid-template-areas: "when what actions";
         grid-template-columns: auto minmax(0, 1fr) auto;
