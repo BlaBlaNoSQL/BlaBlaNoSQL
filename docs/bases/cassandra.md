@@ -262,25 +262,35 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
   supprimé, voir Q8).
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
-  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`.
+  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` réécrit aussi
+  `booking_id`, `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la
+  nouvelle réservation.
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
-     `UPDATE trips SET … IF EXISTS`, ou, si `seats_total` change, `UPDATE trips SET seats_total = ?, seats_left = ?, …
-     IF seats_left = ? AND seats_total = ?` (le nombre de places restantes bouge de la même différence ; refus si des
-     places déjà réservées n'y tiennent plus). La condition porte sur les deux valeurs lues : avec `seats_left` seul,
-     deux modifications concurrentes appliqueraient chacune leur différence à partir du même `seats_total`, et une place
-     réservée entre les deux ne serait plus comptée. Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
-     et l'écriture ne peut donc pas être annulée par une modification ;
+     `UPDATE trips SET … IF origin_key = ? AND destination_key = ? AND departure_time = ?` (valeurs lues par Q7),
+     complétée par `AND seats_left = ? AND seats_total = ?` quand le nombre de places change (`seats_total` et
+     `seats_left` bougent alors de la même différence ; refus si des places déjà réservées n'y tiennent plus). Les
+     conditions sur les clés lues sont toujours là : deux modifications simultanées de la ville ou de l'heure lisent la
+     même ancienne clé, et avec `IF EXISTS` seul les copies garderaient deux lignes. Sur les places, la condition porte
+     sur les deux valeurs lues : avec `seats_left` seul, deux modifications concurrentes appliqueraient chacune leur
+     différence à partir du même `seats_total`, et une place réservée entre les deux ne serait plus comptée. Non
+     appliquée parce qu'une valeur a changé : relire (Q7) et recommencer ; ligne absente : 404 (une suppression passée
+     entre la lecture et l'écriture ne peut donc pas être annulée par une modification) ;
   2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
      `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
      l'ancienne ligne et écrire la nouvelle dans le même `BATCH`, **pour les deux copies** (un `UPDATE` laisserait
      l'ancienne ligne, et le trajet apparaîtrait deux fois).
-- **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF EXISTS` d'abord (une réservation qui arrive après est
-  refusée par sa condition sur `seats_left`), puis un `BATCH` logué sur les deux copies. Les réservations du trajet
+- **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF origin_key = ? AND destination_key = ? AND
+  departure_time = ?` d'abord, avec les valeurs lues (une réservation qui arrive après est refusée par sa condition sur
+  `seats_left`) ; refusée parce qu'une modification est passée entre-temps : relire et recommencer, pour que le `BATCH`
+  logué qui suit efface les copies à la clé en place, et non à l'ancienne. Les réservations du trajet
   restent pour l'historique ; leur statut est géré par l'API.
+- **Q14, ordre des étapes** : `bookings_by_trip` passe de `confirmed` à `cancelled` (`IF … AND booking_id = ?`)
+  **avant** que les places soient rendues, et seule cette transaction décide de les rendre : une annulation rejouée
+  après un arrêt de l'API ne les rend pas deux fois.
 - **Q14 sur un trajet supprimé** : l'annulation de la réservation est appliquée, puis l'étape qui rend les places
   (`UPDATE trips … IF seats_left = ?`) ne l'est pas, car la ligne `trips` n'existe plus (aucune valeur à lire). L'API
   passe alors cette étape **sans nouvel essai** et termine l'annulation : il n'y a plus de places à rendre.
@@ -291,6 +301,10 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   accepté : ces tables servent l'affichage (Q10 est lue en `LOCAL_ONE`), la réservation revérifie toujours
   `trips.seats_left` (409 si le trajet est complet), et le script de réindexation à créer peut recopier les valeurs de
   `trips`.
+- **Copies et Q8 rapprochées** : les transactions légères sur `trips` passent dans l'ordre, mais pas les `BATCH` des
+  copies. Deux modifications de la ville ou de l'heure à quelques millisecondes peuvent laisser l'ancienne ligne dans
+  une copie. Même traitement que l'écart sur `seats_left` : accepté (Q7 fait foi), corrigé par le script de
+  réindexation ; plus tard, `BATCH … USING TIMESTAMP` tiré d'une version gardée dans `trips`.
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
