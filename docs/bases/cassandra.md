@@ -334,12 +334,33 @@ l'état de départ, supprimer ce compte (voir « Écritures ») puis relancer le
 `trips_by_route_date`, `trips_by_driver` et la copie MongoDB `trips_search`. Données générées, conducteurs pris parmi les
 comptes de démo ; coordonnées des centres-villes (WGS 84, arrondies). Ils servent la recette de v0.3 :
 
-- **Recherche par départ, arrivée et date** : 8 axes (Limoges, Bordeaux, Paris, Lyon, Marseille, Saint-Étienne,
-  Toulouse, Nantes). Paris → Lyon a 3 trajets le lendemain du chargement, à des prix (22,50 à 29 €) et des places
-  (2 à 4) différents, pour essayer les filtres « prix maximum » et « places libres ».
+- **Recherche par départ, arrivée et date** : 8 axes entre 8 villes (Limoges, Bordeaux, Paris, Lyon, Marseille,
+  Saint-Étienne, Toulouse, Nantes). Paris → Lyon a 3 trajets le lendemain du chargement, à des prix (22,50 à 29 €) et des
+  places (2 à 4) différents ; Limoges → Bordeaux en a 2. De quoi essayer les filtres « prix maximum » et « places libres ».
 - **Dates calculées au chargement** : du lendemain à J + 6, à l'heure de Paris, pour que les trajets soient à venir le
   jour de la recette. Un départ à 0 h 30 (Saint-Étienne → Lyon) vérifie que `day` est bien le jour de Paris.
 - **Aucune réservation** : toutes les places sont libres ; la recette réserve elle-même.
+
+Liste des trajets (`NN` = fin de l'identifiant ; jour = lendemain du chargement + décalage ; heure de Paris) :
+
+| NN | Conducteur | Trajet | Jour | Départ | Prix | Places | Options |
+| -- | ---------- | ------ | ---- | ------ | ---- | ------ | ------- |
+| 01 | Dominique | Limoges → Bordeaux | J + 1 | 08:00 | 18,50 € | 3 | bagage moyen |
+| 02 | Charlie | Limoges → Bordeaux | J + 1 | 17:30 | 15,00 € | 2 | animaux, petit bagage |
+| 03 | Dominique | Limoges → Bordeaux | J + 3 | 09:15 | 20,00 € | 4 | grand bagage |
+| 04 | Dominique | Bordeaux → Limoges | J + 2 | 18:00 | 18,50 € | 3 | bagage moyen |
+| 05 | Morgan | Limoges → Paris | J + 1 | 06:30 | 35,00 € | 4 | grand bagage |
+| 06 | Charlie | Limoges → Paris | J + 2 | 14:00 | 32,00 € | 1 | petit bagage |
+| 07 | Morgan | Paris → Lyon | J + 1 | 07:45 | 29,00 € | 3 | bagage moyen |
+| 08 | Charlie | Paris → Lyon | J + 1 | 12:00 | 24,00 € | 2 | fumeur, petit bagage |
+| 09 | Dominique | Paris → Lyon | J + 1 | 19:00 | 22,50 € | 4 | animaux, bagage moyen |
+| 10 | Morgan | Paris → Lyon | J + 4 | 08:30 | 27,00 € | 3 | grand bagage |
+| 11 | Charlie | Lyon → Marseille | J + 2 | 10:00 | 25,00 € | 3 | bagage moyen |
+| 12 | Morgan | Lyon → Marseille | J + 5 | 16:45 | 23,00 € | 2 | petit bagage |
+| 13 | Dominique | Saint-Étienne → Lyon | J + 1 | 07:15 | 6,00 € | 3 | petit bagage |
+| 14 | Charlie | Saint-Étienne → Lyon | J + 1 | 00:30 | 5,00 € | 2 | petit bagage |
+| 15 | Morgan | Toulouse → Bordeaux | J + 3 | 11:00 | 19,00 € | 4 | animaux, grand bagage |
+| 16 | Dominique | Nantes → Paris | J + 6 | 08:00 | 30,00 € | 3 | bagage moyen |
 
 Chargement, après `schema.cql`, `seed-users.cql` et `database/mongodb/trips-search.js` :
 
