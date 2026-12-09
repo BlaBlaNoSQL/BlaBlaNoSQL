@@ -224,6 +224,9 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 - Une ligne de commentaire (`: ping`) toutes les 25 s garde la connexion ouverte ; `retry: 5000` règle le délai de
   reconnexion. Le flux ne renvoie pas la position courante à l'ouverture : la lire avec `/positions/current`.
 - Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
+- Erreurs avant l'ouverture : 400 (UUID invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 429 (plus de 5 flux
+  ouverts par personne), 503. Le flux se ferme de lui-même à l'expiration du jeton (voir
+  [securite/jwt.md](../securite/jwt.md#flux-en-direct-sse)) : le client en rouvre un avec un jeton rafraîchi.
 - **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. Le front lit donc le flux avec
   `fetch` et l'en-tête `Authorization: Bearer` habituel (choix du pôle React, 09/12/2026) : la route utilise
   `authenticate` comme les autres, sans jeton dans l'URL.
