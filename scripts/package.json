@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "seed:trips": "node --env-file-if-exists=../.env seed-trips.js",
+    "reindex:mongo": "node --env-file-if-exists=../.env reindex-mongo.js",
     "load:positions": "node --env-file-if-exists=../.env load-positions.js",
     "test": "node --test",
     "lint": "eslint .",
