@@ -53,6 +53,9 @@ function TripDetails({ initialTrip }) {
                 <span aria-hidden="true">←</span> Autres trajets ce jour-là
             </Link>
             <PageTitle title={`${trip.originCity} → ${trip.destinationCity}`} className={styles.title}>
+                <span className="visually-hidden">
+                    {trip.originCity} vers {trip.destinationCity},{" "}
+                </span>
                 {formatLongDay(trip.departureTime)}
             </PageTitle>
 

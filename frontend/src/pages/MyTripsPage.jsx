@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { ConfirmAction } from "../components/ConfirmAction.jsx";
 import { DataState, EmptyState } from "../components/DataState.jsx";
 import { FormAlert } from "../components/FormAlert.jsx";
 import { PageTitle } from "../components/PageTitle.jsx";
@@ -42,6 +44,8 @@ export function MyTripsPage() {
                         <li key={tab.key}>
                             <Link
                                 to={`${ROUTES.myTrips}?onglet=${tab.key}`}
+                                // The tab bar stays on screen: the focus stays on the tab chosen
+                                state={{ keepFocus: true }}
                                 className={styles.tab}
                                 aria-current={tab.key === current.key ? "page" : undefined}
                             >
@@ -60,7 +64,10 @@ export function MyTripsPage() {
 /** @param {{ past: boolean }} props */
 function Bookings({ past }) {
     const { status, data, error, refresh } = useMyBookings();
+    // Cancelled here: the line is updated in place rather than reloading the whole list
+    const [cancelledIds, setCancelledIds] = useState(() => new Set());
     const bookings = (data ?? [])
+        .map((booking) => (cancelledIds.has(booking.id) ? { ...booking, status: "cancelled" } : booking))
         .filter((booking) => isPast(booking.trip.departureTime) === past)
         .sort((a, b) => (past ? -1 : 1) * a.trip.departureTime.localeCompare(b.trip.departureTime));
 
@@ -82,7 +89,12 @@ function Bookings({ past }) {
             ) : (
                 <ul className={styles.list}>
                     {bookings.map((booking) => (
-                        <BookingRow key={booking.id} booking={booking} canCancel={!past} onCancelled={refresh} />
+                        <BookingRow
+                            key={booking.id}
+                            booking={booking}
+                            canCancel={!past}
+                            onCancelled={() => setCancelledIds((ids) => new Set(ids).add(booking.id))}
+                        />
                     ))}
                 </ul>
             )}
@@ -98,11 +110,21 @@ function Bookings({ past }) {
  */
 function BookingRow({ booking, canCancel, onCancelled }) {
     const { getToken } = useAuth();
+    const [isJustCancelled, setIsJustCancelled] = useState(false);
+    const noteRef = useRef(null);
     const cancel = useFormSubmit(async () => {
         await tripsService.cancelBooking(getToken(), booking.id);
+        setIsJustCancelled(true);
         onCancelled();
     });
+
+    // The cancel buttons disappear: the focus goes to the message that replaces them, which is then read out
+    useEffect(() => {
+        if (isJustCancelled) noteRef.current?.focus();
+    }, [isJustCancelled]);
+
     const { trip } = booking;
+    const route = `${trip.originCity} → ${trip.destinationCity}`;
     const bookingStatus = BOOKING_STATUS[booking.status] ?? { label: booking.status, tone: "neutral" };
     const isActive = booking.status !== "cancelled";
 
@@ -117,18 +139,21 @@ function BookingRow({ booking, canCancel, onCancelled }) {
             }
         >
             {canCancel && isActive && (
-                <button
-                    type="button"
-                    className={styles.cancel}
-                    disabled={cancel.status === "loading"}
-                    onClick={() => cancel.submit()}
-                >
-                    {cancel.status === "loading" ? "Annulation…" : "Annuler"}
-                    <span className="visually-hidden">
-                        {" "}
-                        la réservation {`${trip.originCity} → ${trip.destinationCity}`}
-                    </span>
-                </button>
+                <ConfirmAction
+                    label="Annuler"
+                    context={`la réservation ${route}`}
+                    question={`Annuler la réservation ${route} ?`}
+                    confirmLabel="Oui, annuler"
+                    keepLabel="Non, la garder"
+                    busyLabel="Annulation…"
+                    isBusy={cancel.status === "loading"}
+                    onConfirm={() => cancel.submit()}
+                />
+            )}
+            {isJustCancelled && (
+                <p ref={noteRef} tabIndex={-1} className={styles.note}>
+                    Réservation {route} annulée.
+                </p>
             )}
             {cancel.status === "error" && (
                 <div className={styles.rowError}>

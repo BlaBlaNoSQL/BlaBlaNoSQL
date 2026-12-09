@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
+import { ConfirmAction } from "../components/ConfirmAction.jsx";
 import { FormAlert } from "../components/FormAlert.jsx";
 import { StatusBadge } from "../components/StatusBadge.jsx";
 import { formatPrice, formatSeatsLeft, isPast, plural } from "../format.js";
@@ -23,6 +24,16 @@ export function BookingPanel({ trip, onTripChange }) {
     const [seats, setSeats] = useState(1);
     const [booking, setBooking] = useState(null);
     const [isCancelled, setIsCancelled] = useState(false);
+    const confirmationRef = useRef(null);
+    const cancelledRef = useRef(null);
+
+    // The button pressed disappears: the focus goes to the message that replaces it, which is then read out
+    useEffect(() => {
+        if (booking) confirmationRef.current?.focus();
+    }, [booking]);
+    useEffect(() => {
+        if (isCancelled) cancelledRef.current?.focus();
+    }, [isCancelled]);
 
     const book = useFormSubmit(async () => {
         const created = await tripsService.bookTrip(getToken(), trip.id, seats);
@@ -58,7 +69,7 @@ export function BookingPanel({ trip, onTripChange }) {
             </StatusBadge>
 
             {booking ? (
-                <div role="status" className={styles.confirmation}>
+                <div ref={confirmationRef} tabIndex={-1} className={styles.confirmation}>
                     <p className={styles.confirmationTitle}>Réservation confirmée</p>
                     <p>
                         {plural(booking.seats, "place")} pour {formatPrice(booking.seats * trip.price)}. Retrouvez-la
@@ -68,15 +79,16 @@ export function BookingPanel({ trip, onTripChange }) {
                         <Link to={ROUTES.myTrips} className={styles.textLink}>
                             Voir mes trajets
                         </Link>
-                        <button
-                            type="button"
-                            className={styles.cancel}
-                            disabled={cancel.status === "loading"}
-                            onClick={() => cancel.submit()}
-                        >
-                            {cancel.status === "loading" ? "Annulation…" : "Annuler la réservation"}
-                        </button>
                     </div>
+                    <ConfirmAction
+                        label="Annuler la réservation"
+                        question="Annuler cette réservation ? Les places seront remises en vente."
+                        confirmLabel="Oui, annuler"
+                        keepLabel="Non, la garder"
+                        busyLabel="Annulation…"
+                        isBusy={cancel.status === "loading"}
+                        onConfirm={() => cancel.submit()}
+                    />
                     <FormAlert
                         message={
                             cancel.status === "error"
@@ -107,7 +119,7 @@ export function BookingPanel({ trip, onTripChange }) {
             )}
 
             {isCancelled && (
-                <p role="status" className={styles.note}>
+                <p ref={cancelledRef} tabIndex={-1} className={styles.note}>
                     Votre réservation est annulée.
                 </p>
             )}
@@ -166,7 +178,8 @@ function BookingForm({ trip, seats, maxSeats, onSeatsChange, blocker, isLoggedIn
                 <button
                     type="button"
                     className="button button-primary"
-                    disabled={submit.status === "loading"}
+                    // aria-disabled: a disabled button would drop the focus; a second press is ignored anyway
+                    aria-disabled={submit.status === "loading"}
                     onClick={() => submit.submit()}
                 >
                     {submit.status === "loading" ? "Réservation en cours…" : `Réserver ${plural(seats, "place")}`}

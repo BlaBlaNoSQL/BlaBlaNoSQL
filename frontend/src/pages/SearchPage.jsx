@@ -28,7 +28,8 @@ export function SearchPage() {
         );
     }
 
-    const updateFilters = (changes) => setQuery(toSearchQuery({ ...params, ...changes }), { replace: true });
+    const updateFilters = (changes) =>
+        setQuery(toSearchQuery({ ...params, ...changes }), { replace: true, state: { keepFocus: true } });
 
     return (
         <SearchResults key={`${params.from}|${params.to}|${params.date}`} params={params} onFilter={updateFilters} />
@@ -46,6 +47,7 @@ function SearchResults({ params, onFilter }) {
     const formId = useId();
     const sortLabel = SORTS.find(({ value }) => value === params.sort)?.label ?? SORTS[0].label;
     const dayLabel = formatLongDay(`${params.date}T12:00:00`);
+    const countLabel = trips?.length === 1 ? "1 trajet trouvé" : `${trips?.length ?? 0} trajets trouvés`;
 
     return (
         <>
@@ -125,7 +127,11 @@ function SearchResults({ params, onFilter }) {
                     </button>
                 </form>
 
-                <section className={styles.results} aria-labelledby="results-title">
+                <section className={styles.results} aria-label="Résultats de la recherche">
+                    {/* Always present, only its text changes: a region created with its text is often not read */}
+                    <p role="status" className="visually-hidden">
+                        {status === "success" ? countLabel : ""}
+                    </p>
                     <DataState
                         status={status}
                         loadingLabel="Recherche des trajets…"
@@ -133,9 +139,7 @@ function SearchResults({ params, onFilter }) {
                         onRetry={refresh}
                     >
                         <div className={styles.resultsHead}>
-                            <h2 id="results-title" className={styles.count} aria-live="polite">
-                                {trips?.length === 1 ? "1 trajet trouvé" : `${trips?.length ?? 0} trajets trouvés`}
-                            </h2>
+                            <h2 className={styles.count}>{countLabel}</h2>
                             <p className={styles.sorted}>Triés par {sortLabel.toLowerCase()}</p>
                         </div>
                         {trips?.length === 0 ? (
