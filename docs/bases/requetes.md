@@ -67,11 +67,14 @@ contraire.
 
 **Version du trajet.** `trips.version` vaut 1 à la publication (Q6) et **chaque transaction légère sur `trips`** (Q8,
 étape 2 de Q13 et sa compensation, étape 4 de Q14) écrit `version = v + 1` et ajoute `AND version = ?` (la valeur `v`
-lue) à sa condition. Refusée parce que la version a changé : relire et recommencer, comme quand `seats_left` a changé.
-Les versions d'un trajet suivent donc l'ordre de ses écritures, et l'événement qui suit l'écriture porte `v + 1` : le
-consommateur ignore un événement dont la version n'est pas plus grande que celle de sa copie ([redis.md](redis.md)).
-Une réservation peut donc aussi être réessayée après une modification du trajet (prix changé, par exemple), plus
-seulement après une autre réservation.
+lue) à sa condition. Refusée parce que la version a changé : relire et recommencer, comme quand `seats_left` a changé,
+**5 essais au plus**, puis 503 (toute écriture sur le trajet relance les autres). Une réservation peut donc aussi être
+réessayée après une modification du trajet (prix changé, par exemple), plus seulement après une autre réservation.
+Les versions d'un trajet suivent l'ordre de ses écritures, et un événement de version `v` décrit l'état du trajet après
+l'écriture `v` : le consommateur **ignore une version strictement plus petite** que celle de sa copie et **applique une
+version égale** (sans effet si la copie a déjà cet état, [redis.md](redis.md)). Deux événements peuvent en effet porter
+la même version : celui de l'écriture `v` et celui d'une étape qui relit `v` (paragraphe suivant) ; ignorer l'égalité
+perdrait le second arrivé, par exemple le nouveau prix d'un `trip.updated` doublé par une annulation rejouée.
 Un trajet écrit avant cette colonne a `version` à `null`. Le 0 ne sert qu'à calculer la nouvelle version (`null` + 1 =
 1) : la condition reçoit la valeur lue, `IF version = null`. Mettre 0 dans la condition la ferait refuser à chaque
 nouvel essai, sans fin. Une version vide ne veut pas dire que la ligne est absente : l'absence se lit sur `origin_key`

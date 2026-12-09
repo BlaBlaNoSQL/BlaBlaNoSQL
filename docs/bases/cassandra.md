@@ -274,13 +274,14 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
   supprimé, voir Q8).
 - **`trips.version`** : chaque transaction légère sur `trips` écrit `version = v + 1` et ajoute `AND version = ?` (la
-  valeur lue) à sa condition ; refusée parce que la version a changé : relire et recommencer. Cassandra ordonne donc les
-  versions d'un trajet comme ses écritures, et l'événement qui suit porte la nouvelle version : le consommateur
-  (`trip-indexer`) ignore un événement dont la version n'est pas plus grande que celle de sa copie
-  ([redis.md](redis.md)). Une ligne écrite avant la colonne a `version` à `null` : 0 sert seulement à calculer
-  `v + 1`, la condition garde la valeur lue (`IF version = null`), sinon elle serait refusée sans fin. Une étape qui
-  n'écrit pas `trips` (annulation rejouée, trajet supprimé) publie la version relue en `SERIAL`, ou rien si le trajet
-  n'existe plus : détail dans [requetes.md](requetes.md), « Événements quand aucune version n'est écrite ».
+  valeur lue) à sa condition ; refusée parce que la version a changé : relire et recommencer (5 essais au plus, puis
+  503). Cassandra ordonne donc les versions d'un trajet comme ses écritures, et un événement de version `v` décrit
+  l'état après l'écriture `v` : le consommateur (`trip-indexer`) ignore une version strictement plus petite que celle
+  de sa copie et applique une version égale, que peut porter aussi une étape qui relit `v` ([redis.md](redis.md)).
+  Une ligne écrite avant la colonne a `version` à `null` : 0 sert seulement à calculer `v + 1`, la condition garde la
+  valeur lue (`IF version = null`), sinon elle serait refusée sans fin. Une étape qui n'écrit pas `trips` (annulation
+  rejouée, trajet supprimé) publie la version relue en `SERIAL`, ou rien si le trajet n'existe plus : détail dans
+  [requetes.md](requetes.md), « Événements quand aucune version n'est écrite ».
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
   écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` réécrit aussi
   `booking_id`, `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la

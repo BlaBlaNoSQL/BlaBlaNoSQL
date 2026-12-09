@@ -199,10 +199,12 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
 - **Ordre : la `version` du trajet.** `trips` a une colonne `version` (entier, 1 à la création), augmentée de 1 par
   **la même transaction légère** que celle qui change `seats_left`, le statut ou le trajet (`IF version = ?`) :
   Cassandra ordonne donc les versions d'un trajet comme ses écritures (Q6, Q8, Q13, Q14 dans [requetes.md](requetes.md)
-  et [cassandra.md](cassandra.md)). Le consommateur **ignore un événement dont la `version` est inférieure ou égale** à
-  celle déjà appliquée à la copie, en retard ou arrivé dans le désordre. Une étape qui n'écrit pas `trips` publie la
-  version relue, ou rien si le trajet n'existe plus ([requetes.md](requetes.md), « Événements quand aucune version
-  n'est écrite »). La compensation de Q13 publie un `booking.cancelled` pour une réservation qui n'a jamais eu de
+  et [cassandra.md](cassandra.md)). Le consommateur **ignore un événement dont la `version` est strictement inférieure**
+  à celle déjà appliquée à la copie, en retard ou arrivé dans le désordre, et **applique une version égale** : un
+  événement de version `v` décrit l'état après l'écriture `v`, et deux événements peuvent la porter (l'écriture et une
+  étape qui relit `v`) ; ignorer l'égalité perdrait le second. Une étape qui n'écrit pas `trips` publie la version
+  relue, ou rien si le trajet n'existe plus ([requetes.md](requetes.md), « Événements quand aucune version n'est
+  écrite »). La compensation de Q13 publie un `booking.cancelled` pour une réservation qui n'a jamais eu de
   `booking.created` : un consommateur autre que `trip-indexer` (notifications, par exemple) ne doit pas y voir une
   annulation par le passager. Ce qui reste à faire :
   - le champ `version` dans la copie `trips_search` (validateur et [mongodb.md](mongodb.md)) : issue #18, Responsable
