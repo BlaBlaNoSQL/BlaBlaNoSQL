@@ -321,6 +321,10 @@ Règles communes aux deux pipelines :
 
 ### Q26 : axes les plus demandés
 
+« Demandés » se mesure ici, comme dans l'[analyse](../architecture/analyse-bdd.md), au **nombre de trajets proposés**
+sur l'axe. Le nombre de places prises (`seatsTaken`), déjà calculé pour le taux de remplissage, mesurerait plutôt la
+demande des passagers.
+
 ```js
 [
   { $match: { departureTime: { $gte: from, $lt: to }, status: { $ne: "deleted" } } },
@@ -348,7 +352,8 @@ Règles communes aux deux pipelines :
   ville (« Saint-Étienne », « Saint Etienne ») font deux axes.
 - **Aucune donnée personnelle** dans le résultat : ni conducteur ni identifiant de trajet.
 
-Exemple : sur la période, cinq trajets Limoges → Bordeaux et Paris → Lyon, plus un Paris → Lyon supprimé (ignoré).
+Exemple : sur la période, cinq trajets (trois Limoges → Bordeaux, deux Paris → Lyon), plus un Paris → Lyon supprimé
+(ignoré).
 
 | Axe | `price` | `seatsTotal` | `seatsLeft` |
 |---|---|---|---|
