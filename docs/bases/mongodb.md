@@ -6,7 +6,7 @@ fichier et [database/mongodb/trips-search.js](../../database/mongodb/trips-searc
 
 Pourquoi MongoDB et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (section 6). Les requêtes qui l'utilisent :
-[requetes.md](requetes.md) (Q11, Q12, Q26). Comptes et droits : [securite.md](securite.md).
+[requetes.md](requetes.md) (Q11, Q12, Q26, Q28). Comptes et droits : [securite.md](securite.md).
 
 ## Règles
 
@@ -77,7 +77,7 @@ par `updateOne({ _id }, { $set: … })` **sans** `upsert` ; un *upsert* qui cré
 | `origin_location_2dsphere` | `{ "origin.location": "2dsphere" }` | Q12 : départs autour d'un point (`$geoNear`) |
 | `route_departure_price` | `{ "origin.city": 1, "destination.city": 1, "departureTime": 1, "price": 1 }`, collation `{ locale: "fr", strength: 1, alternate: "shifted" }` | Q11 : recherche par axe et date, filtre et tri sur le prix |
 | `departure_seats` | `{ "departureTime": 1, "seatsLeft": 1 }` | Trajets avec des places libres sur une période ; Q26 (`$match` sur la période) |
-| `driver_id` | `{ "driver.id": 1 }` | Mise à jour de la note dans tous les trajets d'un conducteur (`review.created`) |
+| `driver_id` | `{ "driver.id": 1 }` | Mise à jour de la note dans tous les trajets d'un conducteur (`review.created`) ; Q28 (`$match` sur le conducteur) |
 
 Plus l'index `_id_` créé par MongoDB, qui sert les *upserts* par `trip_id`.
 
@@ -296,6 +296,126 @@ Sortie attendue :
 Trips read from Cassandra: <n>; documents written: <n>.
 Documents kept (newer or deleted copy): <n>.
 Documents removed (trip absent from Cassandra or refused): <n>.
+```
+
+## Statistiques (Q26, Q28)
+
+Deux pipelines d'agrégation sur `trips_search` (issue #25) : `backend/models/tripStats.model.js` les construit
+(`routeStatsPipeline`, `driverStatsPipeline`), `backend/services/tripStats.service.js` vérifie les paramètres et renvoie
+les résultats. Lecture seule, sur un secondaire quand le replica set en a un (`readPreference: "secondaryPreferred"`),
+sur le primaire sinon (`rs0` n'a qu'un nœud) : un retard de quelques secondes est sans gravité pour des statistiques
+([analyse-bdd.md](../architecture/analyse-bdd.md), section 9).
+
+Règles communes aux deux pipelines :
+
+- **Le premier `$match` commence par le champ d'un index**, pour que MongoDB lise l'index (`IXSCAN`) plutôt que toute
+  la collection : `departureTime` (index `departure_seats`) pour Q26, `driver.id` (index `driver_id`) pour Q28.
+  `status: { $ne: "deleted" }` est vérifié ensuite, sur les seuls documents trouvés par l'index.
+- **Trajets supprimés exclus** (`status: "deleted"`, [plus haut](#le-consommateur-trip-indexer)). Les autres statuts
+  (`planned`, `done`…) comptent tous : la liste des statuts n'est pas encore fixée ([Points ouverts](#points-ouverts)).
+- **Taux de remplissage** : places prises / places offertes, sur l'ensemble des trajets du groupe, soit
+  `1 - Σ seatsLeft / Σ seatsTotal`. C'est la formule de l'[analyse](../architecture/analyse-bdd.md)
+  (`1 - seatsLeft / seatsTotal`) appliquée aux totaux : un trajet de 4 places pèse plus qu'un trajet d'une place.
+  `seatsTotal` vaut au moins 1 (validation) : jamais de division par 0. Arrondi à 3 décimales, entre 0 et 1.
+- **Prix moyen** : moyenne simple des prix des trajets (`$avg`), arrondie au centime.
+
+### Q26 : axes les plus demandés
+
+```js
+[
+  { $match: { departureTime: { $gte: from, $lt: to }, status: { $ne: "deleted" } } },
+  { $group: {
+      _id: { originCity: "$origin.city", destinationCity: "$destination.city" },
+      tripCount: { $sum: 1 },
+      avgPrice: { $avg: "$price" },
+      seatsOffered: { $sum: "$seatsTotal" },
+      seatsTaken: { $sum: { $subtract: ["$seatsTotal", "$seatsLeft"] } } } },
+  { $sort: { tripCount: -1, "_id.originCity": 1, "_id.destinationCity": 1 } },
+  { $limit: limit },
+  { $project: { _id: 0, originCity: "$_id.originCity", destinationCity: "$_id.destinationCity", tripCount: 1,
+      avgPrice: { $round: ["$avgPrice", 2] },
+      occupancyRate: { $round: [{ $divide: ["$seatsTaken", "$seatsOffered"] }, 3] } } }
+]
+```
+
+- **Période** : départs dans `[from, to)`. Sans `to` : maintenant ; sans `from` : 365 jours avant `to`. Une date seule
+  (`2026-12-31`) est un jour de Paris : `from` part de son début, `to` l'inclut (fin à minuit le lendemain). Une
+  date-heure doit porter son fuseau (`Z` ou `+01:00`). **366 jours au plus** : la plage d'index lue reste bornée quelle
+  que soit la demande. `from` au moins égal à `to`, période trop longue, date invalide : 400.
+- **`limit`** : 10 par défaut, ramené entre 1 et 50 ; un nombre non entier : 400.
+- **Tri** : nombre de trajets décroissant, puis villes de départ et d'arrivée, pour que deux axes à égalité sortent
+  toujours dans le même ordre. Les villes sont groupées telles qu'écrites dans la copie : deux graphies d'une même
+  ville (« Saint-Étienne », « Saint Etienne ») font deux axes.
+- **Aucune donnée personnelle** dans le résultat : ni conducteur ni identifiant de trajet.
+
+Exemple : sur la période, cinq trajets Limoges → Bordeaux et Paris → Lyon, plus un Paris → Lyon supprimé (ignoré).
+
+| Axe | `price` | `seatsTotal` | `seatsLeft` |
+|---|---|---|---|
+| Limoges → Bordeaux | 18.5 / 20 / 17 | 3 / 4 / 3 | 1 / 0 / 2 |
+| Paris → Lyon | 31 / 29 | 4 / 3 | 2 / 1 |
+
+```json
+[
+  { "originCity": "Limoges", "destinationCity": "Bordeaux", "tripCount": 3, "avgPrice": 18.5, "occupancyRate": 0.7 },
+  { "originCity": "Paris", "destinationCity": "Lyon", "tripCount": 2, "avgPrice": 30, "occupancyRate": 0.571 }
+]
+```
+
+Limoges → Bordeaux : 10 places offertes, 7 prises (2 + 4 + 1), soit 0,7. Paris → Lyon : 4 prises sur 7, soit 0,571.
+
+### Q28 : statistiques d'un conducteur
+
+```js
+[
+  { $match: { "driver.id": driverId, status: { $ne: "deleted" } } },
+  { $group: {
+      _id: "$driver.id",
+      tripCount: { $sum: 1 },
+      avgPrice: { $avg: "$price" },
+      seatsOffered: { $sum: "$seatsTotal" },
+      seatsTaken: { $sum: { $subtract: ["$seatsTotal", "$seatsLeft"] } },
+      rating: { $top: { sortBy: { "driver.ratingCount": -1 },
+                        output: { rating: "$driver.rating", ratingCount: "$driver.ratingCount" } } } } },
+  { $project: { _id: 0, driverId: "$_id", tripCount: 1, avgPrice: …, occupancyRate: …,
+      rating: "$rating.rating", ratingCount: "$rating.ratingCount" } }
+]
+```
+
+- Tous les trajets du conducteur, sans période : un conducteur en a au plus quelques milliers, servis par l'index.
+- **Note** : celle de la copie qui compte le plus d'avis (`$top`, MongoDB 5.2 et plus ; le projet tourne en 8.2).
+  `review.created` met à jour tous les trajets du conducteur, mais une copie peut être en retard (écriture refusée,
+  reconstruction) : la plus récente fait foi. `null` si le conducteur n'a aucun avis.
+- Identifiant : un UUID, sinon 400 (jamais un objet de la requête dans le filtre, [securite.md](securite.md), §3),
+  passé en minuscules comme dans la copie. Conducteur sans trajet dans la copie : `tripCount: 0`, `avgPrice` et
+  `occupancyRate` à `null` (pas un 0 qui se lirait « gratuit »). Le service ne distingue pas un utilisateur inconnu
+  d'un utilisateur qui n'a jamais conduit : `users` est dans Cassandra, la route qui l'exposera choisira la 404.
+- **Pas encore de route** : le [contrat d'API](../api/api-rest.md) n'en prévoit pas. À proposer au pôle API, avec ses
+  droits (conducteur lui-même, `admin` ?). Le résultat ne contient ni nom ni trajet : seulement l'identifiant du
+  conducteur et des chiffres.
+
+Exemple : deux trajets d'un même conducteur, dont une copie en retard d'un avis.
+
+| `price` | `seatsTotal` | `seatsLeft` | `driver.rating` | `driver.ratingCount` |
+|---|---|---|---|---|
+| 18.5 | 3 | 1 | 4.8 | 37 |
+| 20 | 4 | 0 | 4.7 | 36 |
+
+```json
+{ "driverId": "0b8e4f6a-3c2d-4e1f-8a7b-9c5d6e2f1a3b", "tripCount": 2, "avgPrice": 19.25, "occupancyRate": 0.857,
+  "rating": 4.8, "ratingCount": 37 }
+```
+
+### Vérifier l'usage des index
+
+En root ou avec le compte de l'API, dans `mongosh` (base `MONGODB_DB`) : le plan gagnant doit contenir `IXSCAN` sur
+`departure_seats` (Q26) ou `driver_id` (Q28), jamais `COLLSCAN`.
+
+```js
+db.trips_search.explain("executionStats").aggregate([
+  { $match: { departureTime: { $gte: ISODate("2025-12-09"), $lt: ISODate("2026-12-09") }, status: { $ne: "deleted" } } },
+  { $group: { _id: { o: "$origin.city", d: "$destination.city" }, n: { $sum: 1 } } }
+])
 ```
 
 ## Points ouverts
