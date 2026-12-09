@@ -195,6 +195,27 @@ describe("userModel", () => {
             assert.equal(client.execute.mock.callCount(), 1);
         });
 
+        // "d00000000-000-4000-8000-000000000001" has 36 characters and 4 dashes, but in the wrong places
+        for (const badId of ["not-a-uuid", "", "d00000000-000-4000-8000-000000000001", undefined, 42]) {
+            it(`throws an untyped error without writing anything for the id ${JSON.stringify(badId)}`, async () => {
+                const client = fakeClient();
+
+                await assert.rejects(createUserModel(() => client).createUser({ ...NEW_USER, userId: badId }), (err) => {
+                    assert.ok(!(err instanceof AppError));
+                    assert.equal(err.message, "createUser expects a uuid");
+                    return true;
+                });
+                assert.equal(client.execute.mock.callCount(), 0);
+            });
+        }
+
+        it("accepts an uppercase uuid", async () => {
+            const client = fakeClient(result(), result());
+
+            await createUserModel(() => client).createUser({ ...NEW_USER, userId: USER_ID.toUpperCase() });
+            assert.equal(calls(client)[0][1][0].toString(), USER_ID);
+        });
+
         describe("after a timeout on users_by_email (outcome unknown)", () => {
             it("succeeds when the SERIAL read shows the email is ours", async () => {
                 const owner = result({ row: { user_id: Uuid.fromString(USER_ID) } });

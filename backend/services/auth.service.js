@@ -6,7 +6,7 @@ import { userModel } from "../models/user.model.js";
 import { AppError } from "../utils/AppError.js";
 import { withCassandra } from "../utils/withCassandra.js";
 import { withRedis } from "../utils/withRedis.js";
-import { tokenService } from "./token.service.js";
+import { sessionService } from "./session.service.js";
 
 export const BCRYPT_COST = 12;
 /** Failed logins allowed per IP and per email in the window of loginAttempt.model.js (docs/securite/jwt.md). */
@@ -25,13 +25,13 @@ const toProfile = ({ userId, email, role, firstName, lastName }) => ({ id: userI
 
 /**
  * Sign-up, login and profile (docs/api/api-rest.md, "Authentification").
- * @param {{ users?: typeof userModel, attempts?: typeof loginAttemptModel, tokens?: typeof tokenService,
+ * @param {{ users?: typeof userModel, attempts?: typeof loginAttemptModel, sessions?: typeof sessionService,
  *   hashSecret?: () => string }} [deps] Replaced in tests
  */
 export function createAuthService({
     users = userModel,
     attempts = loginAttemptModel,
-    tokens = tokenService,
+    sessions = sessionService,
     hashSecret = () => requireEnv("LOGIN_EMAIL_HMAC_SECRET"),
 } = {}) {
     return {
@@ -57,7 +57,7 @@ export function createAuthService({
         /**
          * Counts the attempt before reading the account, whether the email exists or not (docs/securite/jwt.md).
          * @param {{ email: string, password: string, ip: string }} credentials
-         * @returns {Promise<{ accessToken: string }>}
+         * @returns {Promise<{ accessToken: string, refreshToken: string }>}
          * @throws {AppError} 401 wrong credentials, 403 banned account, 429 too many attempts, 503 Redis down
          */
         async login({ email, password, ip }) {
@@ -75,7 +75,7 @@ export function createAuthService({
             if (account.status !== "active") throw AppError.forbidden("Account disabled");
 
             await withRedis(() => attempts.resetEmail(emailHmac));
-            return { accessToken: tokens.sign({ userId: account.userId, role: account.role }) };
+            return sessions.open({ userId: account.userId, role: account.role });
         },
 
         /**

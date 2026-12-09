@@ -73,4 +73,4 @@ Validée par l'enseignant le 27/11/2026.
 - **Si une base est indisponible :**
   - Redis : suivi en mode dégradé (dernière position lue dans Cassandra), aucune donnée métier perdue.
   - MongoDB : la recherche simple retombe sur `trips_by_route_date` dans Cassandra.
-  - Dans les deux cas, `scripts/reindex-mongo` reconstruit MongoDB depuis Cassandra au retour.
+  - Dans les deux cas, `scripts/reindex-mongo.js` reconstruit MongoDB depuis Cassandra au retour.

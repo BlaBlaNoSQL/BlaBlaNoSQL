@@ -1,0 +1,128 @@
+.panel {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+    padding: clamp(1.25rem, 3vw, 1.5rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-panel);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+}
+
+.panel > :global(.button) {
+    width: 100%;
+}
+
+.priceRow {
+    display: flex;
+    width: 100%;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.price {
+    font-family: var(--font-heading);
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.1;
+}
+
+.unit {
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+}
+
+.row {
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--color-border);
+    font-size: 0.9375rem;
+    font-weight: 500;
+}
+
+.total {
+    font-weight: 700;
+}
+
+.stepper {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* The field border, not the card border: the buttons need a visible outline (maquettes.md §5) */
+.step {
+    display: flex;
+    width: var(--target-size);
+    height: var(--target-size);
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--color-field-border);
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font: inherit;
+    font-size: 1.25rem;
+    cursor: pointer;
+}
+
+.step:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.count {
+    min-width: 1.5rem;
+    font-size: 1.125rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+.confirmation {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 1rem;
+    border-radius: var(--radius-control);
+    background: var(--color-primary-tint);
+    font-size: 0.875rem;
+}
+
+.confirmationTitle {
+    font-size: 0.9375rem;
+    font-weight: 700;
+}
+
+.confirmationActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+}
+
+.textLink {
+    display: inline-flex;
+    min-height: var(--target-size);
+    align-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    color: var(--color-primary);
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+}
+
+.note {
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+}

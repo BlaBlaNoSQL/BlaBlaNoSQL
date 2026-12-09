@@ -19,7 +19,7 @@ import styles from "./AuthForm.module.css";
 
 /** Login screen (mock-up 07). Once logged in, it leads to the page that was asked for, or to the home page. */
 export function LoginPage() {
-    const { user, login } = useAuth();
+    const { user, hasExpired, login } = useAuth();
     const location = useLocation();
     const { status, error, submit } = useFormSubmit(login);
     const [errors, setErrors] = useState({});
@@ -50,6 +50,14 @@ export function LoginPage() {
             brandLead="Retrouvez vos réservations, vos trajets publiés et le suivi en direct de vos prochains départs."
         >
             <form noValidate onSubmit={handleSubmit} className={styles.form}>
+                {/* Until the next attempt gives its own answer */}
+                <FormAlert
+                    message={
+                        hasExpired && status === "idle"
+                            ? "Votre session a expiré. Reconnectez-vous pour continuer."
+                            : null
+                    }
+                />
                 <TextField
                     label="Adresse e-mail"
                     name="email"

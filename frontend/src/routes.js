@@ -4,4 +4,11 @@ export const ROUTES = {
     login: "/connexion",
     register: "/inscription",
     profile: "/profil",
+    search: "/recherche",
+    trip: "/trajets/:tripId",
+    publish: "/publier",
+    myTrips: "/mes-trajets",
 };
+
+/** @param {string} tripId @returns {string} Path of the page of a trip */
+export const tripPath = (tripId) => `/trajets/${encodeURIComponent(tripId)}`;

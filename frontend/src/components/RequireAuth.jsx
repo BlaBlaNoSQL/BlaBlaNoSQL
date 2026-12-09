@@ -9,7 +9,7 @@ import { ROUTES } from "../routes.js";
  * It only decides what is displayed: the API checks the rights for real.
  */
 export function RequireAuth() {
-    const { user } = useAuth();
+    const { user, hasExpired } = useAuth();
     const location = useLocation();
     const [wasLoggedIn, setWasLoggedIn] = useState(false);
 
@@ -17,8 +17,9 @@ export function RequireAuth() {
 
     if (!user) {
         // A person who has just logged out is not sent back here by the next login: only a person who never was
-        // logged in remembers the requested page
-        return <Navigate to={ROUTES.login} replace state={wasLoggedIn ? undefined : { from: location }} />;
+        // logged in, or whose session has expired, remembers the requested page
+        const remember = !wasLoggedIn || hasExpired;
+        return <Navigate to={ROUTES.login} replace state={remember ? { from: location } : undefined} />;
     }
     return <Outlet />;
 }

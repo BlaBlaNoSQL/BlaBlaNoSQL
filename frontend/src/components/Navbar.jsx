@@ -7,16 +7,21 @@ import { ROUTES } from "../routes.js";
 import styles from "./Navbar.module.css";
 
 /** Entries shown to everyone. `end` keeps a link from matching the pages below its path. */
-const NAV_LINKS = [{ to: ROUTES.home, label: "Accueil", end: true }];
+const NAV_LINKS = [
+    { to: ROUTES.home, label: "Accueil", end: true },
+    { to: ROUTES.search, label: "Rechercher" },
+];
 
 /** Main navigation. Below the breakpoint, the links fold into a menu opened by a button. */
 export function Navbar() {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const menuButtonRef = useRef(null);
     const { user } = useAuth();
-    // Logged out, the way in; logged in, the way to the profile
+    // Logged out, the way in; logged in, one's trips and profile; for a driver, publishing too
     const links = [
         ...NAV_LINKS,
+        ...(user ? [{ to: ROUTES.myTrips, label: "Mes trajets" }] : []),
+        ...(user?.role === "conducteur" ? [{ to: ROUTES.publish, label: "Publier un trajet" }] : []),
         user ? { to: ROUTES.profile, label: "Mon profil" } : { to: ROUTES.login, label: "Connexion" },
     ];
 

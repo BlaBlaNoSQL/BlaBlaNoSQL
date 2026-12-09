@@ -4,9 +4,9 @@
 -- Replayable: every statement is idempotent, so the file can be loaded on an empty
 -- keyspace or loaded again on an existing one. Run it with the admin account (see README):
 -- the API account is not allowed to create tables.
--- Each table serves one query of docs/bases/cassandra.md (Q1..Qn).
+-- Query numbers (Qn) are those of docs/bases/requetes.md, the single numbering of the project.
 
--- Q2: profile by id. No password here: credentials live in users_by_email only.
+-- Q3: profile by id. No password here: credentials live in users_by_email only.
 -- role is a display copy; users_by_email holds the authoritative one.
 -- pending_email is set only while an email change is in progress, so that users always
 -- knows every users_by_email row of the account.
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS blablanosql.users (
   PRIMARY KEY (user_id)
 ) WITH compaction = {'class': 'LeveledCompactionStrategy'};
 
--- Q1: login by email. Also guarantees email uniqueness (INSERT ... IF NOT EXISTS).
+-- Q2: login by email. Also guarantees email uniqueness at registration (Q1, INSERT ... IF NOT EXISTS).
 -- Holds only what the login needs (credentials, role, status), so no second read on users.
 -- email is stored normalized (trimmed, lowercase): the API normalizes it before any read or write.
 -- Every write to this table is a lightweight transaction (see docs/bases/cassandra.md).
@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS blablanosql.trips (
   seats_total int,
   seats_left int,
   status text,
+  version int,
   pets boolean,
   smoking boolean,
   luggage text,
@@ -138,3 +139,6 @@ ALTER TABLE blablanosql.users_by_email ADD IF NOT EXISTS status text;
 -- name is not dropped here: replaying this script must never erase data (docs/bases/cassandra.md).
 ALTER TABLE blablanosql.users ADD IF NOT EXISTS first_name text;
 ALTER TABLE blablanosql.users ADD IF NOT EXISTS last_name text;
+-- version: 1 at creation, raised by 1 by every lightweight transaction on the trip (Q8, Q13, Q14).
+-- The trip events carry it so that the consumer applies them in the order of the writes (docs/bases/redis.md).
+ALTER TABLE blablanosql.trips ADD IF NOT EXISTS version int;
