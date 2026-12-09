@@ -2,6 +2,7 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import {
     checkEvent,
+    checkType,
     createTripEventModel,
     EVENT_TYPES,
     EVENTS_KEY,
@@ -16,7 +17,7 @@ const BOOKED = {
     type: "booking.created",
     id: TRIP_ID,
     occurredAt: WRITTEN_AT,
-    payload: { tripId: TRIP_ID, seatsLeft: 2 },
+    payload: { tripId: TRIP_ID, seatsLeft: 2, version: 7 },
 };
 
 /** A payload with every field the type requires. */
@@ -51,7 +52,7 @@ describe("tripEventModel", () => {
                 type: "booking.created",
                 id: TRIP_ID,
                 occurredAt: "2026-12-18T17:30:00.000Z",
-                payload: { tripId: TRIP_ID, seatsLeft: 2 },
+                payload: { tripId: TRIP_ID, seatsLeft: 2, version: 7 },
             });
         });
 
@@ -66,6 +67,13 @@ describe("tripEventModel", () => {
             const client = { xAdd: mock.fn(async () => Promise.reject(new Error("ECONNREFUSED"))) };
 
             await assert.rejects(createTripEventModel(() => client).publish(BOOKED), /ECONNREFUSED/);
+        });
+
+        it("refuses at once while Redis is disconnected, instead of letting node-redis queue the command", async () => {
+            const client = { isReady: false, xAdd: mock.fn(async () => "1-0") };
+
+            await assert.rejects(createTripEventModel(() => client).publish(BOOKED), /not ready/);
+            assert.equal(client.xAdd.mock.callCount(), 0);
         });
 
         it("says clearly that Redis is not connected before connectRedis", async () => {
@@ -106,11 +114,27 @@ describe("tripEventModel", () => {
             const event = { ...BOOKED, occurredAt: "2026-12-18T17:30:00Z", payload: { ...BOOKED.payload, extra: true } };
             assert.equal(checkEvent(event).occurredAt, "2026-12-18T17:30:00.000Z");
             assert.equal(checkEvent(event).payload.extra, true);
+            assert.equal(
+                checkEvent({ ...BOOKED, occurredAt: "2026-12-18T18:30+01:00" }).occurredAt,
+                "2026-12-18T17:30:00.000Z",
+            );
+        });
+
+        it("checkType accepts the six types only", () => {
+            for (const type of EVENT_TYPES) assert.doesNotThrow(() => checkType(type));
+            assert.throws(() => checkType("booking.create"), /Unknown event type: booking\.create/);
+            assert.throws(() => checkType("hasOwnProperty"), /Unknown event type/);
+        });
+
+        it("requires the version on every trip and booking event, not on review.created", () => {
+            for (const type of EVENT_TYPES) {
+                assert.equal(REQUIRED_FIELDS[type].includes("version"), type !== "review.created", type);
+            }
         });
 
         it("accepts a required field set to null or 0, only a missing one is refused", () => {
-            assert.doesNotThrow(() => checkEvent({ ...BOOKED, payload: { tripId: TRIP_ID, seatsLeft: 0 } }));
-            assert.doesNotThrow(() => checkEvent({ ...BOOKED, payload: { tripId: null, seatsLeft: 2 } }));
+            assert.doesNotThrow(() => checkEvent({ ...BOOKED, payload: { tripId: TRIP_ID, seatsLeft: 0, version: 1 } }));
+            assert.doesNotThrow(() => checkEvent({ ...BOOKED, payload: { tripId: null, seatsLeft: 2, version: 1 } }));
         });
 
         for (const [label, event, message] of [
@@ -123,11 +147,20 @@ describe("tripEventModel", () => {
             ["a missing payload", { ...BOOKED, payload: undefined }, /payload must be an object/],
             ["a null payload", { ...BOOKED, payload: null }, /payload must be an object/],
             ["an array payload", { ...BOOKED, payload: [] }, /payload must be an object/],
-            ["a booking without tripId", { ...BOOKED, payload: { seatsLeft: 2 } }, /booking\.created payload lacks tripId$/],
+            ["a booking without tripId", { ...BOOKED, payload: { seatsLeft: 2, version: 1 } }, /lacks tripId$/],
+            ["a booking without the trip version", { ...BOOKED, payload: { tripId: TRIP_ID, seatsLeft: 2 } }, /lacks version$/],
+            ["a version of 0", { ...BOOKED, payload: { ...BOOKED.payload, version: 0 } }, /version must be an integer/],
+            ["a decimal version", { ...BOOKED, payload: { ...BOOKED.payload, version: 1.5 } }, /version must be an integer/],
+            ["a version as text", { ...BOOKED, payload: { ...BOOKED.payload, version: "7" } }, /version must be an integer/],
+            ["a number as occurredAt", { ...BOOKED, occurredAt: 0 }, /occurredAt/],
+            ["a bare year as occurredAt", { ...BOOKED, occurredAt: "2026" }, /occurredAt/],
+            ["a date without time", { ...BOOKED, occurredAt: "2026-12-18" }, /occurredAt/],
+            ["a local time without zone", { ...BOOKED, occurredAt: "2026-12-18T17:30:00" }, /occurredAt/],
+            ["an invalid Date", { ...BOOKED, occurredAt: new Date("nope") }, /occurredAt/],
             [
                 "a trip without its fields",
                 { ...BOOKED, type: "trip.created", payload: { price: 18 } },
-                /lacks departureTime, seatsTotal, seatsLeft, status$/,
+                /lacks version, origin, destination, departureTime, seatsTotal, seatsLeft, status, driver$/,
             ],
             ["no event at all", undefined, /Unknown event type/],
         ]) {
