@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
+import { useLogoutOnExpiredSession } from "./useLogoutOnExpiredSession.js";
 
 /**
  * @template T
@@ -42,6 +43,8 @@ export function useApiData(load, key) {
         );
         return () => controller.abort();
     }, [key, attempt]);
+
+    useLogoutOnExpiredSession(state.error);
 
     const refresh = () => {
         setState(LOADING);
