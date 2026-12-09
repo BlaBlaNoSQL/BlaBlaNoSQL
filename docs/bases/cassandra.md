@@ -660,20 +660,39 @@ un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `tr
 interrompu. Rejouer le script un autre jour ne déplace donc pas les dates.
 
 **Repartir de dates fraîches** (trajets passés après la recette) : `npm run seed:trips -- --reset` supprime d'abord les
-16 trajets de démo, leurs copies, leur document MongoDB **et leurs réservations** (dans `bookings`, `bookings_by_trip`,
-`bookings_by_user`), puis les recharge datés du jour. Il ne touche qu'aux identifiants fixes des trajets de démo : à
+16 trajets de démo, leurs copies, leur document MongoDB, **leurs avis** (`reviews_by_trip`, `reviews_by_user`, avec
+la note des personnes notées recalculée dans `user_rating`) **et leurs réservations** (dans `bookings`,
+`bookings_by_trip`, `bookings_by_user`), puis les recharge datés du jour. Il ne touche qu'aux identifiants fixes des trajets de démo : à
 réserver aux bases de développement et de recette. Pour chaque trajet, dans cet ordre :
 
 | Étape | Requête                                                                                                      |
 | ----- | ------------------------------------------------------------------------------------------------------------ |
 | 1     | `SELECT … FROM trips WHERE trip_id = ?` (`SERIAL`) : clés des copies                                         |
-| 2     | `SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?`                                          |
-| 3     | Par passager : `SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?`, lignes du trajet gardées |
-| 4     | Par réservation trouvée, dans cet ordre : `DELETE FROM bookings WHERE booking_id = ? IF EXISTS` (transaction légère), puis `DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?` ; puis, si la réservation de `bookings_by_trip` n'y était pas : `DELETE FROM bookings WHERE booking_id = ? IF EXISTS` |
-| 5     | `DELETE FROM bookings_by_trip WHERE trip_id = ?`                                                             |
-| 6     | `BATCH` logué : suppression des deux copies (`trips_by_route_date`, `trips_by_driver`) avec les clés lues      |
-| 7     | Document MongoDB supprimé (`deleteOne` par `_id`)                                                            |
-| 8     | `DELETE FROM trips WHERE trip_id = ? IF EXISTS` (transaction légère), **en dernier**                         |
+| 2     | `SELECT author_id, target_id, review_id, created_at FROM reviews_by_trip WHERE trip_id = ?` (`SERIAL`) ; aucun avis : étape 6 |
+| 3     | Par avis : `DELETE FROM reviews_by_user WHERE target_user_id = ? AND created_at = ? AND review_id = ?`         |
+| 4     | Par personne notée : recalcul de sa note (« Recalculer une note », `reconcileUser` avec écriture de l'écart) ; une note non recalculée (`skipped`, `failed`) arrête le `--reset`, à relancer |
+| 5     | Par avis : `DELETE FROM reviews_by_trip WHERE trip_id = ? AND author_id = ? AND target_id = ? IF EXISTS` (transaction légère) |
+| 6     | `SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?`                                          |
+| 7     | Par passager : `SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?`, lignes du trajet gardées |
+| 8     | Par réservation trouvée, dans cet ordre : `DELETE FROM bookings WHERE booking_id = ? IF EXISTS` (transaction légère), puis `DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?` ; puis, si la réservation de `bookings_by_trip` n'y était pas : `DELETE FROM bookings WHERE booking_id = ? IF EXISTS` |
+| 9     | `DELETE FROM bookings_by_trip WHERE trip_id = ?`                                                             |
+| 10    | `BATCH` logué : suppression des deux copies (`trips_by_route_date`, `trips_by_driver`) avec les clés lues      |
+| 11    | Document MongoDB supprimé (`deleteOne` par `_id`)                                                            |
+| 12    | `DELETE FROM trips WHERE trip_id = ? IF EXISTS` (transaction légère), **en dernier**                         |
+
+**Notes des personnes notées (issue #121)** : un compteur ne reçoit pas de valeur, il ne peut qu'être incrémenté. Deux
+méthodes ont été écartées :
+
+- supprimer la ligne `user_rating` : elle efface aussi les avis reçus sur d'autres trajets, et Cassandra ne garantit
+  pas les incréments d'un compteur supprimé puis réutilisé ;
+- soustraire les notes des avis supprimés : un `--reset` arrêté entre la soustraction et la suppression de l'avis
+  soustrairait une seconde fois à la relance, sans moyen de le détecter.
+
+`--reset` **recalcule** donc la note depuis les avis qui restent (étape 4, le même code que `npm run reconcile:ratings`,
+issue #122) : le résultat ne dépend pas du nombre de relances, et une note déjà faussée par un incrément perdu est
+corrigée au passage. Le recalcul est lancé sans délai d'attente (`quietMs: 0`) : les avis viennent d'être supprimés et
+une base de développement ne reçoit pas d'avis pendant un `--reset`. Si la note des compteurs change pendant la lecture,
+le recalcul est sauté et le `--reset` s'arrête : il suffit de le relancer.
 
 - Les réservations sont retrouvées par `bookings_by_user` : un passager qui a réservé, annulé puis réservé de nouveau
   n'a plus qu'une ligne dans `bookings_by_trip` (Q13 la reprend), mais ses deux réservations restent dans `bookings` et
@@ -687,11 +706,14 @@ réserver aux bases de développement et de recette. Pour chaque trajet, dans ce
   entre les deux retrouve encore la réservation par `bookings_by_user`.
 - La ligne `trips` part en dernier parce qu'elle porte les clés des copies : un `--reset` interrompu peut être relancé
   et retrouve encore les copies.
-- **Tables pas encore nettoyées** : les tables des avis (`reviews_by_trip`, `reviews_by_user`, `user_rating`) existent
-  mais `--reset` ne les nettoie pas encore (issue #121, hors de la #34 ; un compteur ne se remet pas non plus à zéro
-  par une simple écriture). Les positions (Q20 à Q22, clés Redis `{trip:<id>}:pos`) devront aussi y être ajoutées,
-  sinon un trajet rechargé garderait les avis et les positions de l'essai précédent (une nouvelle note sur le même
-  trajet serait refusée en 409).
+- Les avis partent avant les réservations, et `reviews_by_trip` en dernier parmi eux : c'est la seule table qui donne
+  les personnes notées d'un trajet. Un `--reset` interrompu avant l'étape 5 retrouve donc les avis et refait le
+  recalcul, qui donne le même résultat.
+- **Note du conducteur dans MongoDB** : `trips_search.driver.rating` de ses autres trajets n'est pas recopiée par
+  `--reset` (aucun événement `review.created` n'est publié). La commande l'indique quand une note a été recalculée :
+  `npm run reindex:mongo -- --yes` la recopie.
+- **Table pas encore nettoyée** : les positions (Q20 à Q22, clés Redis `{trip:<id>}:pos`) devront être ajoutées au
+  `--reset`, sinon un trajet rechargé garderait les positions de l'essai précédent.
 
 ## Choix à documenter
 
