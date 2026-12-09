@@ -713,6 +713,9 @@ le recalcul est sauté et le `--reset` s'arrête : il suffit de le relancer.
   (`driver.rating` à `null`), même pour un conducteur qui a des avis sur d'autres trajets, et `--reset` ne recopie pas
   la note recalculée dans ses autres trajets (aucun événement `review.created` n'est publié). La commande rappelle donc
   après chaque `--reset` de lancer `npm run reindex:mongo -- --yes`, qui recopie la note depuis `user_rating`.
+  **Limite** : `reindex:mongo` garde la note d'un document qui compte plus d'avis que `user_rating` (elle est jugée plus
+  récente). Les trajets rechargés, à 0 avis, sont donc corrigés, mais les autres trajets d'un conducteur dont la note a
+  baissé au `--reset` gardent l'ancienne note jusqu'à ce que de nouveaux avis la dépassent.
 - **Base sans trafic** : un avis posté pendant le `--reset` (Q17 trouve encore la participation dans
   `bookings_by_trip`) lui survivrait et resterait compté. Le `--reset` est réservé aux bases de développement et de
   recette, sans utilisateur.
