@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { validateCreateBooking } from "../../middlewares/validateBooking.js";
+import { validateCreateBooking, validateListMyBookings } from "../../middlewares/validateBooking.js";
 import { AppError } from "../../utils/AppError.js";
 
 const VALID_TRIP_ID = "11111111-1111-4111-8111-111111111111";
@@ -57,4 +57,58 @@ describe("validateCreateBooking", () => {
             );
         });
     }
+});
+
+describe("validateListMyBookings", () => {
+    it("defaults limit to 20 and cursor to undefined when query is empty", () => {
+        const req = { query: {} };
+        let nextCalled = false;
+
+        validateListMyBookings(req, {}, () => {
+            nextCalled = true;
+        });
+
+        assert.equal(nextCalled, true);
+        assert.deepEqual(req.pagination, { limit: 20, cursor: undefined });
+    });
+
+    it("accepts a valid limit and cursor", () => {
+        const req = { query: { limit: "10", cursor: "opaque-page-state" } };
+        let nextCalled = false;
+
+        validateListMyBookings(req, {}, () => {
+            nextCalled = true;
+        });
+
+        assert.equal(nextCalled, true);
+        assert.deepEqual(req.pagination, { limit: 10, cursor: "opaque-page-state" });
+    });
+
+    for (const invalidLimit of ["0", "51", "-1", "abc", "1.5"]) {
+        it(`rejects invalid limit ${JSON.stringify(invalidLimit)} with 400`, () => {
+            const req = { query: { limit: invalidLimit } };
+
+            assert.throws(
+                () => validateListMyBookings(req, {}, () => {}),
+                (err) =>
+                    err instanceof AppError &&
+                    err.status === 400 &&
+                    err.code === "VALIDATION_ERROR" &&
+                    err.details[0].field === "limit",
+            );
+        });
+    }
+
+    it("rejects an empty cursor with 400", () => {
+        const req = { query: { cursor: "   " } };
+
+        assert.throws(
+            () => validateListMyBookings(req, {}, () => {}),
+            (err) =>
+                err instanceof AppError &&
+                err.status === 400 &&
+                err.code === "VALIDATION_ERROR" &&
+                err.details[0].field === "cursor",
+        );
+    });
 });

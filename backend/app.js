@@ -3,7 +3,7 @@ import express from "express";
 import { connectDatabases } from "./config/database.js";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { authRoutes } from "./routes/auth.routes.js";
-import { bookingRoutes } from "./routes/booking.routes.js";
+import { bookingRoutes, userBookingRoutes } from "./routes/booking.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
 
 export const app = express();
@@ -21,6 +21,7 @@ app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/health", healthRoutes);
 app.use("/api/trips", bookingRoutes);
+app.use("/api/users", userBookingRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

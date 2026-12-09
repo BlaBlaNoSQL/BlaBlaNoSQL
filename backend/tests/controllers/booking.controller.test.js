@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createBookingController } from "../../controllers/booking.controller.js";
 import { errorHandler } from "../../middlewares/errorHandler.js";
-import { createBookingRoutes } from "../../routes/booking.routes.js";
+import { createBookingRoutes, createUserBookingRoutes } from "../../routes/booking.routes.js";
 import { AppError } from "../../utils/AppError.js";
 
 const TRIP_ID = "11111111-1111-4111-8111-111111111111";
@@ -32,17 +32,29 @@ describe("POST /api/trips/:id/bookings", () => {
                     createdAt: "2026-12-09T14:00:00.000Z",
                 };
             },
+            async listByUser({ userId, limit, cursor }) {
+                return {
+                    items: [
+                        {
+                            id: "44444444-4444-4444-8444-444444444444",
+                            tripId: TRIP_ID,
+                            userId,
+                            seats: 1,
+                            status: "confirmed",
+                            createdAt: "2026-12-09T14:00:00.000Z",
+                            trip: null,
+                        },
+                    ],
+                    pagination: { limit, nextCursor: cursor ?? null },
+                };
+            },
         };
 
+        const controller = createBookingController(fakeService);
         const testApp = express();
         testApp.use(express.json());
-        testApp.use(
-            "/api/trips",
-            createBookingRoutes({
-                controller: createBookingController(fakeService),
-                auth: fakeAuth,
-            }),
-        );
+        testApp.use("/api/trips", createBookingRoutes({ controller, auth: fakeAuth }));
+        testApp.use("/api/users", createUserBookingRoutes({ controller, auth: fakeAuth }));
         testApp.use(errorHandler);
 
         server = testApp.listen(0);
@@ -104,5 +116,31 @@ describe("POST /api/trips/:id/bookings", () => {
         const body = await res.json();
         assert.equal(body.error.code, "VALIDATION_ERROR");
         assert.equal(body.error.details.length, 2);
+    });
+
+    it("GET /api/users/me/bookings returns 401 when unauthenticated", async () => {
+        const res = await fetch(`${baseUrl}/api/users/me/bookings`);
+        assert.equal(res.status, 401);
+        assert.equal((await res.json()).error.code, "UNAUTHORIZED");
+    });
+
+    it("GET /api/users/me/bookings returns 200 with paginated bookings for any authenticated user", async () => {
+        currentRole = "passager";
+        const res = await fetch(`${baseUrl}/api/users/me/bookings?limit=5&cursor=abc`, {
+            headers: { Authorization: "Bearer fake" },
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.items.length, 1);
+        assert.deepEqual(body.pagination, { limit: 5, nextCursor: "abc" });
+    });
+
+    it("GET /api/users/me/bookings returns 400 when limit is invalid", async () => {
+        currentRole = "passager";
+        const res = await fetch(`${baseUrl}/api/users/me/bookings?limit=100`, {
+            headers: { Authorization: "Bearer fake" },
+        });
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).error.code, "VALIDATION_ERROR");
     });
 });

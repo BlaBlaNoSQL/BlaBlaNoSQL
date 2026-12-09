@@ -226,3 +226,112 @@ describe("bookingService.reserve", () => {
         }
     });
 });
+
+describe("bookingService.listByUser", () => {
+    it("returns an empty list without reading trips when the user has no bookings", async () => {
+        let tripReads = 0;
+        const { service } = makeDeps({
+            bookings: {
+                async findByUser() {
+                    return { items: [], nextCursor: null };
+                },
+                async findTripDetailsById() {
+                    tripReads += 1;
+                    return null;
+                },
+            },
+        });
+
+        const result = await service.listByUser({ userId: USER_ID, limit: 10 });
+
+        assert.deepEqual(result, { items: [], pagination: { limit: 10, nextCursor: null } });
+        assert.equal(tripReads, 0);
+    });
+
+    it("enriches bookings with trip details in parallel and returns trip: null for deleted trips", async () => {
+        const DELETED_TRIP_ID = "55555555-5555-4555-8555-555555555555";
+        const readTripIds = [];
+        const tripDetails = {
+            id: TRIP_ID,
+            driverId: DRIVER_ID,
+            origin: { city: "Limoges", lat: 45.8336, lon: 1.2611 },
+            destination: { city: "Bordeaux", lat: 44.8378, lon: -0.5792 },
+            departureTime: "2026-12-18T17:30:00.000Z",
+            price: 18.5,
+            seatsTotal: 3,
+            seatsLeft: 1,
+            status: "planned",
+            options: { pets: false, smoking: false, luggage: "medium" },
+        };
+
+        const { service } = makeDeps({
+            bookings: {
+                async findByUser() {
+                    return {
+                        items: [
+                            { id: BOOKING_ID, tripId: TRIP_ID, seats: 2, status: "confirmed", createdAt: NOW },
+                            {
+                                id: "66666666-6666-4666-8666-666666666666",
+                                tripId: DELETED_TRIP_ID,
+                                seats: 1,
+                                status: "cancelled",
+                                createdAt: NOW,
+                            },
+                        ],
+                        nextCursor: "cursor-2",
+                    };
+                },
+                async findTripDetailsById(id) {
+                    readTripIds.push(id);
+                    return id === TRIP_ID ? tripDetails : null;
+                },
+            },
+        });
+
+        const result = await service.listByUser({ userId: USER_ID, limit: 20 });
+
+        assert.deepEqual(readTripIds, [TRIP_ID, DELETED_TRIP_ID]);
+        assert.deepEqual(result, {
+            items: [
+                {
+                    id: BOOKING_ID,
+                    tripId: TRIP_ID,
+                    seats: 2,
+                    status: "confirmed",
+                    createdAt: NOW.toISOString(),
+                    trip: tripDetails,
+                },
+                {
+                    id: "66666666-6666-4666-8666-666666666666",
+                    tripId: DELETED_TRIP_ID,
+                    seats: 1,
+                    status: "cancelled",
+                    createdAt: NOW.toISOString(),
+                    trip: null,
+                },
+            ],
+            pagination: { limit: 20, nextCursor: "cursor-2" },
+        });
+    });
+
+    it("turns a Cassandra outage into 503 SERVICE_UNAVAILABLE", async () => {
+        const { service } = makeDeps({
+            bookings: {
+                async findByUser() {
+                    throw new cassandra.errors.NoHostAvailableError({});
+                },
+            },
+        });
+
+        const originalError = console.error;
+        console.error = () => {};
+        try {
+            await assert.rejects(
+                () => service.listByUser({ userId: USER_ID }),
+                (err) => err instanceof AppError && err.status === 503 && err.code === "SERVICE_UNAVAILABLE",
+            );
+        } finally {
+            console.error = originalError;
+        }
+    });
+});

@@ -193,4 +193,90 @@ describe("bookingModel", () => {
             payload: { tripId: TRIP_ID, seatsLeft: 1 },
         });
     });
+
+    it("findByUser queries bookings_by_user with LOCAL_QUORUM, fetchSize and pageState", async () => {
+        const calls = [];
+        const createdAt = new Date("2026-12-09T14:00:00.000Z");
+        const fakeCassandra = {
+            async execute(query, params, options) {
+                calls.push({ query, params, options });
+                return {
+                    rows: [
+                        {
+                            booking_id: { toString: () => BOOKING_ID },
+                            trip_id: { toString: () => TRIP_ID },
+                            seats: 2,
+                            status: "confirmed",
+                            created_at: createdAt,
+                        },
+                    ],
+                    pageState: "next-token",
+                };
+            },
+        };
+
+        const model = createBookingModel(
+            () => fakeCassandra,
+            () => undefined,
+        );
+        const page = await model.findByUser(USER_ID, { limit: 10, cursor: "prev-token" });
+
+        assert.equal(calls.length, 1);
+        assert.match(calls[0].query, /FROM bookings_by_user WHERE user_id = \?/);
+        assert.equal(calls[0].options.prepare, true);
+        assert.equal(calls[0].options.consistency, consistencies.localQuorum);
+        assert.equal(calls[0].options.fetchSize, 10);
+        assert.equal(calls[0].options.pageState, "prev-token");
+        assert.deepEqual(page, {
+            items: [{ id: BOOKING_ID, tripId: TRIP_ID, seats: 2, status: "confirmed", createdAt }],
+            nextCursor: "next-token",
+        });
+    });
+
+    it("findTripDetailsById converts BigDecimal price to number and returns full trip details", async () => {
+        const departureTime = new Date("2026-12-18T17:30:00.000Z");
+        const fakeCassandra = {
+            async execute() {
+                return {
+                    first: () => ({
+                        trip_id: { toString: () => TRIP_ID },
+                        driver_id: { toString: () => DRIVER_ID },
+                        origin_city: "Limoges",
+                        origin_lat: 45.8336,
+                        origin_lon: 1.2611,
+                        destination_city: "Bordeaux",
+                        destination_lat: 44.8378,
+                        destination_lon: -0.5792,
+                        departure_time: departureTime,
+                        price: { toString: () => "18.5" },
+                        seats_total: 3,
+                        seats_left: 1,
+                        status: "planned",
+                        pets: false,
+                        smoking: false,
+                        luggage: "medium",
+                    }),
+                };
+            },
+        };
+
+        const model = createBookingModel(
+            () => fakeCassandra,
+            () => undefined,
+        );
+        const trip = await model.findTripDetailsById(TRIP_ID);
+
+        assert.deepEqual(trip, {
+            id: TRIP_ID,
+            driverId: DRIVER_ID,
+            origin: { city: "Limoges", lat: 45.8336, lon: 1.2611 },
+            destination: { city: "Bordeaux", lat: 44.8378, lon: -0.5792 },
+            departureTime: departureTime.toISOString(),
+            price: 18.5,
+            seatsTotal: 3,
+            seatsLeft: 1,
+            status: "planned",
+            options: { pets: false, smoking: false, luggage: "medium" },
+        });
+    });
 });

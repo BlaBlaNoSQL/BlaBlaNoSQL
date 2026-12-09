@@ -2,8 +2,8 @@
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
-Statut : `GET /health`, `POST /auth/register`, `POST /auth/login`, `GET /auth/me` et `POST /trips/:id/bookings` sont
-implémentés ; le reste est à implémenter.
+Statut : `GET /health`, `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, `POST /trips/:id/bookings` et
+`GET /users/me/bookings` sont implémentés ; le reste est à implémenter.
 
 ## État du service
 

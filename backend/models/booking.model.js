@@ -12,6 +12,9 @@ const LWT = { prepare: true, consistency: consistencies.localQuorum, serialConsi
 
 const SELECT_TRIP =
     "SELECT trip_id, driver_id, origin_key, destination_key, departure_time, seats_left, status FROM trips WHERE trip_id = ?";
+const SELECT_TRIP_DETAILS =
+    "SELECT trip_id, driver_id, origin_city, origin_lat, origin_lon, destination_city, destination_lat, destination_lon, departure_time, price, seats_total, seats_left, status, pets, smoking, luggage FROM trips WHERE trip_id = ?";
+const SELECT_BOOKINGS_BY_USER = "SELECT booking_id, trip_id, seats, status, created_at FROM bookings_by_user WHERE user_id = ?";
 const INSERT_BOOKING_BY_TRIP =
     "INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, first_name, last_name, seats, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?) IF NOT EXISTS";
 const RECLAIM_BOOKING_BY_TRIP =
@@ -59,6 +62,31 @@ function toTripSummary(row) {
     };
 }
 
+function toTripDetails(row) {
+    return {
+        id: row.trip_id.toString(),
+        driverId: row.driver_id.toString(),
+        origin: { city: row.origin_city, lat: row.origin_lat, lon: row.origin_lon },
+        destination: { city: row.destination_city, lat: row.destination_lat, lon: row.destination_lon },
+        departureTime: row.departure_time.toISOString(),
+        price: Number(row.price.toString()),
+        seatsTotal: row.seats_total,
+        seatsLeft: row.seats_left,
+        status: row.status,
+        options: { pets: row.pets, smoking: row.smoking, luggage: row.luggage },
+    };
+}
+
+function toUserBooking(row) {
+    return {
+        id: row.booking_id.toString(),
+        tripId: row.trip_id.toString(),
+        seats: row.seats,
+        status: row.status,
+        createdAt: row.created_at,
+    };
+}
+
 /**
  * Bookings in Cassandra (Q13) and booking events on Redis Stream `events:trips`.
  * Cassandra errors propagate unchanged so the service wraps them with withCassandra.
@@ -73,6 +101,22 @@ export function createBookingModel(getCassandra, getRedis) {
         async findTripForBooking(tripId) {
             const row = (await execute(SELECT_TRIP, [Uuid.fromString(tripId)], READ)).first();
             return row ? toTripSummary(row) : null;
+        },
+
+        /** Q15: lists a user's bookings (most recent first) using Cassandra pageState pagination. */
+        async findByUser(userId, { limit = 20, cursor } = {}) {
+            const options = cursor ? { ...READ, fetchSize: limit, pageState: cursor } : { ...READ, fetchSize: limit };
+            const result = await execute(SELECT_BOOKINGS_BY_USER, [Uuid.fromString(userId)], options);
+            return {
+                items: result.rows.map(toUserBooking),
+                nextCursor: result.pageState ?? null,
+            };
+        },
+
+        /** Reads full trip details to enrich a user's booking list (Q15 / Q7). */
+        async findTripDetailsById(tripId) {
+            const row = (await execute(SELECT_TRIP_DETAILS, [Uuid.fromString(tripId)], READ)).first();
+            return row ? toTripDetails(row) : null;
         },
 
         /**

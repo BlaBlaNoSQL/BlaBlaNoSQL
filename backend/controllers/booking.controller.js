@@ -15,6 +15,15 @@ export function createBookingController(service = bookingService) {
             });
             res.status(201).json(booking);
         },
+
+        /** @type {import("express").RequestHandler} */
+        async listMine(req, res) {
+            const result = await service.listByUser({
+                userId: req.user.sub,
+                ...req.pagination,
+            });
+            res.json(result);
+        },
     };
 }
 

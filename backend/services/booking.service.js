@@ -156,6 +156,36 @@ export function createBookingService({
                 createdAt: createdAt.toISOString(),
             };
         },
+
+        /**
+         * Lists the authenticated user's bookings (Q15), enriched with trip details read in parallel.
+         * Deleted trips are returned as `trip: null`.
+         * @param {{ userId: string, limit?: number, cursor?: string }} params
+         */
+        async listByUser({ userId, limit = 20, cursor } = {}) {
+            const { items, nextCursor } = await withCassandra(() => bookings.findByUser(userId, { limit, cursor }));
+            if (items.length === 0) {
+                return { items: [], pagination: { limit, nextCursor: null } };
+            }
+
+            const uniqueTripIds = [...new Set(items.map((booking) => booking.tripId))];
+            const tripEntries = await withCassandra(() =>
+                Promise.all(uniqueTripIds.map(async (tripId) => [tripId, await bookings.findTripDetailsById(tripId)])),
+            );
+            const tripsById = new Map(tripEntries);
+
+            return {
+                items: items.map((booking) => ({
+                    id: booking.id,
+                    tripId: booking.tripId,
+                    seats: booking.seats,
+                    status: booking.status,
+                    createdAt: booking.createdAt.toISOString(),
+                    trip: tripsById.get(booking.tripId) ?? null,
+                })),
+                pagination: { limit, nextCursor },
+            };
+        },
     };
 }
 
