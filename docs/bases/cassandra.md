@@ -25,18 +25,22 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 ## Requêtes à couvrir
 
+La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes ; ce tableau ne garde que celles
+servies par Cassandra.
+
 | # | Requête | Table |
 |---|---|---|
-| Q1 | Connexion par email | users_by_email |
-| Q2 | Profil par id | users |
-| Q3 | Recherche de trajets par départ, destination, date | trips_by_route_date |
-| Q4 | Détail d'un trajet | trips |
-| Q5 | Trajets d'un conducteur | trips_by_driver |
-| Q6 | Réservations d'un passager | bookings_by_user |
-| Q7 | Passagers d'un trajet | bookings_by_trip |
-| Q8 | Avis reçus par un utilisateur | reviews_by_user |
-| Q9 | Position actuelle d'un trajet | positions_by_trip (dernière ligne) |
-| Q10 | Historique des positions pour le rejeu | positions_by_trip |
+| Q1 | Inscription | users puis users_by_email |
+| Q2 | Connexion par email | users_by_email |
+| Q3 | Profil par id | users |
+| Q7 | Détail d'un trajet | trips |
+| Q9 | Trajets d'un conducteur | trips_by_driver |
+| Q10 | Recherche de trajets par départ, destination, date | trips_by_route_date |
+| Q15 | Réservations d'un passager | bookings_by_user |
+| Q16 | Passagers d'un trajet | bookings_by_trip |
+| Q18 | Avis reçus par un utilisateur | reviews_by_user |
+| Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
+| Q22 | Historique des positions pour le rejeu | positions_by_trip |
 
 ## Tables proposées
 
@@ -57,7 +61,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versions suivantes.
 
-### `users` (Q2) et `users_by_email` (Q1)
+### `users` (Q3) et `users_by_email` (Q1, Q2)
 
 | Table | Colonne | Type | Rôle |
 |---|---|---|---|
@@ -81,7 +85,7 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
   par clé.
 - **`users_by_email` porte `password_hash`, `role` et `status`** : la connexion se fait en une seule lecture, sans relire
   `users`.
-- **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q2 n'en a pas
+- **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q3 n'en a pas
   besoin, et une seule copie ne peut pas diverger.
 - **`status` n'existe qu'à un endroit, `users_by_email`** : `active` ou `banned`. La connexion le lit après la
   vérification du mot de passe : `banned` donne 403 ([securite/jwt.md](../securite/jwt.md)). Il est dans
@@ -262,18 +266,24 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
   supprimé, voir Q8).
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
-  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`.
+  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` (étape 1)
+  réécrit aussi `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la
+  nouvelle réservation.
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
-     `UPDATE trips SET … IF EXISTS`, ou, si `seats_total` change, `UPDATE trips SET seats_total = ?, seats_left = ?, …
-     IF seats_left = ? AND seats_total = ?` (le nombre de places restantes bouge de la même différence ; refus si des
-     places déjà réservées n'y tiennent plus). La condition porte sur les deux valeurs lues : avec `seats_left` seul,
+     `UPDATE trips SET … IF origin_key = ? AND destination_key = ? AND departure_time = ?` (valeurs lues par Q7),
+     complétée par `AND seats_left = ? AND seats_total = ?` quand le nombre de places change (`seats_total` et
+     `seats_left` sont alors réécrits : le nombre de places restantes bouge de la même différence ; refus si des places
+     déjà réservées n'y tiennent plus). Les conditions sur les clés lues sont toujours présentes : deux modifications
+     simultanées qui changent la ville ou l'heure lisent la même ancienne clé, et avec `IF EXISTS` seul les copies
+     garderaient deux lignes. Sur les places, la condition porte sur les deux valeurs lues : avec `seats_left` seul,
      deux modifications concurrentes appliqueraient chacune leur différence à partir du même `seats_total`, et une place
-     réservée entre les deux ne serait plus comptée. Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
-     et l'écriture ne peut donc pas être annulée par une modification ;
+     réservée entre les deux ne serait plus comptée. Non appliquée parce qu'une valeur a changé : relire (Q7) et
+     recommencer ; ligne absente (le trajet n'existe plus) : 404 ; une suppression passée entre la lecture et
+     l'écriture ne peut donc pas être annulée par une modification ;
   2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
      `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
      l'ancienne ligne et écrire la nouvelle dans le même `BATCH`, **pour les deux copies** (un `UPDATE` laisserait

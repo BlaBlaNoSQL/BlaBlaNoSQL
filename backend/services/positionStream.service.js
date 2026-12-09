@@ -6,7 +6,7 @@ import { AppError } from "../utils/AppError.js";
  */
 
 /**
- * Live positions of a trip, pushed as they are published (Q22): no read in any database per position.
+ * Live positions of a trip, pushed as they are published (Q24): no read in any database per position.
  * @param {{ subscribe: (tripId: string, listener: (message: string) => void) => Promise<() => Promise<void>> }} [model]
  */
 export function createPositionStreamService(model = positionModel) {

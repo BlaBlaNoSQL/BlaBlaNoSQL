@@ -80,7 +80,7 @@ export function createPositionModel(getClient, now = () => Date.now(), getSubscr
         },
 
         /**
-         * Listens to the live channel of a trip, fed by save() (Q22). Every follower adds its own listener on the
+         * Listens to the live channel of a trip, fed by save() (Q24). Every follower adds its own listener on the
          * shared subscriber connection: Redis receives one SUBSCRIBE per trip, however many people follow it.
          * @param {string} tripId
          * @param {(message: string) => void} listener Gets the message as published: the position in JSON
