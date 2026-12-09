@@ -23,6 +23,7 @@ import { bookingService } from "../backend/services/booking.service.js";
 import { tripService } from "../backend/services/trip.service.js";
 import { parisDayAfter, parisTime } from "../backend/utils/tripKeys.js";
 import { AXES, buildBulkTrips, buildRaceTrip, buildUsers, cityName, DAY_OFFSETS } from "./lib/loadFixtures.js";
+import { sweepLeftovers } from "./lib/loadSweep.js";
 import { createTripSeeder } from "./lib/tripSeeder.js";
 import {
     checkRace,
@@ -217,37 +218,54 @@ async function runRace(options, admin) {
     return { outcomes, state, problems };
 }
 
+/** Redis key that remembers the largest numbers of trips and users any run announced, until its clean-up completes. */
+const MARKER_KEY = "load-users:max";
+let keepMarker = false;
+
+async function readMarker() {
+    const raw = await redisClient.get(MARKER_KEY);
+    try {
+        const marker = JSON.parse(raw ?? "{}");
+        return { trips: Number(marker.trips) || 0, users: Number(marker.users) || 0 };
+    } catch {
+        return { trips: 0, users: 0 };
+    }
+}
+
 /**
- * Removes what an interrupted run with more users or trips than this one left: the ids are numbered without gaps, so
- * the sweep goes up from the first id this run does not use, one chunk at a time, and stops at the first chunk that
- * holds nothing. A clean database costs one read per kind.
+ * Removes what an interrupted run left above the ids this run uses. A clean-up cut short (second Ctrl+C) leaves the
+ * highest ids behind a hole of lower ones already removed, so the sweep goes up to the marker of the largest earlier run
+ * instead of stopping at the first empty window; it also keeps going past the marker while it finds rows, in case
+ * Redis lost the marker.
  */
-async function sweepLeftovers({ admin, seeder, userCount, options }) {
+async function sweepOldRows({ admin, seeder, userCount, options, marker }) {
     const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
-    const present = async (query, ids) => {
-        const rows = await Promise.all(ids.map((id) => admin.execute(query, [id], params)));
-        return ids.filter((_, i) => rows[i].rows.length > 0);
+    const present = (query, idOf) => async (numbers) => {
+        const rows = await Promise.all(numbers.map((n) => admin.execute(query, [idOf(n)], params)));
+        return numbers.filter((_, i) => rows[i].rows.length > 0);
     };
-    let removed = 0;
-    for (let from = options.trips + 1; ; from += CHUNK) {
-        const ids = Array.from({ length: CHUNK }, (_, i) => loadTripId(from + i));
-        const found = await present(SELECT_TRIP_ID, ids);
-        if (found.length === 0) break;
-        await seeder.reset(found);
-        removed += found.length;
+    const trips = await sweepLeftovers({
+        from: options.trips + 1,
+        upTo: marker.trips,
+        exists: present(SELECT_TRIP_ID, loadTripId),
+        remove: (numbers) => inChunks(numbers, (n) => seeder.reset([loadTripId(n)])),
+    });
+    const users = await sweepLeftovers({
+        from: userCount + 1,
+        upTo: marker.users,
+        exists: present(SELECT_USER_ID, userId),
+        // The row the sweep reads (users) goes last: an interruption between the two leaves it to find again
+        remove: (numbers) =>
+            inChunks(numbers, async (n) => {
+                await admin.execute(DELETE_USER_BY_EMAIL, [userEmail(n)], params);
+                await admin.execute(DELETE_USER, [userId(n)], params);
+            }),
+    });
+    const failures = [...trips.failures, ...users.failures];
+    if (failures.length > 0) {
+        process.stderr.write(`load-users: ${failures.length} old row(s) not removed: ${shortMessage(failures[0])}\n`);
     }
-    for (let from = userCount + 1; ; from += CHUNK) {
-        const found = await present(
-            SELECT_USER_ID,
-            Array.from({ length: CHUNK }, (_, i) => userId(from + i)),
-        );
-        if (found.length === 0) break;
-        const emails = found.map((id) => userEmail(Number(id.slice(-12))));
-        await inChunks(found, (id) => admin.execute(DELETE_USER, [id], params));
-        await inChunks(emails, (email) => admin.execute(DELETE_USER_BY_EMAIL, [email], params));
-        removed += found.length;
-    }
-    return removed;
+    return { removed: trips.removed + users.removed, failed: failures.length > 0 };
 }
 
 /**
@@ -262,8 +280,14 @@ async function purgeSearchCache() {
 
 async function setUp({ admin, seeder, userCount, options, now }) {
     await purgeSearchCache();
-    const swept = await sweepLeftovers({ admin, seeder, userCount, options });
-    if (swept > 0) process.stderr.write(`Removed ${swept} trip(s) or user(s) left by an interrupted run.\n`);
+    // Announced before anything is written, so that even a run killed at once leaves the bounds of what it may have left
+    const marker = await readMarker();
+    const announced = { trips: Math.max(marker.trips, options.trips), users: Math.max(marker.users, userCount) };
+    await redisClient.set(MARKER_KEY, JSON.stringify(announced));
+    const swept = await sweepOldRows({ admin, seeder, userCount, options, marker });
+    if (swept.removed > 0) process.stderr.write(`Removed ${swept.removed} trip(s) or user(s) left by an interrupted run.\n`);
+    // What could not be removed stays announced: the next run has to try again
+    keepMarker = swept.failed;
     const users = buildUsers(userCount, now);
     const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
     const failures = await inChunks(users, async (user) => {
@@ -286,13 +310,16 @@ async function tearDown({ admin, seeder, options, userCount }) {
     const users = Array.from({ length: userCount }, (_, i) => i + 1);
     for (const failure of await inChunks(users, async (n) => {
         const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
-        await admin.execute(DELETE_USER, [userId(n)], params);
+        // The row the next sweep reads (users) goes last
         await admin.execute(DELETE_USER_BY_EMAIL, [userEmail(n)], params);
+        await admin.execute(DELETE_USER, [userId(n)], params);
     }))
         failures.push(failure);
     if (failures.length > 0) {
         process.stderr.write(`load-users: clean-up incomplete (${failures.length} failure(s)): ${shortMessage(failures[0])}\n`);
     }
+    // The marker goes only when nothing is left behind, here or by the sweep of the start
+    if (failures.length === 0 && !keepMarker) await redisClient.del(MARKER_KEY);
     return failures.length > 0;
 }
 
