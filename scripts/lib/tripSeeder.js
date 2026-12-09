@@ -46,7 +46,8 @@ const DELETE_BY_ROUTE =
     "DELETE FROM trips_by_route_date WHERE origin_key = ? AND destination_key = ? AND day = ? AND departure_time = ? " +
     "AND trip_id = ?";
 const DELETE_BY_DRIVER = "DELETE FROM trips_by_driver WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
-const SELECT_BOOKINGS = "SELECT user_id, booking_id, created_at FROM bookings_by_trip WHERE trip_id = ?";
+const SELECT_PASSENGERS = "SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?";
+const SELECT_BOOKINGS_OF_USER = "SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?";
 const DELETE_BOOKING = "DELETE FROM bookings WHERE booking_id = ?";
 const DELETE_BOOKING_BY_USER = "DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?";
 const DELETE_BOOKINGS_OF_TRIP = "DELETE FROM bookings_by_trip WHERE trip_id = ?";
@@ -65,7 +66,8 @@ const dayOf = (row) => LocalDate.fromString(parisDay(row.departure_time));
 
 /**
  * Search copy of a trip in MongoDB (docs/bases/mongodb.md, "Un document"), built from the Cassandra row, as
- * scripts/reindex-mongo (issue #19) will build it. updatedAt is the creation date: loading again writes the same document.
+ * scripts/reindex-mongo (issue #19) will build it. updatedAt is the creation date, so that loading again writes the same
+ * document; its real source is an open point of docs/bases/mongodb.md (consumer and API), to follow once settled.
  * @param {object} row Row of the trips table, as the driver returns it
  * @param {string} driverName First name of the driver
  */
@@ -168,25 +170,44 @@ export function createTripSeeder({ client, collection }) {
         return created;
     }
 
-    /** Removes the bookings of a trip from the three bookings tables. */
+    /**
+     * Removes every booking of a trip from the three bookings tables, older ones included: Q13 reuses the
+     * bookings_by_trip row of a passenger who books again after cancelling, so the first booking is only found through
+     * bookings_by_user. Its key (created_at) is read there, never assumed equal to the one of bookings_by_trip.
+     * @returns {Promise<number>} Number of bookings removed
+     */
     async function removeBookings(id) {
-        const bookings = (await client.execute(SELECT_BOOKINGS, [id], QUORUM)).rows;
-        for (const booking of bookings) {
-            await client.batch(
-                [
-                    { query: DELETE_BOOKING, params: [booking.booking_id] },
-                    { query: DELETE_BOOKING_BY_USER, params: [booking.user_id, booking.created_at, booking.booking_id] },
-                ],
-                { ...QUORUM, logged: true },
-            );
+        const passengers = (await client.execute(SELECT_PASSENGERS, [id], QUORUM)).rows;
+        const removed = new Set();
+        for (const passenger of passengers) {
+            const ofUser = (await client.execute(SELECT_BOOKINGS_OF_USER, [passenger.user_id], QUORUM)).rows;
+            for (const booking of ofUser.filter((row) => row.trip_id.equals(id))) {
+                await client.batch(
+                    [
+                        { query: DELETE_BOOKING, params: [booking.booking_id] },
+                        {
+                            query: DELETE_BOOKING_BY_USER,
+                            params: [passenger.user_id, booking.created_at, booking.booking_id],
+                        },
+                    ],
+                    { ...QUORUM, logged: true },
+                );
+                removed.add(booking.booking_id.toString());
+            }
+            // The current booking may be missing from bookings_by_user (a Q13 stopped before its step 3)
+            if (!removed.has(passenger.booking_id.toString())) {
+                await client.execute(DELETE_BOOKING, [passenger.booking_id], QUORUM);
+                removed.add(passenger.booking_id.toString());
+            }
         }
         await client.execute(DELETE_BOOKINGS_OF_TRIP, [id], QUORUM);
-        return bookings.length;
+        return removed.size;
     }
 
     /**
-     * Removes one demo trip, its copies, its bookings and its MongoDB document, so that it can be loaded again with
-     * fresh dates. Only ever called with the fixed ids of the demo trips.
+     * Removes one demo trip, its bookings, its copies and its MongoDB document, so that it can be loaded again with
+     * fresh dates. The trips row goes last: it holds the keys of the copies, so a reset that stops half way can be run
+     * again and still finds them. Only ever called with the fixed ids of the demo trips.
      * @returns {Promise<{ removed: boolean, bookings: number }>}
      */
     async function removeTrip(tripIdText) {
@@ -194,7 +215,6 @@ export function createTripSeeder({ client, collection }) {
         const row = await readTrip(tripIdText);
         const bookings = await removeBookings(id);
         if (row) {
-            await client.execute(DELETE_TRIP, [id], LWT);
             await client.batch(
                 [
                     {
@@ -207,6 +227,7 @@ export function createTripSeeder({ client, collection }) {
             );
         }
         await collection.deleteOne({ _id: tripIdText });
+        if (row) await client.execute(DELETE_TRIP, [id], LWT);
         return { removed: Boolean(row), bookings };
     }
 

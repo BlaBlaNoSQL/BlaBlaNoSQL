@@ -156,34 +156,93 @@ describe("tripSeeder", () => {
     });
 
     describe("reset", () => {
-        it("removes the bookings, the trip by lightweight transaction, its copies and its MongoDB document", async () => {
-            const booking = { user_id: Uuid.random(), booking_id: Uuid.random(), created_at: new Date("2026-12-09T14:00:00Z") };
+        const TRIP = Uuid.fromString(first.trip_id);
+        const USER = Uuid.random();
+
+        /** Fake client and collection that write every step, in order, in one log. */
+        function loggedFakes(passengers, bookingsOfUser) {
+            const log = [];
             const client = fakeClient([
                 [/^SELECT .* FROM trips /, () => result({ rows: [storedRow(first)] })],
-                [/^SELECT user_id, booking_id/, () => result({ rows: [booking] })],
+                [/^SELECT user_id, booking_id FROM bookings_by_trip/, () => result({ rows: passengers })],
+                [/^SELECT created_at, booking_id, trip_id FROM bookings_by_user/, () => result({ rows: bookingsOfUser })],
             ]);
+            const execute = client.execute;
+            client.execute = mock.fn(async (query, params, options) => {
+                log.push(query);
+                return execute(query, params, options);
+            });
+            client.batch = mock.fn(async (statements) => log.push(`BATCH ${statements.map((st) => st.query).join(" + ")}`));
             const collection = fakeCollection();
+            collection.deleteOne = mock.fn(async () => log.push("MONGO deleteOne"));
+            return { client, collection, log };
+        }
+
+        it("removes the copies and the MongoDB document before the trips row, which goes last", async () => {
+            const { client, collection, log } = loggedFakes([], []);
+
+            assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
+                removed: 1,
+                bookings: 0,
+            });
+
+            const steps = log.filter((entry) => !entry.startsWith("SELECT"));
+            assert.deepEqual(steps, [
+                "DELETE FROM bookings_by_trip WHERE trip_id = ?",
+                steps[1],
+                "MONGO deleteOne",
+                "DELETE FROM trips WHERE trip_id = ? IF EXISTS",
+            ]);
+            assert.match(steps[1], /^BATCH DELETE FROM trips_by_route_date .* \+ DELETE FROM trips_by_driver /);
+
+            const [copyStatements] = client.batch.mock.calls[0].arguments;
+            assert.deepEqual(copyStatements[0].params.slice(0, 2), ["limoges", "bordeaux"]);
+            assert.equal(copyStatements[0].params[2].toString(), "2026-12-10");
+            const deleteTrip = client.execute.mock.calls.find((c) => c.arguments[0].startsWith("DELETE FROM trips "));
+            assert.equal(deleteTrip.arguments[2].serialConsistency, consistencies.serial);
+            assert.deepEqual(collection.deleteOne.mock.calls[0].arguments, [{ _id: first.trip_id }]);
+        });
+
+        it("removes the older bookings of a passenger who booked again, with the keys read in bookings_by_user", async () => {
+            const older = { created_at: new Date("2026-12-09T14:00:00Z"), booking_id: Uuid.random(), trip_id: TRIP };
+            const current = { created_at: new Date("2026-12-09T15:00:00Z"), booking_id: Uuid.random(), trip_id: TRIP };
+            const otherTrip = {
+                created_at: new Date("2026-12-09T16:00:00Z"),
+                booking_id: Uuid.random(),
+                trip_id: Uuid.random(),
+            };
+            // bookings_by_trip still holds the date of the first booking: the key must not come from there
+            const passenger = { user_id: USER, booking_id: current.booking_id, created_at: older.created_at };
+            const { client, collection } = loggedFakes([passenger], [older, current, otherTrip]);
+
+            assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
+                removed: 1,
+                bookings: 2,
+            });
+
+            const bookingBatches = client.batch.mock.calls
+                .map((c) => c.arguments[0])
+                .filter((statements) => statements[0].query.startsWith("DELETE FROM bookings WHERE"));
+            assert.deepEqual(
+                bookingBatches.map((statements) => [statements[0].params, statements[1].params]),
+                [
+                    [[older.booking_id], [USER, older.created_at, older.booking_id]],
+                    [[current.booking_id], [USER, current.created_at, current.booking_id]],
+                ],
+            );
+            assert.ok(!queries(client).includes("DELETE FROM bookings WHERE booking_id = ?"));
+        });
+
+        it("still removes the current booking when it never reached bookings_by_user", async () => {
+            const passenger = { user_id: USER, booking_id: Uuid.random() };
+            const { client, collection } = loggedFakes([passenger], []);
 
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 1,
                 bookings: 1,
             });
-
-            const [bookingStatements] = client.batch.mock.calls[0].arguments;
-            assert.match(bookingStatements[0].query, /^DELETE FROM bookings WHERE/);
-            assert.deepEqual(bookingStatements[1].params, [booking.user_id, booking.created_at, booking.booking_id]);
-            assert.ok(queries(client).includes("DELETE FROM bookings_by_trip WHERE trip_id = ?"));
-
-            const deleteTrip = client.execute.mock.calls.find((c) => c.arguments[0].startsWith("DELETE FROM trips "));
-            assert.equal(deleteTrip.arguments[0], "DELETE FROM trips WHERE trip_id = ? IF EXISTS");
-            assert.equal(deleteTrip.arguments[2].serialConsistency, consistencies.serial);
-
-            const [copyStatements] = client.batch.mock.calls[1].arguments;
-            assert.deepEqual(copyStatements[0].params.slice(0, 2), ["limoges", "bordeaux"]);
-            assert.equal(copyStatements[0].params[2].toString(), "2026-12-10");
-            assert.match(copyStatements[1].query, /^DELETE FROM trips_by_driver /);
-
-            assert.deepEqual(collection.deleteOne.mock.calls[0].arguments, [{ _id: first.trip_id }]);
+            const lone = client.execute.mock.calls.find((c) => c.arguments[0] === "DELETE FROM bookings WHERE booking_id = ?");
+            assert.deepEqual(lone.arguments[1], [passenger.booking_id]);
         });
 
         it("still removes the MongoDB document of a trip that is not in Cassandra", async () => {
