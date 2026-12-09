@@ -23,6 +23,7 @@ import { bookingService } from "../backend/services/booking.service.js";
 import { tripService } from "../backend/services/trip.service.js";
 import { parisDayAfter, parisTime } from "../backend/utils/tripKeys.js";
 import { AXES, buildBulkTrips, buildRaceTrip, buildUsers, cityName, DAY_OFFSETS } from "./lib/loadFixtures.js";
+import { sweepLeftovers } from "./lib/loadSweep.js";
 import { createTripSeeder } from "./lib/tripSeeder.js";
 import {
     checkRace,
@@ -51,6 +52,10 @@ const INSERT_USER_BY_EMAIL =
     "INSERT INTO users_by_email (email, user_id, password_hash, role, status) VALUES (?, ?, ?, 'passenger', 'active')";
 const DELETE_USER = "DELETE FROM users WHERE user_id = ?";
 const DELETE_USER_BY_EMAIL = "DELETE FROM users_by_email WHERE email = ?";
+/** Redis keys of the searches of this script, apart from the `search:*` keys of the API. */
+const CACHE_PREFIX = "load-search:";
+const SELECT_USER_ID = "SELECT user_id FROM users WHERE user_id = ?";
+const SELECT_TRIP_ID = "SELECT trip_id FROM trips WHERE trip_id = ?";
 const SELECT_TRIP_SEATS = "SELECT seats_total, seats_left FROM trips WHERE trip_id = ?";
 const SELECT_SEAT_ROWS = "SELECT seats, status FROM bookings_by_trip WHERE trip_id = ?";
 
@@ -77,7 +82,7 @@ const pick = (list) => list[Math.floor(Math.random() * list.length)];
  * result cached in Redis for 60 s under a key that hashes the criteria.
  */
 async function searchMongo({ from, to, date, priceMax }) {
-    const key = `search:${createHash("sha1").update(JSON.stringify({ from, to, date, priceMax })).digest("hex")}`;
+    const key = `${CACHE_PREFIX}${createHash("sha1").update(JSON.stringify({ from, to, date, priceMax })).digest("hex")}`;
     const cached = await redisClient.get(key);
     if (cached !== null) return { hit: true, trips: JSON.parse(cached) };
     const filter = {
@@ -213,7 +218,78 @@ async function runRace(options, admin) {
     return { outcomes, state, problems };
 }
 
+/** Redis key that remembers the largest numbers of trips and users any run announced, until its clean-up completes. */
+const MARKER_KEY = "load-users:max";
+let keepMarker = false;
+
+async function readMarker() {
+    const raw = await redisClient.get(MARKER_KEY);
+    try {
+        const marker = JSON.parse(raw ?? "{}");
+        return { trips: Number(marker.trips) || 0, users: Number(marker.users) || 0 };
+    } catch {
+        return { trips: 0, users: 0 };
+    }
+}
+
+/**
+ * Removes what an interrupted run left above the ids this run uses. A clean-up cut short (second Ctrl+C) leaves the
+ * highest ids behind a hole of lower ones already removed, so the sweep goes up to the marker of the largest earlier run
+ * instead of stopping at the first empty window; it also keeps going past the marker while it finds rows, in case
+ * Redis lost the marker.
+ */
+async function sweepOldRows({ admin, seeder, userCount, options, marker }) {
+    const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
+    const present = (query, idOf) => async (numbers) => {
+        const rows = await Promise.all(numbers.map((n) => admin.execute(query, [idOf(n)], params)));
+        return numbers.filter((_, i) => rows[i].rows.length > 0);
+    };
+    const trips = await sweepLeftovers({
+        from: options.trips + 1,
+        upTo: marker.trips,
+        exists: present(SELECT_TRIP_ID, loadTripId),
+        remove: (numbers) => inChunks(numbers, (n) => seeder.reset([loadTripId(n)])),
+    });
+    const users = await sweepLeftovers({
+        from: userCount + 1,
+        upTo: marker.users,
+        exists: present(SELECT_USER_ID, userId),
+        // The row the sweep reads (users) goes last: an interruption between the two leaves it to find again
+        remove: (numbers) =>
+            inChunks(numbers, async (n) => {
+                await admin.execute(DELETE_USER_BY_EMAIL, [userEmail(n)], params);
+                await admin.execute(DELETE_USER, [userId(n)], params);
+            }),
+    });
+    const failures = [...trips.failures, ...users.failures];
+    if (failures.length > 0) {
+        process.stderr.write(`load-users: ${failures.length} old row(s) not removed: ${shortMessage(failures[0])}\n`);
+    }
+    return { removed: trips.removed + users.removed, failed: failures.length > 0 };
+}
+
+/**
+ * Drops the cached searches of the script: they name trips this script deletes, and for 60 s a later run would find
+ * them in the cache and fail on "Trip not found". A prefix of its own keeps the real `search:*` keys out of reach.
+ */
+async function purgeSearchCache() {
+    const keys = [];
+    for await (const key of redisClient.scanIterator({ MATCH: `${CACHE_PREFIX}*`, COUNT: 500 })) keys.push(...[key].flat());
+    if (keys.length > 0) await redisClient.del(keys);
+}
+
 async function setUp({ admin, seeder, userCount, options, now }) {
+    await purgeSearchCache();
+    // Announced before anything is written, so that even a run killed at once leaves the bounds of what it may have left
+    const marker = await readMarker();
+    const announced = { trips: Math.max(marker.trips, options.trips), users: Math.max(marker.users, userCount) };
+    await redisClient.set(MARKER_KEY, JSON.stringify(announced));
+    // Kept unless the sweep says it removed everything: a read failing inside it throws before the answer comes back
+    keepMarker = true;
+    const swept = await sweepOldRows({ admin, seeder, userCount, options, marker });
+    if (swept.removed > 0) process.stderr.write(`Removed ${swept.removed} trip(s) or user(s) left by an interrupted run.\n`);
+    // What could not be removed stays announced: the next run has to try again
+    keepMarker = swept.failed;
     const users = buildUsers(userCount, now);
     const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
     const failures = await inChunks(users, async (user) => {
@@ -235,13 +311,23 @@ async function tearDown({ admin, seeder, options, userCount }) {
     const users = Array.from({ length: userCount }, (_, i) => i + 1);
     for (const failure of await inChunks(users, async (n) => {
         const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
-        await admin.execute(DELETE_USER, [userId(n)], params);
+        // The row the next sweep reads (users) goes last
         await admin.execute(DELETE_USER_BY_EMAIL, [userEmail(n)], params);
+        await admin.execute(DELETE_USER, [userId(n)], params);
     }))
         failures.push(failure);
     if (failures.length > 0) {
         process.stderr.write(`load-users: clean-up incomplete (${failures.length} failure(s)): ${shortMessage(failures[0])}\n`);
     }
+    // After the deletions, and apart: Redis down must not skip them nor stop the connections from closing
+    await purgeSearchCache().catch((err) =>
+        process.stderr.write(`load-users: search cache not purged: ${shortMessage(err)}\n`),
+    );
+    // The marker goes only when nothing is left behind, here or by the sweep of the start
+    if (failures.length === 0 && !keepMarker)
+        await redisClient
+            .del(MARKER_KEY)
+            .catch((err) => process.stderr.write(`load-users: marker not removed: ${shortMessage(err)}\n`));
     return failures.length > 0;
 }
 
