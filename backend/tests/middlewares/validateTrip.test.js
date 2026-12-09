@@ -44,6 +44,22 @@ describe("validatePublishTrip", () => {
         assert.equal(req.body.seatsLeft, undefined);
     });
 
+    it("accepts the bounds: price 0 and 1000 with 2 decimals, 1 and 8 seats", () => {
+        for (const [price, seatsTotal] of [
+            [0, 1],
+            [1000, 8],
+            [18.5, 3],
+            [999.99, 4],
+        ]) {
+            run(validatePublishTrip, { body: { ...VALID_TRIP, price, seatsTotal } });
+        }
+    });
+
+    it("refuses the same city as origin and destination, whatever its spelling", () => {
+        const destination = { ...VALID_TRIP.destination, city: "  LIMOGES " };
+        assert.deepEqual(invalidFields(validatePublishTrip, { body: { ...VALID_TRIP, destination } }), ["destination"]);
+    });
+
     it("accepts options", () => {
         run(validatePublishTrip, { body: { ...VALID_TRIP, options: { pets: true, smoking: false, luggage: "large" } } });
     });
@@ -67,9 +83,17 @@ describe("validatePublishTrip", () => {
         ["a departure in the past", { departureTime: "2020-01-01T08:00:00Z" }, "departureTime"],
         ["a departure without time zone", { departureTime: "2099-12-18T08:00:00" }, "departureTime"],
         ["a departure that is not a date", { departureTime: "2099-13-45T08:00:00Z" }, "departureTime"],
+        ["a departure on a day that does not exist", { departureTime: "2099-02-30T08:00:00Z" }, "departureTime"],
+        ["a departure at 24:00", { departureTime: "2099-12-18T24:00:00Z" }, "departureTime"],
         ["a negative price", { price: -1 }, "price"],
         ["a price given as text", { price: "10" }, "price"],
+        ["a price above the maximum", { price: 1000.01 }, "price"],
+        ["a price written by JavaScript in scientific notation", { price: 1e21 }, "price"],
+        ["a price with 3 decimals", { price: 10.555 }, "price"],
+        ["a price too small to write plainly", { price: 0.0000001 }, "price"],
         ["0 seats", { seatsTotal: 0 }, "seatsTotal"],
+        ["9 seats", { seatsTotal: 9 }, "seatsTotal"],
+        ["more seats than a CQL int holds", { seatsTotal: 2 ** 31 }, "seatsTotal"],
         ["a decimal number of seats", { seatsTotal: 1.5 }, "seatsTotal"],
         ["an unknown luggage size", { options: { luggage: "huge" } }, "options"],
         ["pets given as text", { options: { pets: "yes" } }, "options"],

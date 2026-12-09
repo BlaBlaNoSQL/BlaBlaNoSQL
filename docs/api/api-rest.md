@@ -85,10 +85,12 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
 | DELETE /trips/:id | Paramètre d'URL `id` (UUID) | 204 (aucun corps) | 400, 401, 403 (ni propriétaire ni admin), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /users/me/trips | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status }], pagination }` triés par `departureTime DESC` | 400, 401, 403, 503 |
 
-- Validation : `city` (1 à 100 caractères), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84), `departureTime` en
-  ISO 8601 UTC (dans le futur à la publication), `price` nombre ≥ 0 (converti depuis `BigDecimal` Cassandra),
-  `seatsTotal` entier ≥ 1 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens,
-  `options.luggage` parmi `small`, `medium`, `large`. Les champs inconnus sont ignorés.
+- Validation : `city` (1 à 100 caractères, au moins une lettre latine ou un chiffre), ville d'arrivée différente de la
+  ville de départ (comparées sur leur clé normalisée), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84),
+  `departureTime` en ISO 8601 UTC, date et heure qui existent (`2099-02-30` refusé), dans le futur à la publication,
+  `price` nombre de 0 à 1000 avec au plus 2 décimales (converti depuis `BigDecimal` Cassandra), `seatsTotal` entier de 1
+  à 8 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens, `options.luggage` parmi
+  `small`, `medium`, `large`. Les champs inconnus sont ignorés.
 - Valeurs proposées pour `status` : `planned`, `in_progress`, `done`, `cancelled` (voir
   [bases/cassandra.md](../bases/cassandra.md) et [bases/mongodb.md](../bases/mongodb.md), liste définitive à confirmer
   entre le pôle API et le pôle BDD).
@@ -140,7 +142,7 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
   (`departureTime` par défaut, ou `price`). `minRating`, `pets`, `smoking`, `luggage` et `sort=rating` répondent 400
   (« Not supported yet ») au lieu d'être ignorés en silence. Réponse : `{ items: [{ id, origin: { city },
   destination: { city }, departureTime, price, seatsLeft, driver: { id } }] }`, sans `pagination` (pagination à
-  décider, AGENTS.md §7) : au plus 50 trajets. `/trips/nearby` n'est pas implémentée.
+  décider, AGENTS.md §7) : au plus 50 trajets, sans ceux déjà partis. `/trips/nearby` n'est pas implémentée.
 
 ## Avis
 

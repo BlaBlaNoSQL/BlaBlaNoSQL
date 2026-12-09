@@ -9,6 +9,12 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // ISO 8601 in UTC only (docs/api/api-rest.md): a local time would be read in the server's time zone
 const UTC_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+// Bounds keep the values inside what the driver writes as is: a CQL int for seats, a plain decimal for the price
+// (String(1e21) is "1e+21", which BigDecimal reads as 1). Seats: a car or a van.
+export const PRICE_MAX = 1000;
+export const SEATS_MAX = 8;
+// At most 2 decimals, in plain notation (no "1e-7")
+const PRICE = /^\d+(\.\d{1,2})?$/;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isNumberIn = (value, min, max) => typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
@@ -36,7 +42,13 @@ function checkPlace(place) {
 }
 
 function checkDepartureTime(value) {
-    if (typeof value !== "string" || !UTC_DATE_TIME.test(value) || Number.isNaN(Date.parse(value))) {
+    // Date.parse rolls 2099-02-30 over to March 2: compare the date and time read back with the ones sent
+    if (
+        typeof value !== "string" ||
+        !UTC_DATE_TIME.test(value) ||
+        Number.isNaN(Date.parse(value)) ||
+        new Date(value).toISOString().slice(0, 16) !== value.slice(0, 16)
+    ) {
         return "Must be an ISO 8601 date in UTC, such as 2026-12-18T08:00:00Z";
     }
     return Date.parse(value) > Date.now() ? null : "Must be in the future";
@@ -52,15 +64,33 @@ function checkOptions(options) {
     return null;
 }
 
-/** POST /trips. Nested objects are rebuilt by the service from their known fields only. */
-export const validatePublishTrip = validateBody({
+const checkPublishFields = validateBody({
     origin: checkPlace,
     destination: checkPlace,
     departureTime: checkDepartureTime,
-    price: (price) => (isNumberIn(price, 0, Infinity) ? null : "Must be a number ≥ 0"),
-    seatsTotal: (seats) => (Number.isInteger(seats) && seats >= 1 ? null : "Must be an integer ≥ 1"),
+    price: (price) =>
+        isNumberIn(price, 0, PRICE_MAX) && PRICE.test(String(price))
+            ? null
+            : `Must be a number from 0 to ${PRICE_MAX}, with at most 2 decimals`,
+    seatsTotal: (seats) =>
+        Number.isInteger(seats) && seats >= 1 && seats <= SEATS_MAX ? null : `Must be an integer from 1 to ${SEATS_MAX}`,
     options: optional(checkOptions),
 });
+
+/**
+ * POST /trips. Nested objects are rebuilt by the service from their known fields only.
+ * @type {import("express").RequestHandler}
+ */
+export const validatePublishTrip = (req, res, next) =>
+    checkPublishFields(req, res, () => {
+        // Compared on the keys: "Saint-Étienne" and "saint etienne" are the same city
+        if (cityKey(req.body.origin.city) === cityKey(req.body.destination.city)) {
+            throw AppError.validation("Invalid payload", [
+                { field: "destination", message: "Must be another city than the origin" },
+            ]);
+        }
+        next();
+    });
 
 /** `:id` of /trips/:id must be a UUID: anything else cannot name a trip. */
 export const validateTripId = (req, res, next) => {
