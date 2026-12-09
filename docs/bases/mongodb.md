@@ -189,7 +189,7 @@ Issue #20. Code : `backend/services/tripSearch.service.js` (règles, cache, form
 `GET /trips/nearby` ([api-rest.md](../api/api-rest.md)) : les routes, la validation des paramètres et le repli sur
 Cassandra (Q10) restent les siens.
 
-| Requête | Appel | Index (`explain()`) |
+| Requête | Appel | Index ([`explain()`](#preuves-explain)) |
 |---|---|---|
 | Q11, recherche par axe | `tripSearchService.search({ from, to, date, …filtres, sort, limit })` : `find` avec la collation des villes | `IXSCAN` sur `route_departure_price` ; tri `departureTime` donné par l'index (pas de `SORT`), tri `price` ou `rating` en mémoire après l'index |
 | Q12, départs autour d'un point | `tripSearchService.nearby({ lat, lon, radiusKm, date?, …filtres, sort, limit })` : `$geoNear` (distance en mètres), puis `$sort` et `$limit` | `GEO_NEAR_2DSPHERE` puis `IXSCAN` sur `origin_location_2dsphere` |
@@ -226,8 +226,8 @@ Cassandra (Q10) restent les siens.
 Essai sur un vrai MongoDB 8.2 et un vrai Redis 8.0 (conteneurs jetables, dix trajets) : bornes du jour de Paris (départ
 à 00:00 compris, 00:10 le lendemain exclu), trajets `deleted` et annulés exclus, « limoges », « BORDEAUX » et « saint
 etienne » trouvés, chaque filtre et chaque tri, liste vide, `$geoNear` à 10 km (un départ à 5 km trouvé, un à 80 km
-écarté même avec 100 km demandés), deuxième appel servi par le cache (TTL 60 s), `explain()` ci-dessus, migration de
-l'index par le script.
+écarté même avec 100 km demandés), deuxième appel servi par le cache (TTL 60 s), `explain()` ([Preuves `explain()`](#preuves-explain)),
+migration de l'index par le script.
 
 ## Reconstruire la copie
 
@@ -418,10 +418,88 @@ Exemple : deux trajets d'un même conducteur, dont une copie en retard d'un avis
   "rating": 4.8, "ratingCount": 37 }
 ```
 
-### Vérifier l'usage des index
+## Preuves `explain()`
 
-En root ou avec le compte de l'API, dans `mongosh` (base `MONGODB_DB`) : le plan gagnant doit contenir `IXSCAN` sur
-`departure_seats` (Q26) ou `driver_id` (Q28), jamais `COLLSCAN`.
+Issue #27. Une requête de recherche ou de statistiques qui lirait toute la collection (`COLLSCAN`) tiendrait sur les
+données de démo et s'effondrerait sur un vrai volume : chaque requête de ce fichier doit lire son index. Le script
+`scripts/explain-mongo.js` le vérifie sur une vraie base, **avec les requêtes du back telles quelles** : il appelle
+`tripSearchService` et `tripStatsService` (mêmes filtres, collation, tris, bornes du jour de Paris), mais chaque
+lecture renvoie `explain("executionStats")` au lieu des documents. Une requête modifiée dans un model est donc
+revérifiée sans rien recopier.
+
+```bash
+# Depuis scripts/, bases démarrées, collection créée et remplie (seed:trips, puis reindex:mongo -- --yes)
+npm run explain:mongo
+```
+
+- **Lecture seule**, avec le compte de l'API (`MONGODB_URI`, `MONGODB_DB` de `../.env`). Le cache Redis de Q11 est
+  laissé de côté : une réponse servie par le cache n'a pas de plan.
+- **Critères** : ceux du premier trajet `planned` à venir de la copie (son axe, son jour de Paris, son point de départ,
+  son conducteur). Q26 prend les 365 jours qui finissent avec ce jour : la période par défaut s'arrête à maintenant et
+  manquerait les trajets à venir. Aucun trajet à venir : le script s'arrête et demande de lancer `seed:trips`.
+- **Sortie** : pour chaque requête, `OK` ou `KO`, les étapes du plan gagnant (de la dernière à la lecture de l'index),
+  des entrées identiques comptées (`12 × (FETCH <- IXSCAN)`), les étapes d'agrégation qui suivent, les index lus, le
+  tri en mémoire (étape `SORT` du plan ou `$sort` après lui), et `nReturned`, `keysExamined`, `docsExamined`. Code de sortie 1 si une requête ne lit pas l'index attendu ou lit toute la collection.
+
+| Requête | Index attendu | Plan attendu |
+|---|---|---|
+| Q11, tri `departureTime` | `route_departure_price` | `IXSCAN` puis `FETCH` et `LIMIT`, **sans `SORT`** : l'index donne déjà l'ordre (villes égales, puis `departureTime`, puis `price`) |
+| Q11, tri `price` ou `rating` | `route_departure_price` | `IXSCAN`, puis `SORT` en mémoire : borné aux trajets d'un axe sur un jour et à 50 résultats, sans index de plus à entretenir |
+| Q12, autour d'un point | `origin_location_2dsphere` | `GEO_NEAR_2DSPHERE` : un `IXSCAN` de l'index par anneau autour du point, jusqu'au rayon ; puis `$sort` (qui absorbe `$limit`) sur les seuls trajets du rayon |
+| Q26, axes | `departure_seats` | `IXSCAN` sur la période, `status` vérifié au `FETCH`, `GROUP`, puis `$sort` des axes (qui absorbe `$limit`) et `$project` |
+| Q28, conducteur | `driver_id` | `IXSCAN` sur `driver.id`, `status` vérifié au `FETCH`, `GROUP`, puis `$project` |
+
+Sur MongoDB 8, le `$group` peut être exécuté par le moteur de requête (étape `GROUP` dans le plan) plutôt que comme
+étape d'agrégation : le script lit les deux formes. Un `KO` après un changement de model ou d'index : corriger avant de
+fusionner, et relancer `database/mongodb/trips-search.js` si l'index manque sur la base.
+
+### Sorties relevées
+
+Le 09/12/2026, sur la base de démo (`docker compose`, `seed:trips`) : MongoDB 8.2.12, 16 trajets dans la copie.
+
+```text
+MongoDB 8.2.12, trips_search: about 16 documents.
+Sample trip: Saint-Étienne -> Lyon, 2026-12-09T23:30:00.000Z.
+Q11 sort departureTime: OK (expected index: route_departure_price)
+  plan: LIMIT <- PROJECTION_SIMPLE <- FETCH <- IXSCAN
+  indexes read: route_departure_price; sort in memory: no
+  nReturned 2, keysExamined 2, docsExamined 2
+Q11 sort price: OK (expected index: route_departure_price)
+  plan: PROJECTION_SIMPLE <- SORT <- FETCH <- IXSCAN
+  indexes read: route_departure_price; sort in memory: yes
+  nReturned 2, keysExamined 2, docsExamined 2
+Q11 sort rating: OK (expected index: route_departure_price)
+  plan: PROJECTION_SIMPLE <- SORT <- FETCH <- IXSCAN
+  indexes read: route_departure_price; sort in memory: yes
+  nReturned 2, keysExamined 2, docsExamined 2
+Q12 nearby: OK (expected index: origin_location_2dsphere)
+  plan: FETCH <- GEO_NEAR_2DSPHERE <- 12 × (FETCH <- IXSCAN) | then $sort, $project
+  indexes read: origin_location_2dsphere; sort in memory: yes
+  nReturned 2, keysExamined 49, docsExamined 4
+Q26 route stats: OK (expected index: departure_seats)
+  plan: GROUP <- FETCH <- IXSCAN | then $sort, $project
+  indexes read: departure_seats; sort in memory: yes
+  nReturned 4, keysExamined 8, docsExamined 8
+Q28 driver stats: OK (expected index: driver_id)
+  plan: GROUP <- FETCH <- IXSCAN | then $project
+  indexes read: driver_id; sort in memory: no
+  nReturned 1, keysExamined 5, docsExamined 5
+```
+
+Ce qu'elles montrent :
+
+- **Aucun `COLLSCAN`** : chaque requête lit l'index prévu, et `docsExamined` ne dépasse jamais les documents que
+  l'index a désignés (8 pour Q26 sur 16 trajets, 5 pour Q28).
+- **Q11 trié par heure de départ** lit exactement ce qu'il renvoie (`keysExamined` = `nReturned` = 2) et ne trie pas
+  en mémoire. Triés par prix ou par note, les mêmes 2 trajets passent par un `SORT`, borné aux trajets de l'axe sur le
+  jour.
+- **Q12** examine 49 clés pour 4 documents lus : les clés d'un index `2dsphere` sont des cellules de la sphère, pas des
+  trajets ; seuls les trajets des cellules du rayon sont lus.
+- **Limite** : 16 trajets suffisent à prouver le plan choisi, pas les temps de réponse. Les chiffres grandiront avec
+  la base ; le plan reste le même tant que l'index existe. À relancer après l'import open data
+  ([database/open-data.md](../../database/open-data.md)) pour des chiffres sur 20 000 trajets passés (Q26, Q28).
+
+Pour regarder un plan à la main, en root ou avec le compte de l'API, dans `mongosh` (base `MONGODB_DB`) :
 
 ```js
 db.trips_search.explain("executionStats").aggregate([
@@ -429,6 +507,10 @@ db.trips_search.explain("executionStats").aggregate([
   { $group: { _id: { o: "$origin.city", d: "$destination.city" }, n: { $sum: 1 } } }
 ])
 ```
+
+La synchronisation avec Cassandra et la reconstruction de la copie, que ces requêtes supposent à jour, sont décrites
+plus haut : [Le consommateur trip-indexer](#le-consommateur-trip-indexer) et
+[Reconstruire la copie](#reconstruire-la-copie).
 
 ## Points ouverts
 
