@@ -93,6 +93,10 @@ cd backend && npm ci && npm start    # http://localhost:3000/api/health
 
 # 6. Frontend, dans un second terminal, depuis la racine du dépôt
 cd frontend && npm ci && npm run dev    # http://localhost:5173
+
+# 7. Facultatif : faire rouler le trajet de démo n° 1 (Limoges → Bordeaux) pour voir le suivi en direct,
+#    dans un troisième terminal, l'API lancée (compte conducteur : SIMULATOR_EMAIL et SIMULATOR_PASSWORD de .env)
+(cd scripts && npm run simulate:positions -- --trip d1000000-0000-4000-8000-000000000001)
 ```
 
 ### Les bases en local
