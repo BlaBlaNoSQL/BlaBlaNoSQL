@@ -2,6 +2,7 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import {
+    countReplayDays,
     createPositionHistoryModel,
     MAX_POSITIONS_PER_BATCH,
     MAX_REPLAY_DAYS,
@@ -113,7 +114,7 @@ describe("positionHistoryModel", () => {
             const point = { lat: 45, lon: 1, speed: 0, ts: "2026-12-18T10:00:00Z" };
 
             await assert.rejects(model.saveMany("42", [point]), /expects a uuid/);
-            await assert.rejects(model.saveMany(TRIP_ID, [{ ...point, ts: "yesterday" }]), /not a valid time/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...point, ts: "yesterday" }]), /time zone/);
             await assert.rejects(model.saveMany(TRIP_ID, [{ ...point, ts: 1_766_000_000_000 }]), /ISO 8601/);
             await assert.rejects(model.saveMany(TRIP_ID, point), /array/);
             await assert.rejects(
@@ -121,6 +122,48 @@ describe("positionHistoryModel", () => {
                 new RegExp(`at most ${MAX_POSITIONS_PER_BATCH}`),
             );
             assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("refuses a time without zone, which each instance would read in its own time zone", async () => {
+            const client = fakeClient();
+            const point = { lat: 45, lon: 1, speed: 0, ts: "2026-12-18T23:30:00" };
+
+            await assert.rejects(createPositionHistoryModel(() => client).saveMany(TRIP_ID, [point]), /time zone/);
+            assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("refuses a Date or an extended year: only ISO 8601 strings are accepted", async () => {
+            const client = fakeClient();
+            const model = createPositionHistoryModel(() => client);
+            const point = { lat: 45, lon: 1, speed: 0 };
+
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...point, ts: new Date("2026-12-18T10:00:00Z") }]), /ISO 8601/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...point, ts: "+275760-09-13T00:00:00Z" }]), /ISO 8601/);
+            assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("refuses a missing or out of range coordinate, or a negative speed, before any write", async () => {
+            const client = fakeClient();
+            const model = createPositionHistoryModel(() => client);
+            const ok = { lat: 45, lon: 1, speed: 80, ts: "2026-12-18T10:00:00Z" };
+
+            await assert.rejects(model.saveMany(TRIP_ID, [ok, { ts: ok.ts, lon: 1 }]), /lat must be/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...ok, lat: 90.5 }]), /lat must be/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...ok, lat: "45" }]), /lat must be/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...ok, lon: -180.1 }]), /lon must be/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...ok, lon: Number.NaN }]), /lon must be/);
+            await assert.rejects(model.saveMany(TRIP_ID, [{ ...ok, speed: -1 }]), /speed must be/);
+            assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("accepts the extreme coordinates and a zero speed", async () => {
+            const client = fakeClient();
+            await createPositionHistoryModel(() => client).saveMany(TRIP_ID, [
+                { lat: -90, lon: -180, speed: 0, ts: "2026-12-18T10:00:00Z" },
+                { lat: 90, lon: 180, speed: null, ts: "2026-12-18T10:00:05Z" },
+            ]);
+
+            assert.equal(client.execute.mock.callCount(), 2);
         });
 
         it("accepts a full batch", async () => {
@@ -238,9 +281,59 @@ describe("positionHistoryModel", () => {
 
             await assert.rejects(
                 model.findRange(TRIP_ID, "2026-12-01T12:00:00Z", "2026-12-08T00:00:00Z"),
-                new RegExp(`at most ${MAX_REPLAY_DAYS} days`),
+                new RegExp(`at most ${MAX_REPLAY_DAYS} UTC days`),
             );
             assert.equal(client.execute.mock.callCount(), MAX_REPLAY_DAYS);
+        });
+
+        it("refuses at once an enormous range, without listing its days nor reading", async () => {
+            const client = fakeClient();
+            const model = createPositionHistoryModel(() => client);
+            const started = process.hrtime.bigint();
+
+            await assert.rejects(
+                model.findRange(TRIP_ID, "0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z"),
+                /at most 7 UTC days/,
+            );
+            await assert.rejects(
+                model.findRange(TRIP_ID, "1970-01-01T00:00:00Z", "2100-01-01T00:00:00Z"),
+                /at most 7 UTC days/,
+            );
+
+            assert.ok(process.hrtime.bigint() - started < 50_000_000n, "refused in less than 50 ms");
+            assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("refuses a range shorter than 7 x 24 h that covers 8 UTC days", async () => {
+            const client = fakeClient();
+
+            await assert.rejects(
+                createPositionHistoryModel(() => client).findRange(TRIP_ID, "2026-12-01T12:00:00Z", "2026-12-08T00:00:00Z"),
+                /at most 7 UTC days/,
+            );
+            assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("refuses a bound without time zone", async () => {
+            const client = fakeClient();
+
+            await assert.rejects(
+                createPositionHistoryModel(() => client).findRange(TRIP_ID, "2026-12-18T17:00:00", "2026-12-18T18:00:00Z"),
+                /from must be an ISO 8601 date-time with a time zone/,
+            );
+            assert.equal(client.execute.mock.callCount(), 0);
+        });
+
+        it("replays a point stored without speed as speed null", async () => {
+            const client = fakeClient(rows({ ts: new Date("2026-12-18T17:42:05Z"), lat: 45, lon: 1, speed: null }));
+
+            const [point] = await createPositionHistoryModel(() => client).findRange(
+                TRIP_ID,
+                "2026-12-18T17:00:00Z",
+                "2026-12-18T18:00:00Z",
+            );
+
+            assert.deepEqual(point, { lat: 45, lon: 1, speed: null, ts: "2026-12-18T17:42:05.000Z" });
         });
 
         it("refuses a malformed trip id or time before any read", async () => {
@@ -248,7 +341,7 @@ describe("positionHistoryModel", () => {
             const model = createPositionHistoryModel(() => client);
 
             await assert.rejects(model.findRange("42", "2026-12-18T17:00:00Z", "2026-12-18T18:00:00Z"), /expects a uuid/);
-            await assert.rejects(model.findRange(TRIP_ID, "nope", "2026-12-18T18:00:00Z"), /from is not a valid time/);
+            await assert.rejects(model.findRange(TRIP_ID, "nope", "2026-12-18T18:00:00Z"), /from must be an ISO 8601/);
             await assert.rejects(model.findRange(TRIP_ID, "2026-12-18T17:00:00Z", undefined), /to must be/);
             assert.equal(client.execute.mock.callCount(), 0);
         });
@@ -261,5 +354,32 @@ describe("positionHistoryModel", () => {
                 /NoHostAvailable/,
             );
         });
+    });
+});
+
+describe("countReplayDays", () => {
+    it("counts the UTC days touched, not the 24 h periods", () => {
+        assert.equal(countReplayDays("2026-12-18T17:00:00Z", "2026-12-18T18:00:00Z"), 1);
+        assert.equal(countReplayDays("2026-12-18T23:00:00Z", "2026-12-19T00:00:00Z"), 2);
+        assert.equal(countReplayDays("2026-12-01T12:00:00Z", "2026-12-07T23:59:59Z"), 7);
+        assert.equal(countReplayDays("2026-12-01T12:00:00Z", "2026-12-08T00:00:00Z"), 8);
+    });
+
+    it("counts in UTC whatever the offset written in the bounds", () => {
+        assert.equal(countReplayDays("2026-12-19T00:30:00+01:00", "2026-12-18T23:45:00Z"), 1);
+    });
+
+    it("is 1 for a single instant and 0 when from is after to", () => {
+        assert.equal(countReplayDays("2026-12-18T17:42:05Z", "2026-12-18T17:42:05Z"), 1);
+        assert.equal(countReplayDays("2026-12-18T18:00:00Z", "2026-12-18T17:00:00Z"), 0);
+    });
+
+    it("counts an enormous range without listing it", () => {
+        assert.equal(countReplayDays("0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z"), 3_652_059);
+    });
+
+    it("refuses a bound that is not an ISO 8601 date-time with a time zone", () => {
+        assert.throws(() => countReplayDays("2026-12-18", "2026-12-18T18:00:00Z"), /from must be/);
+        assert.throws(() => countReplayDays("2026-12-18T17:00:00Z", "2026-12-18T18:00:00"), /to must be/);
     });
 });

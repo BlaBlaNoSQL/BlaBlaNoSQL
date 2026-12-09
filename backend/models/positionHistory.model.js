@@ -1,5 +1,6 @@
 import cassandra from "cassandra-driver";
 import { cassandraClient } from "../config/cassandra.js";
+import { isIsoDateTime } from "../utils/isIsoDateTime.js";
 import { isUuid } from "../utils/isUuid.js";
 
 const { consistencies, LocalDate, Uuid } = cassandra.types;
@@ -10,7 +11,10 @@ const AT_ONE = { prepare: true, consistency: consistencies.one };
 /** Most points accepted in one call to saveMany: bounds the writes in flight for one request. */
 export const MAX_POSITIONS_PER_BATCH = 100;
 
-/** Most UTC days one replay may cover (one query per day): the caller must refuse a longer range before calling. */
+/**
+ * Most UTC days one replay may cover (one query per day), counted by countReplayDays: the validation middleware refuses a
+ * longer range with 400 before calling, using that same function.
+ */
 export const MAX_REPLAY_DAYS = 7;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -22,21 +26,40 @@ const SELECT_RANGE =
 /** Partition day of a point: its UTC date, never the local one, so that every API instance picks the same partition. */
 const utcDay = (date) => LocalDate.fromString(date.toISOString().slice(0, 10));
 
-/** Parses an ISO 8601 time; a malformed one is a bug of the caller (validated upstream), hence a plain Error. */
+/**
+ * Parses a time that names one instant whatever the server's time zone (utils/isIsoDateTime.js): a local time would put
+ * the point in another partition on an instance in another zone. A malformed one is a bug of the caller (validated
+ * upstream), hence a plain Error.
+ */
 function toDate(value, name) {
-    if (typeof value !== "string" && !(value instanceof Date)) throw new Error(`${name} must be an ISO 8601 string`);
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) throw new Error(`${name} is not a valid time`);
-    return date;
+    if (!isIsoDateTime(value)) throw new Error(`${name} must be an ISO 8601 date-time with a time zone`);
+    return new Date(value);
 }
 
-/** First instant of each UTC day covered by [from, to], oldest first. */
-function daysCovered(from, to) {
-    const days = [];
-    for (let day = Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()); day <= to.getTime(); day += DAY_MS) {
-        days.push(new Date(day));
-    }
-    return days;
+/** Index of the UTC day of a time, counted from 1970-01-01 (negative before). */
+const dayIndex = (date) => Math.floor(date.getTime() / DAY_MS);
+
+/** Checks a point before any write: a missing coordinate would be stored empty and replayed as null. */
+function checkPoint({ lat, lon, speed }) {
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw new Error("lat must be a number between -90 and 90");
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw new Error("lon must be a number between -180 and 180");
+    if (speed != null && (!Number.isFinite(speed) || speed < 0)) throw new Error("speed must be a number >= 0 or absent");
+}
+
+/**
+ * Number of UTC days a replay from `from` to `to` covers, that is the number of queries it costs: 0 when `from` is
+ * after `to`. A range shorter than 7 x 24 h can cover 8 days (from noon to midnight a week later). Computed without
+ * listing the days, so that any range costs the same. Shared by findRange and the validation middleware of
+ * GET /trips/:id/positions, so that both apply the same rule.
+ * @param {string} from ISO 8601 date-time with a time zone
+ * @param {string} to ISO 8601 date-time with a time zone
+ * @returns {number}
+ * @throws {Error} when from or to is not such a date-time
+ */
+export function countReplayDays(from, to) {
+    const start = toDate(from, "from");
+    const end = toDate(to, "to");
+    return start > end ? 0 : dayIndex(end) - dayIndex(start) + 1;
 }
 
 function toPosition(row) {
@@ -46,8 +69,8 @@ function toPosition(row) {
 /**
  * Position history of the trips in Cassandra, table positions_by_trip (docs/bases/cassandra.md, Q20 and Q22). The live
  * position stays in Redis (position.model.js); this table is the reference kept for the replay.
- * Every trip id must be a uuid and every time valid: **each caller must check that before calling** (the validation
- * middleware answers 400). Anything else is a bug, reported by a plain Error before any read or write (logged 500).
+ * Every trip id must be a uuid, every time an ISO 8601 date-time with a time zone and every point within the bounds of
+ * the contract: **each caller must check that before calling** (the validation middleware answers 400). Anything else is a bug, reported by a plain Error before any read or write (logged 500).
  * Cassandra errors propagate unchanged (the service turns them into 503).
  * @param {() => import("cassandra-driver").Client | undefined} getClient Read at call time
  */
@@ -62,7 +85,7 @@ export function createPositionHistoryModel(getClient) {
          * BATCH would cost more than separate writes. When one write fails the call rejects: the caller sends the whole
          * batch again.
          * @param {string} tripId
-         * @param {{ lat: number, lon: number, speed?: number | null, ts: string }[]} positions `ts` in ISO 8601 UTC
+         * @param {{ lat: number, lon: number, speed?: number | null, ts: string }[]} positions `ts`: ISO 8601 date-time with a time zone
          * @returns {Promise<void>}
          */
         async saveMany(tripId, positions) {
@@ -72,34 +95,36 @@ export function createPositionHistoryModel(getClient) {
                 throw new Error(`saveMany accepts at most ${MAX_POSITIONS_PER_BATCH} positions`);
             }
             const id = Uuid.fromString(tripId);
-            const rows = positions.map(({ lat, lon, speed, ts }) => {
-                const time = toDate(ts, "ts");
-                return [id, utcDay(time), time, lat, lon, speed ?? null];
+            const rows = positions.map((point) => {
+                checkPoint(point);
+                const time = toDate(point.ts, "ts");
+                return [id, utcDay(time), time, point.lat, point.lon, point.speed ?? null];
             });
             await Promise.all(rows.map((params) => execute(INSERT_POSITION, params)));
         },
 
         /**
          * Q22: the points of a trip between `from` and `to`, both included, oldest first. One query per UTC day covered,
-         * each on a single partition and bounded on the clustering key ts; every page of a day is read.
+         * each on a single partition, bounded on the clustering key ts and read in its order; every page of a day is read.
          * @param {string} tripId
-         * @param {string} from ISO 8601
-         * @param {string} to ISO 8601
+         * @param {string} from ISO 8601 date-time with a time zone
+         * @param {string} to ISO 8601 date-time with a time zone
          * @returns {Promise<{ lat: number, lon: number, speed: number | null, ts: string }[]>} empty when no point lies in
          *   the range, or when `from` is after `to` (the caller answers 400 for the latter before calling)
-         * @throws {Error} when the range covers more than MAX_REPLAY_DAYS UTC days, without reading Cassandra
+         * @throws {Error} when the range covers more than MAX_REPLAY_DAYS UTC days (countReplayDays), before reading
+         *   Cassandra and before listing the days
          */
         async findRange(tripId, from, to) {
             if (!isUuid(tripId)) throw new Error("findRange expects a uuid");
-            const start = toDate(from, "from");
-            const end = toDate(to, "to");
-            if (start > end) return [];
-            const days = daysCovered(start, end);
-            if (days.length > MAX_REPLAY_DAYS) throw new Error(`findRange covers at most ${MAX_REPLAY_DAYS} days`);
+            const dayCount = countReplayDays(from, to);
+            if (dayCount > MAX_REPLAY_DAYS) throw new Error(`findRange covers at most ${MAX_REPLAY_DAYS} UTC days`);
+            const start = new Date(from);
+            const end = new Date(to);
 
             const id = Uuid.fromString(tripId);
             const positions = [];
-            for (const day of days) {
+            for (let i = 0; i < dayCount; i += 1) {
+                const day = new Date((dayIndex(start) + i) * DAY_MS);
                 const result = await execute(SELECT_RANGE, [id, utcDay(day), start, end]);
                 for await (const row of result) positions.push(toPosition(row));
             }
