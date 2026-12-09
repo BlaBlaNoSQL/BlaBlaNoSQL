@@ -28,7 +28,9 @@ function searchDocument(row, driverName) {
 
 /**
  * Same conditional write as the trip-indexer consumer for trip.created and trip.updated (docs/bases/mongodb.md, "Le
- * consommateur trip-indexer"; backend/models/tripSearch.model.js): the copy is replaced only when it is not newer and
+ * consommateur trip-indexer"): a copy of liveNotNewerThan and replaceKeepingNewerRating of
+ * backend/models/tripSearch.model.js, to change with them (importing the backend model would bring backend/config and
+ * its dependencies into scripts/). The copy is replaced only when it is not newer and
  * not deleted, created when missing; otherwise the upsert fails on the duplicate _id and the copy stays. The driver
  * rating of the copy is kept when it counts more reviews of the same driver, since Cassandra does not hold it. Values
  * go through $literal, so that a text starting with `$` is never read as a field path.
@@ -86,6 +88,20 @@ export function createMongoReindexer({ client, collection, now = () => new Date(
     }
 
     /**
+     * One unordered bulkWrite of conditionalReplace. Returns the errors of the documents refused, by index in `docs`
+     * (none when all were written). Any other failure (connection, write concern) is thrown and stops the rebuild.
+     */
+    async function writeErrors(docs) {
+        try {
+            await collection.bulkWrite(docs.map(conditionalReplace), { ordered: false });
+            return [];
+        } catch (err) {
+            if (err?.name !== "MongoBulkWriteError" || err.writeConcernError || !err.writeErrors) throw err;
+            return [err.writeErrors].flat();
+        }
+    }
+
+    /**
      * Writes one page. A copy newer than the row, or deleted, is kept (read before a write of the consumer). A trip
      * refused (driver without a first name, document refused by the validation) is reported and the others are still
      * written (ordered: false). Any other failure stops the rebuild.
@@ -102,31 +118,34 @@ export function createMongoReindexer({ client, collection, now = () => new Date(
         }
         if (documents.length === 0) return { written: [], kept: [], rejected };
 
-        try {
-            await collection.bulkWrite(documents.map(conditionalReplace), { ordered: false });
-            return { written: documents.map((doc) => doc._id), kept: [], rejected };
-        } catch (err) {
-            if (err?.name !== "MongoBulkWriteError" || err.writeConcernError || !err.writeErrors) throw err;
-            const kept = new Set();
-            const failed = new Set();
-            for (const writeError of [err.writeErrors].flat()) {
-                if (writeError.code === DUPLICATE_KEY) {
-                    kept.add(writeError.index);
-                    continue;
-                }
-                failed.add(writeError.index);
-                rejected.push({
-                    tripId: documents[writeError.index]._id,
-                    reason: `MongoDB error ${writeError.code}: ${writeError.errmsg}`,
-                });
-            }
-            const ids = (keep) => documents.filter((_, i) => keep(i)).map((doc) => doc._id);
-            return {
-                written: ids((i) => !failed.has(i) && !kept.has(i)),
-                kept: ids((i) => kept.has(i)),
-                rejected,
-            };
+        const failed = new Set();
+        const refuse = (doc, writeError) => {
+            failed.add(doc);
+            rejected.push({ tripId: doc._id, reason: `MongoDB error ${writeError.code}: ${writeError.errmsg}` });
+        };
+        const duplicates = [];
+        for (const writeError of await writeErrors(documents)) {
+            const doc = documents[writeError.index];
+            if (writeError.code === DUPLICATE_KEY) duplicates.push(doc);
+            else refuse(doc, writeError);
         }
+        // A duplicate key has two causes: the copy is newer or deleted, or the consumer inserted the same new trip at
+        // the same time. One more try tells them apart, as replaceTrip does: the copy now exists and the filter
+        // compares the versions. Only a second duplicate key means a copy to keep.
+        const kept = new Set();
+        if (duplicates.length > 0) {
+            for (const writeError of await writeErrors(duplicates)) {
+                const doc = duplicates[writeError.index];
+                if (writeError.code === DUPLICATE_KEY) kept.add(doc);
+                else refuse(doc, writeError);
+            }
+        }
+        const ids = (docs) => docs.map((doc) => doc._id);
+        return {
+            written: ids(documents.filter((doc) => !failed.has(doc) && !kept.has(doc))),
+            kept: ids([...kept]),
+            rejected,
+        };
     }
 
     return {

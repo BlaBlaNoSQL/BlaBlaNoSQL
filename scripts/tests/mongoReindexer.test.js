@@ -131,26 +131,72 @@ describe("mongoReindexer", () => {
         assert.deepEqual(operation.updateOne.filter.version, { $not: { $gt: 0 } });
     });
 
-    it("keeps a newer or deleted copy (duplicate key), and never removes it", async () => {
+    it("keeps a copy still refused on a second try (newer or deleted), and never removes it", async () => {
         const client = fakeClient([[storedRow(first), storedRow(second), storedRow(third)]], allNames);
+        const answers = [
+            [
+                { index: 0, code: 11000, errmsg: "E11000 duplicate key error" },
+                { index: 2, code: 121, errmsg: "Document failed validation" },
+            ],
+            [{ index: 0, code: 11000, errmsg: "E11000 duplicate key error" }],
+        ];
         const collection = fakeCollection({
             bulkWrite: async () => {
-                throw bulkWriteError([
-                    { index: 0, code: 11000, errmsg: "E11000 duplicate key error" },
-                    { index: 2, code: 121, errmsg: "Document failed validation" },
-                ]);
+                throw bulkWriteError(answers.shift());
             },
         });
 
         const summary = await reindexer(client, collection).reindex();
 
-        assert.equal(summary.written, 1);
-        assert.equal(summary.kept, 1);
+        assert.equal(collection.bulkWrite.mock.callCount(), 2);
+        // the second try sends only the trip refused for a duplicate key
+        assert.deepEqual(
+            writtenDocuments(collection).map((doc) => doc._id),
+            [first.trip_id, second.trip_id, third.trip_id, first.trip_id],
+        );
+        assert.deepEqual([summary.written, summary.kept], [1, 1]);
         assert.deepEqual(
             summary.rejected.map((r) => r.tripId),
             [third.trip_id],
         );
         assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, removal([second.trip_id, first.trip_id]));
+    });
+
+    it("counts as written a trip whose duplicate key came from the consumer inserting it at the same time", async () => {
+        const client = fakeClient([[storedRow(first), storedRow(second)]], allNames);
+        let call = 0;
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                call += 1;
+                if (call === 1) throw bulkWriteError([{ index: 1, code: 11000, errmsg: "E11000 duplicate key error" }]);
+            },
+        });
+
+        const summary = await reindexer(client, collection).reindex();
+
+        assert.equal(collection.bulkWrite.mock.callCount(), 2);
+        assert.deepEqual([summary.written, summary.kept, summary.rejected.length], [2, 0, 0]);
+        assert.deepEqual(collection.deleteMany.mock.calls[0].arguments, removal([first.trip_id, second.trip_id]));
+    });
+
+    it("reports a trip refused on the second try for another reason", async () => {
+        const client = fakeClient([[storedRow(first)]], allNames);
+        const answers = [
+            [{ index: 0, code: 11000, errmsg: "E11000 duplicate key error" }],
+            [{ index: 0, code: 121, errmsg: "Document failed validation" }],
+        ];
+        const collection = fakeCollection({
+            bulkWrite: async () => {
+                throw bulkWriteError(answers.shift());
+            },
+        });
+
+        const summary = await reindexer(client, collection).reindex();
+
+        assert.deepEqual([summary.written, summary.kept], [0, 0]);
+        assert.deepEqual(summary.rejected, [
+            { tripId: first.trip_id, reason: "MongoDB error 121: Document failed validation" },
+        ]);
     });
 
     it("reads the whole trips table page by page, in LOCAL_QUORUM, with prepared statements", async () => {
