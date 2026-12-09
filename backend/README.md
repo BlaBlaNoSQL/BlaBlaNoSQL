@@ -17,6 +17,7 @@ signalée (`cassandra: connection failed (...)`) sans empêcher l'API de démarr
 
 | Script                 | Rôle                                   |
 | ---------------------- | -------------------------------------- |
+| `npm run indexer`      | Consommateur `trip-indexer` (ci-dessous) |
 | `npm test`             | Tests (`node:test`), sans vraie base   |
 | `npm run lint`         | ESLint                                 |
 | `npm run format:check` | Vérifie le formatage Prettier          |
@@ -35,6 +36,13 @@ Chaque client est créé dans `config/` à partir de `.env`, avec les **comptes 
 
 Une variable absente est signalée au démarrage comme une base arrêtée :
 `cassandra: connection failed (missing environment variable CASSANDRA_USER (see .env.example))`.
+
+### Consommateur trip-indexer
+
+Processus à lancer à côté de l'API (`npm run indexer`, même `.env`) : il lit les événements du Stream Redis
+`events:trips` et tient à jour la copie MongoDB `trips_search` qui sert la recherche. Sans lui, les trajets publiés
+n'arrivent pas dans MongoDB. Fonctionnement, ordre des événements et reprise après panne :
+[../docs/bases/mongodb.md](../docs/bases/mongodb.md#le-consommateur-trip-indexer).
 
 ### Authentification
 
@@ -62,6 +70,7 @@ backend/
 ├── middlewares/      JWT, contrôle des rôles, validation, gestion d'erreurs
 ├── models/           Requêtes par table / collection (trip.model.js : données factices en attendant Cassandra)
 ├── utils/            AppError
+├── workers/          Processus à part de l'API : tripIndexer.js (consommateur trip-indexer)
 └── tests/            Tests de l'API, en miroir des dossiers
 ```
 
