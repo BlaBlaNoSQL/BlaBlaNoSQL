@@ -26,14 +26,17 @@ export function cityKey(city) {
 }
 
 function normalizeCity(city) {
-    return city
-        .trim()
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/\p{Diacritic}/gu, "")
-        .replace(/[œæßøłđðþı]/g, (letter) => SPELT_OUT[letter])
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
+    return (
+        city
+            .trim()
+            .toLowerCase()
+            // NFKD also splits typographic ligatures ("ﬁ") and turns full-width letters ("Ｐ") into plain ones
+            .normalize("NFKD")
+            .replace(/\p{Diacritic}/gu, "")
+            .replace(/[œæßøłđðþı]/g, (letter) => SPELT_OUT[letter])
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "")
+    );
 }
 
 /** Year, month, day, hour and minute of an instant, read on the Paris clock. */
@@ -69,8 +72,8 @@ export function parisDay(date) {
  * @param {string} day "YYYY-MM-DD"
  * @param {string} time "HH:MM", Paris time
  * @returns {Date}
- * @throws {RangeError} for a time that does not exist in Paris (between 02:00 and 03:00 on the last Sunday of March),
- *   rather than moving it by an hour without a word
+ * @throws {RangeError} for a date or a time that does not exist ("2027-02-30", "25:00", "10:60") or that Paris skips
+ *   (between 02:00 and 03:00 on the last Sunday of March), rather than moving it without a word
  */
 export function parisTime(day, time) {
     const [year, month, date] = day.split("-").map(Number);
@@ -82,9 +85,11 @@ export function parisTime(day, time) {
         const seen = parisParts(new Date(instant));
         instant += wanted - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
     }
+    // Compared with the values typed, not with `wanted`: Date.UTC would already have rolled "02-30" over to March
     const seen = parisParts(new Date(instant));
-    if (Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute) !== wanted) {
-        throw new RangeError(`${day} ${time} does not exist in Paris (daylight saving time change)`);
+    const typed = [year, month, date, hour, minute];
+    if ([seen.year, seen.month, seen.day, seen.hour, seen.minute].some((part, i) => part !== typed[i])) {
+        throw new RangeError(`${day} ${time} is not a date and time that exists in Paris`);
     }
     return new Date(instant);
 }
