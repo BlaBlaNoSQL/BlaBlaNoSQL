@@ -6,26 +6,34 @@
 
 const PARIS = "Europe/Paris";
 
+/** Latin letters that have no Unicode decomposition: spelt out, or they would be lost with the other symbols. */
+const SPELT_OUT = { œ: "oe", æ: "ae", ß: "ss", ø: "o", ł: "l", đ: "d", ð: "d", þ: "th", ı: "i" };
+
 /**
- * Normalized city name, partition key of trips_by_route_date: trimmed, lowercase, accents removed, then every run of
- * characters other than letters and digits replaced by one hyphen, ligatures spelt out ("Saint-Étienne" and " saint  etienne" give
- * "saint-etienne").
+ * Normalized city name, partition key of trips_by_route_date: trimmed, lowercase, accents removed, letters without
+ * decomposition spelt out ("Œ" gives "oe", "ß" gives "ss"), then every run of characters other than letters and digits
+ * replaced by one hyphen ("Saint-Étienne" and " saint  etienne" give "saint-etienne"). Letters of other scripts
+ * (Greek, Cyrillic…) are not transliterated: they are dropped like symbols.
  * @param {string} city Display name
  * @returns {string}
+ * @throws {RangeError} when nothing is left (no Latin letter nor digit): a partition key is never empty. The API
+ *   validates the city before calling it (400).
  */
 export function cityKey(city) {
-    return (
-        city
-            .trim()
-            .toLowerCase()
-            .normalize("NFD")
-            .replace(/\p{Diacritic}/gu, "")
-            // Ligatures have no decomposition: without this, "Œuilly" would lose its first letter
-            .replace(/œ/g, "oe")
-            .replace(/æ/g, "ae")
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-|-$/g, "")
-    );
+    const key = normalizeCity(city);
+    if (!key) throw new RangeError(`no letter nor digit to build a city key from ${JSON.stringify(city)}`);
+    return key;
+}
+
+function normalizeCity(city) {
+    return city
+        .trim()
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/\p{Diacritic}/gu, "")
+        .replace(/[œæßøłđðþı]/g, (letter) => SPELT_OUT[letter])
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
 }
 
 /** Year, month, day, hour and minute of an instant, read on the Paris clock. */
@@ -56,9 +64,13 @@ export function parisDay(date) {
 
 /**
  * Instant of a wall-clock time in Paris, whatever the daylight saving time.
+ * A time that happens twice (between 02:00 and 03:00 on the last Sunday of October) gives the second one, in winter
+ * time.
  * @param {string} day "YYYY-MM-DD"
  * @param {string} time "HH:MM", Paris time
  * @returns {Date}
+ * @throws {RangeError} for a time that does not exist in Paris (between 02:00 and 03:00 on the last Sunday of March),
+ *   rather than moving it by an hour without a word
  */
 export function parisTime(day, time) {
     const [year, month, date] = day.split("-").map(Number);
@@ -69,6 +81,10 @@ export function parisTime(day, time) {
     for (let i = 0; i < 2; i += 1) {
         const seen = parisParts(new Date(instant));
         instant += wanted - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
+    }
+    const seen = parisParts(new Date(instant));
+    if (Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute) !== wanted) {
+        throw new RangeError(`${day} ${time} does not exist in Paris (daylight saving time change)`);
     }
     return new Date(instant);
 }
