@@ -155,6 +155,19 @@ Pour un appel à l'API :
   jusqu'à 60 s) et relit la position courante.
 - Limite connue : l'API ferme le flux à l'expiration du jeton (15 minutes), et le front ne le renouvelle pas encore.
   La reconnexion reçoit alors 401 et déconnecte la personne en plein suivi.
+- Tant que l'API ne passe pas un trajet à `in_progress` ni à `done`, le suivi déduit le statut d'un trajet `planned`
+  de ses positions (`withInferredStatus`, `src/tripStatus.js`) : « en route » s'il a une position courante (moins de 10 min, l'API l'efface
+  ensuite) ou des positions reçues en direct ; « terminé » (rejeu, pas de flux) s'il n'a que l'historique, qui ne donne pas
+  `progress` ; inchangé s'il n'a aucune position. `in_progress`, `done` et `cancelled` ne changent pas.
+- Limites connues de cette déduction, qui ne vaut que pour le suivi :
+  - une fois l'heure de départ passée, `isOver` range le trajet dans « Passés » de « Mes trajets » (« Terminé », « Revoir
+    le parcours ») alors que le suivi dit « En route » ;
+  - la notation n'est proposée que pour un trajet `done`, et rien ne passe un trajet à `done` non plus ;
+  - « terminé » pour un trajet `planned` qui n'a que l'historique est déduit de l'absence de position récente (10 min), pas
+    confirmé : un trajet arrêté en cours de route apparaît donc « Terminé » à 100 %. C'est un argument de plus pour que l'API
+    passe le trajet à `done`.
+- Demande au pôle API : implémenter le changement de statut (`PUT /trips/:id` est au contrat) ou un passage automatique,
+  de `planned` à `in_progress` **et** de `in_progress` à `done` ([api-rest.md](../docs/api/api-rest.md)).
 - Aucun texte venu de l'API n'est passé en chaîne à Leaflet (`bindTooltip`, `bindPopup`, `L.divIcon` l'écrivent avec
   `innerHTML`) : on lui donne un nœud dont le texte est posé par `textContent`.
 - La carte du suivi utilise [Leaflet](https://leafletjs.com) (seule dépendance ajoutée en v0.4 : légère, sans clé d'API,

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import * as positionsService from "../services/positions.service.js";
 import * as tripsService from "../services/trips.service.js";
+import { withInferredStatus } from "../tripStatus.js";
 import { useApiData } from "./useApiData.js";
 import { useAuth } from "./useAuth.js";
 import { useLogoutOnExpiredSession } from "./useLogoutOnExpiredSession.js";
@@ -9,6 +10,7 @@ import { useLogoutOnExpiredSession } from "./useLogoutOnExpiredSession.js";
  * @typedef {object} Tracking
  * @property {import("../services/trips.service.js").Trip} trip
  * @property {import("../services/positions.service.js").Position[]} positions Oldest first
+ * @property {boolean} hasCurrentPosition The API still had a current position (a point less than 10 minutes old)
  */
 
 /** Errors after which reconnecting would not help: the session, the rights or the trip itself. */
@@ -42,7 +44,7 @@ async function loadTracking(token, tripId, signal) {
         positionsService.getPositionHistory(token, tripId, { signal }),
         positionsService.getCurrentPosition(token, tripId, { signal }),
     ]);
-    return { trip, positions: addPositions(history, current ? [current] : []) };
+    return { trip, positions: addPositions(history, current ? [current] : []), hasCurrentPosition: Boolean(current) };
 }
 
 /**
@@ -85,9 +87,17 @@ export function useTripTracking(tripId) {
 
     const positions = initial.data ? addPositions(initial.data.positions, live.positions) : [];
     const lastProgress = positions.findLast((position) => position.progress !== null)?.progress ?? 0;
+    const trip = initial.data
+        ? withInferredStatus(initial.data.trip, {
+              hasPositions: positions.length > 0,
+              hasCurrentPosition: initial.data.hasCurrentPosition,
+              // Only matters after a refresh() once the current position has expired (live positions stay in state)
+              hasLivePositions: live.positions.length > 0,
+          })
+        : null;
     const shouldFollow =
         initial.status === "success" &&
-        initial.data.trip.status === "in_progress" &&
+        trip.status === "in_progress" &&
         lastProgress < 1 &&
         !live.hasArrived &&
         !live.error;
@@ -156,15 +166,17 @@ export function useTripTracking(tripId) {
 
     useLogoutOnExpiredSession(live.error);
 
-    const trip = initial.data?.trip ?? null;
     const hasArrived = live.hasArrived || lastProgress >= 1;
+    const finalTrip = trip && hasArrived && trip.status === "in_progress" ? { ...trip, status: "done" } : trip;
+    // The history has no `progress`: a finished trip with positions but no known progress is shown complete
+    const isFinished = finalTrip?.status === "done" && positions.length > 0;
     return {
         status: initial.status,
         error: initial.error,
         refresh: initial.refresh,
-        trip: trip && hasArrived && trip.status === "in_progress" ? { ...trip, status: "done" } : trip,
+        trip: finalTrip,
         positions,
-        progress: lastProgress,
+        progress: isFinished && lastProgress === 0 ? 1 : lastProgress,
         connection: shouldFollow ? (live.connection ?? "connecting") : live.error ? "failed" : "closed",
         liveError: live.error,
     };

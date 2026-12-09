@@ -254,6 +254,10 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   affichent les coordonnées et la vitesse ;
 - `GET /positions` : le front lit la première page et trie par `ts` ; `progress` n'y figure pas, il vient de `current` et
   du flux.
+- Rien ne passe encore un trajet à `in_progress` ni à `done` : `PUT /trips/:id` (champ `status`) est au contrat mais
+  pas implémentée, et aucun passage automatique n'est prévu. À décider avec le pôle API, pour `planned → in_progress`
+  **et** `in_progress → done`. En attendant, le suivi du front déduit le statut d'un trajet `planned` de ses positions :
+  règle et limites dans [frontend/README.md](../../frontend/README.md), section « Règles ».
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 

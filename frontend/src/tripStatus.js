@@ -29,3 +29,28 @@ export function describeTripStatus(trip) {
     if (isOver(trip)) return { label: "Terminé", tone: "neutral" };
     return { label: "Pas encore parti", tone: "neutral" };
 }
+
+/**
+ * What the positions say about a trip, for the tracking only.
+ * @typedef {object} PositionEvidence
+ * @property {boolean} hasPositions The trip has at least one position, in its history or live
+ * @property {boolean} hasCurrentPosition The API gave a current position: a point less than 10 minutes old (it erases it after)
+ * @property {boolean} hasLivePositions Positions arrived from the stream while the page was open
+ */
+
+/**
+ * The API never moves a trip to "in_progress" yet (no PUT /trips/:id), so for the tracking a "planned" trip is read from its
+ * positions. The history has no `progress` and the API erases the current position 10 minutes after the last point: only a
+ * current or a live position proves the trip is on the road now.
+ * - no position at all: unchanged (not left yet, nothing to follow);
+ * - a current position, or positions received live: "in_progress";
+ * - only history: the trip is over, "done" (replay, no stream).
+ * "in_progress", "done" and "cancelled" are the API's word and never change.
+ * @param {import("./services/trips.service.js").Trip} trip
+ * @param {PositionEvidence} evidence
+ * @returns {import("./services/trips.service.js").Trip} The trip, with the status its positions say when it is "planned"
+ */
+export function withInferredStatus(trip, { hasPositions, hasCurrentPosition, hasLivePositions }) {
+    if (trip.status !== "planned" || !hasPositions) return trip;
+    return { ...trip, status: hasCurrentPosition || hasLivePositions ? "in_progress" : "done" };
+}
