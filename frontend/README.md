@@ -153,6 +153,11 @@ Pour un appel à l'API :
   [api-rest.md](../docs/api/api-rest.md) et [jwt.md](../docs/securite/jwt.md#flux-en-direct-sse)). Le flux est découpé par `services/sse.js` ; en cas de
   coupure, le front se reconnecte après le délai `retry` du serveur (1 s au moins, doublé à chaque échec de suite
   jusqu'à 60 s) et relit la position courante.
+- Avant le départ (trajet `planned`, aucune position), le front n'ouvre pas le flux (l'API limite à 5 flux ouverts par
+  personne) : il lit `GET /trips/:id/positions/current` toutes les 10 s, une requête à la fois, et pas quand l'onglet est
+  caché (appel immédiat au retour). À la première position, la page passe à « En route » et ouvre le flux. Pas
+  de position (404 `POSITION_NOT_FOUND`) est le cas normal, sans erreur. 401, 403 et 404 du trajet arrêtent
+  l'interrogation ; les autres erreurs (429, 503, réseau) la relancent à 10 s.
 - Limite connue : l'API ferme le flux à l'expiration du jeton (15 minutes), et le front ne le renouvelle pas encore.
   La reconnexion reçoit alors 401 et déconnecte la personne en plein suivi.
 - Tant que l'API ne passe pas un trajet à `in_progress` ni à `done`, le suivi déduit le statut d'un trajet `planned`
