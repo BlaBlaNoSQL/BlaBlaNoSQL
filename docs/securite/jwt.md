@@ -135,11 +135,11 @@ Points où ce document s'appuie sur des décisions à reporter dans d'autres fic
 | Fichier                                                            | À faire                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `backend/app.js` (CORS) et `frontend/src/services/apiClient.js`    | `credentials: true` côté CORS avec origine explicite (fait dans `app.js`) ; `credentials: "include"` côté front (fait pour la connexion et la déconnexion)                                                              |
-| `docs/bases/cassandra.md` | Préciser qu'un changement de rôle n'est pas prévu en v0.x (le statut du compte est ajouté, dans `users_by_email`) |
-| `decisions.md` | Ajouter les décisions du 2 décembre : refresh de 7 jours avec rotation, cookie `httpOnly`, `GET /trips/live` en admin, `GET /stats/routes` en connecté |
 
 ## Limites connues
 
 - Pas de double authentification (2FA).
 - Un attaquant qui change d'IP contourne le compteur par IP ; le compteur par e-mail limite ce contournement mais permet de bloquer temporairement la connexion à l'adresse d'un autre.
 - Révocation dépendante de Redis : si Redis est vidé, les jetons révoqués redeviennent valides jusqu'à leur expiration (15 minutes pour un access token).
+- Un flux SSE ouvert n'est pas revérifié : une réservation annulée ou un jeton révoqué pendant le flux ne le coupe qu'à l'expiration du jeton (15 minutes au plus).
+- La limite de 5 flux par personne est comptée dans le processus de l'API : avec plusieurs instances, elle s'applique par instance.
