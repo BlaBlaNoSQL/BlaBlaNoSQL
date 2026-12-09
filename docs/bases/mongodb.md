@@ -75,11 +75,16 @@ par `updateOne({ _id }, { $set: … })` **sans** `upsert` ; un *upsert* qui cré
 | Nom | Clés | Requête servie |
 |---|---|---|
 | `origin_location_2dsphere` | `{ "origin.location": "2dsphere" }` | Q12 : départs autour d'un point (`$geoNear`) |
-| `route_departure_price` | `{ "origin.city": 1, "destination.city": 1, "departureTime": 1, "price": 1 }` | Q11 : recherche par axe et date, filtre et tri sur le prix |
+| `route_departure_price` | `{ "origin.city": 1, "destination.city": 1, "departureTime": 1, "price": 1 }`, collation `{ locale: "fr", strength: 1, alternate: "shifted" }` | Q11 : recherche par axe et date, filtre et tri sur le prix |
 | `departure_seats` | `{ "departureTime": 1, "seatsLeft": 1 }` | Trajets avec des places libres sur une période ; Q26 (`$match` sur la période) |
 | `driver_id` | `{ "driver.id": 1 }` | Mise à jour de la note dans tous les trajets d'un conducteur (`review.created`) |
 
 Plus l'index `_id_` créé par MongoDB, qui sert les *upserts* par `trip_id`.
+
+**Collation de `route_departure_price`** (issue #20) : les villes sont comparées en français sans tenir compte de la
+casse, des accents, des espaces ni de la ponctuation. « saint etienne » trouve donc « Saint-Étienne », comme la clé
+`cityKey` des tables Cassandra. Une requête n'utilise cet index pour les villes **que si elle porte la même
+collation** (`CITY_COLLATION`, `backend/models/tripSearchQuery.model.js`) : sans elle, MongoDB lit toute la collection.
 
 ## Créer ou mettre à jour la collection
 
@@ -98,8 +103,9 @@ docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNA
   la collection. Code de sortie 0 si tout passe, 1 sinon.
 - Changer la validation ne revérifie pas les documents déjà présents : ils ne sont contrôlés qu'à leur prochaine
   modification. Après un changement de validation, reconstruire la copie ([ci-dessous](#reconstruire-la-copie)).
-- Changer les clés d'un index existant : le script échoue (même nom, clés différentes). Supprimer d'abord l'ancien
-  (`db.trips_search.dropIndex("<nom>")` en root), puis relancer le script.
+- Changer les clés ou la collation d'un index existant : le script supprime l'ancien index du même nom, puis le recrée
+  (message `Index <nom> dropped`). Pendant ce temps, la requête qu'il sert est plus lente. Sur une base créée avant
+  l'issue #20, relancer le script ajoute ainsi la collation de `route_departure_price`.
 
 ## Le consommateur trip-indexer
 
@@ -171,6 +177,48 @@ npm run indexer
     reconstruction ;
   - un consommateur qui change de nom (autre machine) laisse ses entrées en attente à l'ancien nom : elles se
     voient dans `XPENDING` et se reprennent avec `XAUTOCLAIM`, que le consommateur ne fait pas encore.
+
+## La recherche (Q11, Q12)
+
+Issue #20. Code : `backend/services/tripSearch.service.js` (règles, cache, forme des résultats),
+`backend/models/tripSearchQuery.model.js` (requêtes MongoDB), `backend/models/searchCache.model.js` (cache Redis) et
+`backend/utils/withMongo.js` (MongoDB injoignable : 503). Le pôle API branche ce service sur `GET /trips/search` et
+`GET /trips/nearby` ([api-rest.md](../api/api-rest.md)) : les routes, la validation des paramètres et le repli sur
+Cassandra (Q10) restent les siens.
+
+| Requête | Appel | Index (`explain()`) |
+|---|---|---|
+| Q11, recherche par axe | `tripSearchService.search({ from, to, date, …filtres, sort, limit })` : `find` avec la collation des villes | `IXSCAN` sur `route_departure_price` ; tri `departureTime` donné par l'index (pas de `SORT`), tri `price` ou `rating` en mémoire après l'index |
+| Q12, départs autour d'un point | `tripSearchService.nearby({ lat, lon, radiusKm, date?, …filtres, sort, limit })` : `$geoNear` (distance en mètres), puis `$sort` et `$limit` | `GEO_NEAR_2DSPHERE` puis `IXSCAN` sur `origin_location_2dsphere` |
+
+- **Filtres** (communs aux deux) : `priceMax` (`price ≤`), `seatsMin` (`seatsLeft ≥`), `minRating` (`driver.rating ≥` :
+  un conducteur sans avis, note `null`, n'y passe jamais), `pets`, `smoking`, `luggage` (égalité dans `options` : un
+  trajet sans l'option n'y passe pas). Chacun est construit champ par champ depuis une valeur déjà validée, jamais un
+  objet de la requête.
+- **Trajets renvoyés** : `status: "planned"` seulement (ni `deleted`, ni annulé), départ dans le jour demandé **à
+  l'heure de Paris** (de minuit inclus à minuit le lendemain exclu, heure d'été comprise), jamais déjà parti : la plage
+  commence à maintenant si le jour est aujourd'hui. Sans `date` (Q12 seulement), tous les départs à venir. Un trajet
+  complet (`seatsLeft` à 0) est renvoyé, sauf avec `seatsMin`, comme la recherche de repli.
+- **Tri** : `departureTime` (par défaut, à égalité par prix), `price` ou `rating` (meilleure note d'abord, sans avis à
+  la fin), à égalité par heure de départ puis `_id`. **Rayon** de Q12 : 10 km par défaut, borné à 50 km
+  (`NEARBY_RADIUS_KM_DEFAULT`, `NEARBY_RADIUS_KM_MAX`). **Limite** : 50 résultats au plus (`SEARCH_LIMIT_MAX`), bornée
+  entre 1 et 50 par le service. La pagination elle-même (page ou curseur) reste à décider ([AGENTS.md](../../AGENTS.md),
+  §7).
+- **Résultats** : forme du contrat (`origin` et `destination` en `{ city, lat, lon }`, `departureTime` en texte ISO,
+  `driver` avec `name`, `rating`, `ratingCount`, `options` avec `null` pour une option absente) ; Q12 ajoute
+  `distanceKm` (deux décimales). `version` et `updatedAt` ne sortent jamais.
+- **Cache** : seul Q11 est mis en cache, 60 s, sous `search:<hash>` ([redis.md](redis.md)). Le deuxième appel identique
+  est servi par Redis sans lire MongoDB. Q12 ne l'est pas : une même position revient rarement. Pendant ces 60 s, un
+  résultat peut montrer une place déjà prise ou un trajet parti depuis : la réservation (Q13) revérifie tout dans
+  Cassandra. Redis en panne ou lent (500 ms) : la recherche se fait sans cache, l'incident est journalisé, jamais de
+  503 pour le cache seul.
+- **MongoDB injoignable** : 503 (`withMongo`). Une autre erreur (requête cassée) reste une 500 visible.
+
+Essai sur un vrai MongoDB 8.2 et un vrai Redis 8.0 (conteneurs jetables, dix trajets) : bornes du jour de Paris (départ
+à 00:00 compris, 00:10 le lendemain exclu), trajets `deleted` et annulés exclus, « limoges », « BORDEAUX » et « saint
+etienne » trouvés, chaque filtre et chaque tri, liste vide, `$geoNear` à 10 km (un départ à 5 km trouvé, un à 80 km
+écarté même avec 100 km demandés), deuxième appel servi par le cache (TTL 60 s), `explain()` ci-dessus, migration de
+l'index par le script.
 
 ## Reconstruire la copie
 
