@@ -214,9 +214,10 @@ En plus du model factice des trajets, `models/` contient :
 `listByUser({ userId, limit, cursor })`. `controllers/booking.controller.js` et `routes/booking.routes.js` les
 exposent : `POST /trips/:id/bookings`, `DELETE /bookings/:id` et `GET /users/me/bookings`.
 
-Deux utilitaires servent aux models et aux services : `utils/writeThenPublish.js` fait l'écriture Cassandra puis publie
+Deux utilitaires partagés : `utils/writeThenPublish.js` fait l'écriture Cassandra puis publie
 l'événement qui la décrit (à utiliser pour toute écriture de trajet, de réservation ou d'avis), et `utils/isUuid.js`
-vérifie le format UUID d'un identifiant (partagé par les models et le futur middleware de validation des ids).
+vérifie le format UUID d'un identifiant (models et middlewares de validation des ids,
+comme `middlewares/validateBooking.js`).
 
 `services/position.service.js` calcule la progression d'un trajet le long de son itinéraire (`buildRoute`,
 `computeProgress`, `distanceMeters`) : voir « Pour le pôle API » dans [requetes.md](../bases/requetes.md). Le client

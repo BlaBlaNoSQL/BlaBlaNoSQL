@@ -68,15 +68,7 @@ contraire.
 **Version du trajet.** `trips.version` vaut 1 à la publication (Q6) et **chaque transaction légère sur `trips`** (Q8,
 étape 2 de Q13 et sa compensation, étape 4 de Q14) écrit `version = v + 1` et ajoute `AND version = ?` (la valeur `v`
 lue) à sa condition. Refusée parce que la version a changé : relire et recommencer, comme quand `seats_left` a changé,
-**5 essais au plus**, puis 503 (toute écriture sur le trajet relance les autres). **Rendre des places** (étape 4 de Q14,
-compensation de Q13) fait **20 essais au plus**, avec une courte pause aléatoire entre deux : un refus veut seulement
-dire qu'une autre écriture est passée, et abandonner perdrait les places pour de bon (la ligne du passager est déjà
-`cancelled`) ; après le dernier, l'API journalise la réservation, le trajet et le nombre de places à rendre à la main,
-puis répond 503. Si le dernier essai a dépassé son délai, les places ont pu être rendues : le journal le dit, et il faut
-relire `seats_left` avant de corriger. Après chaque écriture de `seats_left` appliquée, l'API met à jour ses copies
-(`trips_by_driver`, `trips_by_route_date`, écritures simples, échec journalisé sans faire échouer la requête), avec les
-clés lues pour cette même version : si le trajet a changé entre la lecture et l'écriture, les copies ne sont pas
-touchées (Q8 a pu déplacer le trajet, et une écriture simple recréerait une copie sous ses anciennes clés). Une réservation peut donc aussi être
+**5 essais au plus**, puis 503 (toute écriture sur le trajet relance les autres). Une réservation peut donc aussi être
 réessayée après une modification du trajet (prix changé, par exemple), plus seulement après une autre réservation.
 Les versions d'un trajet suivent l'ordre de ses écritures, et un événement de version `v` décrit l'état du trajet après
 l'écriture `v` : le consommateur **ignore une version strictement plus petite** que celle de sa copie et **applique une
@@ -87,6 +79,17 @@ Un trajet écrit avant cette colonne a `version` à `null`. Le 0 ne sert qu'à c
 1) : la condition reçoit la valeur lue, `IF version = null`. Mettre 0 dans la condition la ferait refuser à chaque
 nouvel essai, sans fin. Une version vide ne veut pas dire que la ligne est absente : l'absence se lit sur `origin_key`
 ou `seats_left`.
+
+**Rendre des places** (étape 4 de Q14, compensation de Q13) fait **20 essais au plus**, avec une courte pause aléatoire
+entre deux : un refus veut seulement dire qu'une autre écriture est passée, et abandonner perdrait les places pour de
+bon (la ligne du passager est déjà `cancelled`). Après le dernier, l'API journalise la réservation, le trajet et le
+nombre de places à rendre à la main, puis répond 503. Si le dernier essai a dépassé son délai, les places ont pu être
+rendues : le journal le dit, et il faut relire `seats_left` avant de corriger.
+
+**Copies de `seats_left`.** Après chaque écriture de `seats_left` appliquée, l'API met à jour `trips_by_driver` et
+`trips_by_route_date` (écritures simples ; un échec est journalisé sans faire échouer la requête), avec les clés lues
+pour cette même version. Si le trajet a changé entre la lecture et l'écriture, les copies ne sont pas touchées : Q8 a pu
+déplacer le trajet, et une écriture simple recréerait une copie sous ses anciennes clés.
 
 **Événements quand aucune version n'est écrite.** L'événement qui suit une transaction légère sur `trips` porte la
 version qu'elle a écrite. Quand une étape n'écrit pas `trips` (annulation rejouée, trajet supprimé entre-temps), l'API
