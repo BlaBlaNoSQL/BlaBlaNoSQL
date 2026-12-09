@@ -307,9 +307,10 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   `trips`.
 - **Copies et Q8 rapprochées** : les transactions légères sur `trips` passent dans l'ordre, mais pas les `BATCH` des
   copies. Deux modifications à quelques millisecondes, dont au moins une change la ville ou l'heure, peuvent laisser
-  l'ancienne ligne dans une copie (un `BATCH` en retard la réécrit après qu'un autre l'a supprimée) : le trajet
-  apparaît alors deux fois. Même traitement que l'écart sur `seats_left` : accepté (Q7 fait foi), corrigé par le script
-  de réindexation ; plus tard, `BATCH … USING TIMESTAMP` tiré d'une version gardée dans `trips`.
+  l'ancienne ligne dans une copie (un `BATCH` en retard la réécrit après qu'un autre l'a supprimée) : le trajet apparaît
+  alors deux fois. De même, une modification suivie d'une suppression peut laisser dans les copies un trajet supprimé,
+  qui mène à une 404. Même traitement que l'écart sur `seats_left` : accepté (Q7 fait foi), corrigé par le script de
+  réindexation ; plus tard, `BATCH … USING TIMESTAMP` tiré d'une version gardée dans `trips`.
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 

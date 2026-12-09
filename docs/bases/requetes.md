@@ -88,7 +88,8 @@ Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
 
 1. `UPDATE bookings_by_trip SET status = 'cancelled' … IF status = 'pending' AND booking_id = ?`. Non appliquée parce
    que la ligne est `confirmed` : l'étape 4 est passée malgré l'erreur, la réservation est faite, réponse 201 sans rien
-   défaire.
+   défaire. Issue inconnue (délai dépassé) : relire la ligne en `SERIAL` ; `cancelled` avec notre `booking_id` veut
+   dire que la transaction est passée, continuer aux étapes 2 et 3 ; `pending` : la renvoyer.
 2. Seulement si l'étape 1 de la compensation est appliquée : rendre les places comme à l'étape 4 de Q14
    (`IF seats_left = ?` seul, **sans** condition sur `status` : le trajet a pu démarrer ou être annulé entre-temps).
 3. Si l'étape 3 était passée : `UPDATE bookings SET status = 'cancelled' … IF status = 'confirmed'`, puis
@@ -102,8 +103,10 @@ Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
    'confirmed'`. Non appliquée (déjà annulée) : continuer quand même à l'étape 3, pour terminer une annulation
    interrompue par un arrêt de l'API.
 3. **Libérer la ligne du passager** : `UPDATE bookings_by_trip SET status = 'cancelled' WHERE trip_id = ? AND user_id = ?
-   IF status = 'confirmed' AND booking_id = ?`. Non appliquée : les places ont déjà été rendues ; faire quand même
-   l'étape 5 (écriture simple, idempotente), qu'un arrêt de l'API a pu sauter, puis réponse 204.
+   IF status = 'confirmed' AND booking_id = ?`. Non appliquée : la ligne est déjà `cancelled` (places déjà rendues), ou
+   encore `pending` parce que Q13 n'a pas fini (ses places seront rendues par le nettoyage des « Limites connues ») ;
+   dans les deux cas, faire quand même l'étape 5 (écriture simple, idempotente), qu'un arrêt de l'API a pu sauter, puis
+   réponse 204.
 4. **Rendre les places**, seulement si l'étape 3 a été appliquée : `UPDATE trips SET seats_left = ? IF seats_left = ?`,
    avec la valeur lue plus `seats` ; nouvel essai si la valeur a changé. Trajet supprimé entre-temps (ligne absente) :
    étape passée **sans nouvel essai**, il n'y a plus de places à rendre.
@@ -114,15 +117,18 @@ arrêt, ne les rendent qu'une fois.
 
 **Limites connues** (à traiter si le temps le permet) :
 
-- API arrêtée pendant Q13 : la ligne de l'étape 1 reste `pending`, et le passager reçoit 409 s'il réserve à nouveau ;
-  si l'étape 2 était passée, les places restent prises. Piste : reprendre une ligne `pending` plus ancienne qu'une
-  minute dont le `booking_id` n'a pas de ligne dans `bookings`, en rendant ses places.
+- API arrêtée pendant Q13, ou 503 après les trois envois de l'étape 3 : la ligne de l'étape 1 reste `pending`, et le
+  passager reçoit 409 s'il réserve à nouveau ; si l'étape 2 était passée, les places restent prises. Piste : un
+  nettoyage des lignes `pending` plus anciennes qu'une minute, selon la ligne `bookings` de leur `booking_id` :
+  `confirmed` (le `BATCH` de l'étape 3 est passé), terminer l'étape 4 ; absente ou `cancelled` (passager qui a annulé
+  entre-temps), repasser la ligne en `cancelled` (`IF status = 'pending' AND booking_id = ?`) et, si c'est appliqué,
+  rendre ses places.
 - API arrêtée entre les étapes 3 et 4 de Q14 : la réservation est annulée mais ses places ne sont pas rendues.
-- Q8, deux modifications du même trajet à quelques millisecondes : les transactions légères passent dans l'ordre, mais
-  pas les `BATCH` des copies, qui sont des écritures simples. Les copies peuvent alors garder l'ancienne ville en plus
-  de la nouvelle. Accepté, comme l'écart des copies de `seats_left` ([cassandra.md](cassandra.md)) : les copies ne
-  servent qu'à l'affichage, Q7 fait foi. Correction possible plus tard : `BATCH … USING TIMESTAMP` tiré d'une version
-  gardée dans `trips`.
+- Q8, deux modifications du même trajet à quelques millisecondes, ou une modification suivie d'une suppression : les
+  transactions légères passent dans l'ordre, mais pas les `BATCH` des copies, qui sont des écritures simples. Les copies
+  peuvent alors garder l'ancienne ville en plus de la nouvelle, ou un trajet supprimé qui mène à une 404. Accepté, comme
+  l'écart des copies de `seats_left` ([cassandra.md](cassandra.md)) : les copies ne servent qu'à l'affichage, Q7 fait
+  foi. Correction possible plus tard : `BATCH … USING TIMESTAMP` tiré d'une version gardée dans `trips`.
 
 ## Évaluations et géolocalisation (v0.4)
 
