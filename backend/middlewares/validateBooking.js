@@ -1,6 +1,6 @@
 import { AppError } from "../utils/AppError.js";
+import { isUuid } from "../utils/isUuid.js";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const MAX_CURSOR_LENGTH = 512;
@@ -15,7 +15,7 @@ const CURSOR_PATTERN = /^[0-9a-f]+$/i;
 export function validateCreateBooking(req, res, next) {
     const details = [];
 
-    if (typeof req.params?.id !== "string" || !UUID_PATTERN.test(req.params.id)) {
+    if (!isUuid(req.params?.id)) {
         details.push({ field: "id", message: "Invalid trip id" });
     }
 
@@ -30,6 +30,17 @@ export function validateCreateBooking(req, res, next) {
     }
 
     req.body = { seats };
+    next();
+}
+
+/**
+ * Validates path parameter `:id` (booking UUID) of `DELETE /api/bookings/:id`.
+ * @type {import("express").RequestHandler}
+ */
+export function validateCancelBooking(req, res, next) {
+    if (!isUuid(req.params?.id)) {
+        throw AppError.validation("Invalid booking id", [{ field: "id", message: "Invalid booking id" }]);
+    }
     next();
 }
 

@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createBookingController } from "../../controllers/booking.controller.js";
 import { errorHandler } from "../../middlewares/errorHandler.js";
-import { createBookingRoutes, createUserBookingRoutes } from "../../routes/booking.routes.js";
+import { createBookingByIdRoutes, createBookingRoutes, createUserBookingRoutes } from "../../routes/booking.routes.js";
 import { AppError } from "../../utils/AppError.js";
 
 const TRIP_ID = "11111111-1111-4111-8111-111111111111";
 const USER_ID = "33333333-3333-4333-8333-333333333333";
+const BOOKING_ID = "44444444-4444-4444-8444-444444444444";
+const OTHERS_BOOKING = "55555555-5555-4555-8555-555555555555";
+const cancelled = [];
 
 describe("POST /api/trips/:id/bookings", () => {
     let server;
@@ -22,7 +25,7 @@ describe("POST /api/trips/:id/bookings", () => {
         };
 
         const fakeService = {
-            async reserve({ tripId, userId, seats }) {
+            async book({ tripId, userId, seats }) {
                 return {
                     id: "44444444-4444-4444-8444-444444444444",
                     tripId,
@@ -31,6 +34,10 @@ describe("POST /api/trips/:id/bookings", () => {
                     status: "confirmed",
                     createdAt: "2026-12-09T14:00:00.000Z",
                 };
+            },
+            async cancel({ bookingId, userId }) {
+                cancelled.push({ bookingId, userId });
+                if (bookingId === OTHERS_BOOKING) throw AppError.forbidden("This booking is not yours");
             },
             async listByUser({ userId, limit, cursor }) {
                 return {
@@ -55,6 +62,7 @@ describe("POST /api/trips/:id/bookings", () => {
         testApp.use(express.json());
         testApp.use("/api/trips", createBookingRoutes({ controller, auth: fakeAuth }));
         testApp.use("/api/users", createUserBookingRoutes({ controller, auth: fakeAuth }));
+        testApp.use("/api/bookings", createBookingByIdRoutes({ controller, auth: fakeAuth }));
         testApp.use(errorHandler);
 
         server = testApp.listen(0);
@@ -144,5 +152,39 @@ describe("POST /api/trips/:id/bookings", () => {
         const body = await res.json();
         assert.equal(body.error.code, "VALIDATION_ERROR");
         assert.equal(body.error.details.length, 2);
+    });
+
+    it("DELETE /api/bookings/:id returns 401 when unauthenticated", async () => {
+        const res = await fetch(`${baseUrl}/api/bookings/${BOOKING_ID}`, { method: "DELETE" });
+        assert.equal(res.status, 401);
+    });
+
+    it("DELETE /api/bookings/:id returns 204 and cancels as the authenticated user", async () => {
+        cancelled.length = 0;
+        const res = await fetch(`${baseUrl}/api/bookings/${BOOKING_ID}`, {
+            method: "DELETE",
+            headers: { Authorization: "Bearer fake" },
+        });
+        assert.equal(res.status, 204);
+        assert.deepEqual(cancelled, [{ bookingId: BOOKING_ID, userId: USER_ID }]);
+    });
+
+    it("DELETE /api/bookings/:id returns 400 for an invalid id, without calling the service", async () => {
+        cancelled.length = 0;
+        const res = await fetch(`${baseUrl}/api/bookings/not-a-uuid`, {
+            method: "DELETE",
+            headers: { Authorization: "Bearer fake" },
+        });
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).error.code, "VALIDATION_ERROR");
+        assert.equal(cancelled.length, 0);
+    });
+
+    it("DELETE /api/bookings/:id returns 403 for someone else's booking", async () => {
+        const res = await fetch(`${baseUrl}/api/bookings/${OTHERS_BOOKING}`, {
+            method: "DELETE",
+            headers: { Authorization: "Bearer fake" },
+        });
+        assert.equal(res.status, 403);
     });
 });

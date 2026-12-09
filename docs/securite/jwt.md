@@ -64,7 +64,7 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 | `DELETE /trips/:id`                                        | conducteur, admin    | `isOwner` (sauf admin)                                                                                             |
 | `GET /users/me/trips`                                      | conducteur           |                                                                                                                    |
 | `POST /trips/:id/bookings`                                 | passager, conducteur | Pas son propre trajet ; places restantes                                                                           |
-| `DELETE /bookings/:id`                                     | Connecté             | `isOwner`                                                                                                          |
+| `DELETE /bookings/:id`                                     | Connecté             | `isOwner`, vérifié par le service (404 puis 403)                                                                   |
 | `GET /users/me/bookings`                                   | Connecté             |                                                                                                                    |
 | `GET /trips/:id/bookings`                                  | conducteur           | `isOwner` du trajet ; renvoie nom et places réservées, pas l'e-mail. Pas d'accès admin (conforme au contrat d'API) |
 | `POST /trips/:id/reviews`                                  | Connecté             | Participant au trajet, une seule fois, jamais sur soi-même                                                         |
