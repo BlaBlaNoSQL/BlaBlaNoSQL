@@ -47,15 +47,15 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | --- | --------------------------------------- | ------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
 | Q6  | Publier un trajet                       | `POST /trips`                  | Cassandra `trips` + `trips_by_route_date` + `trips_by_driver`        | `BATCH` logué, puis événement `trip.created`                  | `LOCAL_QUORUM` |
 | Q7  | Détail d'un trajet                      | `GET /trips/:id`               | Cassandra `trips`                                                    | Partition `trip_id`                                           | `LOCAL_QUORUM` |
-| Q8  | Modifier ou supprimer un trajet         | `PUT`, `DELETE /trips/:id`     | Les trois tables de Q6                                               | Lecture Q7 (propriétaire, anciennes clés), `BATCH` logué, événement `trip.updated` ou `trip.deleted` ; départ ou arrivée changé : itinéraire redemandé et `trip_routes` réécrite (Q27) | `LOCAL_QUORUM` |
+| Q8  | Modifier ou supprimer un trajet         | `PUT`, `DELETE /trips/:id`     | Les trois tables de Q6                                               | Lecture Q7 (propriétaire, anciennes clés) ; une transaction légère sur `trips` (`IF EXISTS`, ou `IF seats_left = ? AND seats_total = ?` si le nombre de places change ; `DELETE … IF EXISTS` pour supprimer ; 404 si le trajet n'existe plus), puis `BATCH` logué sur les deux copies seulement ([cassandra.md](cassandra.md), « Écritures ») ; événement `trip.updated` ou `trip.deleted` ; départ ou arrivée changé : itinéraire redemandé et `trip_routes` réécrite (Q27) | `SERIAL` + `LOCAL_QUORUM` |
 | Q9  | Mes trajets publiés                     | `GET /users/me/trips`          | Cassandra `trips_by_driver`                                          | Partition `driver_id`, tri `departure_time DESC`, paginé      | `LOCAL_QUORUM` |
-| Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_city, destination_city, day)`, tri `departure_time` | `LOCAL_ONE`    |
+| Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_key, destination_key, day)` : villes normalisées, jour à l'heure de Paris ([cassandra.md](cassandra.md)) ; tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
 | Q12 | Départs autour d'un point               | `GET /trips/nearby`            | MongoDB `trips_search`                                               | `$geoNear` sur l'index `2dsphere` de `origin.location`        | lecture sur le primaire |
-| Q13 | Réserver une place, une seule fois par passager | `POST /trips/:id/bookings` | Cassandra `bookings_by_trip`, `trips`, puis `bookings` + `bookings_by_user` | Trois transactions légères puis un `BATCH` : détail sous ce tableau ; événement `booking.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
-| Q14 | Annuler une réservation, une seule fois | `DELETE /bookings/:id`         | Cassandra `bookings`, `trips`, `bookings_by_trip`, `bookings_by_user` | Annulation par transaction légère **avant** de rendre la place : détail sous ce tableau ; événement `booking.cancelled` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q13 | Réserver une place, une seule fois par passager | `POST /trips/:id/bookings` | Cassandra `bookings_by_trip`, `trips`, puis `bookings` + `bookings_by_user` | Trois transactions légères puis un `BATCH` : détail sous ce tableau ; événement `booking.created` | `SERIAL` + `LOCAL_QUORUM` |
+| Q14 | Annuler une réservation, une seule fois | `DELETE /bookings/:id`         | Cassandra `bookings`, `trips`, `bookings_by_trip`, `bookings_by_user` | Annulation par transaction légère **avant** de rendre la place : détail sous ce tableau ; événement `booking.cancelled` | `SERIAL` + `LOCAL_QUORUM` |
 | Q15 | Mes réservations                        | `GET /users/me/bookings`       | Cassandra `bookings_by_user`                                         | Partition `user_id`, tri `created_at DESC`, paginé            | `LOCAL_QUORUM` |
-| Q16 | Passagers d'un trajet                   | `GET /trips/:id/bookings`      | Cassandra `bookings_by_trip`                                         | Partition `trip_id`, lignes `confirmed` seulement             | `LOCAL_QUORUM` |
+| Q16 | Passagers d'un trajet                   | `GET /trips/:id/bookings`      | Cassandra `bookings_by_trip`                                         | Partition `trip_id` entière ; l'API ne garde que les lignes `confirmed` (`status` n'est pas dans la clé) | `LOCAL_QUORUM` |
 
 ### Réserver et annuler, étape par étape
 
@@ -64,17 +64,19 @@ compter qu'une fois est donc une transaction légère ; une étape non appliqué
 
 **Q13, réserver** :
 
-1. **Réclamer la ligne du passager** : `INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, status, …)
-   VALUES (…, 'pending', …) IF NOT EXISTS`. Non appliquée : si la ligne existante est `cancelled`, la reprendre avec
-   `UPDATE … SET status = 'pending', booking_id = ? IF status = 'cancelled'` ; sinon le passager a déjà réservé : 409.
-2. **Prendre la place** : `UPDATE trips SET seats_left = ? IF seats_left = ?`, nouvel essai si la valeur a changé.
-   Plus de place : défaire l'étape 1 (`UPDATE bookings_by_trip SET status = 'cancelled' … IF status = 'pending'`), puis
-   409.
+1. **Réclamer la ligne du passager** : `INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, seats, first_name,
+   last_name, status, …) VALUES (…, 'pending', …) IF NOT EXISTS`. Non appliquée : si la ligne existante est
+   `cancelled`, la reprendre avec `UPDATE … SET status = 'pending', booking_id = ?, seats = ? IF status = 'cancelled'` ;
+   sinon le passager a déjà réservé : 409.
+2. **Prendre les places** : `UPDATE trips SET seats_left = ? IF seats_left = ? AND status = 'planned'`, avec la valeur
+   lue moins `seats` ; nouvel essai si `seats_left` a changé. Moins de `seats` places restantes, ou trajet qui n'est plus
+   `planned` (annulé, en cours, terminé, supprimé) : défaire l'étape 1 (`UPDATE bookings_by_trip SET status =
+   'cancelled' … IF status = 'pending'`), puis 409.
 3. **Écrire la réservation** : `BATCH` logué sur `bookings` (`status = 'confirmed'`) et `bookings_by_user`.
 4. **Confirmer** : `UPDATE bookings_by_trip SET status = 'confirmed' … IF status = 'pending'`, puis événement
    `booking.created`.
 
-Si l'étape 3 ou 4 échoue : rendre la place (transaction légère de l'étape 2) et repasser la ligne de l'étape 1 en
+Si l'étape 3 ou 4 échoue : rendre les places (transaction légère de l'étape 2) et repasser la ligne de l'étape 1 en
 `cancelled`, avant de répondre une erreur.
 
 **Q14, annuler** :
@@ -83,36 +85,37 @@ Si l'étape 3 ou 4 échoue : rendre la place (transaction légère de l'étape 2
    pas).
 2. **Annuler** : `UPDATE bookings SET status = 'cancelled' WHERE booking_id = ? IF status = 'confirmed'`. Non
    appliquée : déjà annulée, aucune place n'est rendue (réponse 204, l'annulation est idempotente).
-3. **Rendre la place** : `UPDATE trips SET seats_left = ? IF seats_left = ?`, nouvel essai si la valeur a changé.
+3. **Rendre les places** : `UPDATE trips SET seats_left = ? IF seats_left = ?`, avec la valeur lue plus `seats` ;
+   nouvel essai si la valeur a changé. Trajet supprimé entre-temps (ligne absente) : étape passée **sans nouvel essai**,
+   il n'y a plus de places à rendre.
 4. Passer `bookings_by_trip` en `cancelled` (`IF status = 'confirmed'`), mettre à jour `bookings_by_user`, puis
    événement `booking.cancelled`.
 
-Seule l'étape 2 décide si une place est rendue : deux annulations simultanées ne rendent qu'une place.
+Seule l'étape 2 décide si des places sont rendues : deux annulations simultanées ne les rendent qu'une fois.
 
 ## Évaluations et géolocalisation (v0.4)
 
 | #   | Besoin                                       | Route                              | Base et structure                                         | Accès                                                         | Cohérence      |
 | --- | -------------------------------------------- | ---------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
-| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Q16 pour la participation ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** ; événement `review.created` | `LOCAL_SERIAL` + `LOCAL_QUORUM` |
+| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Q16 pour la participation ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** ; événement `review.created` | `SERIAL` + `LOCAL_QUORUM` |
 | Q18 | Avis reçus par un utilisateur                | `GET /users/:id/reviews`           | Cassandra `reviews_by_user`                               | Partition `target_user_id`, tri `created_at DESC`, paginé     | `LOCAL_ONE`    |
 | Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id` ; moyenne = somme / nombre, à la lecture   | `LOCAL_ONE`    |
 | Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; progression calculée le long de l'itinéraire (Q27) ; puis un script Redis en un aller-retour, ignoré si une position plus récente est déjà enregistrée ([redis.md](redis.md)) | `ONE`          |
 | Q21 | Position actuelle                            | `GET /trips/:id/positions/current` | Redis `{trip:<id>}:pos`                                   | `HGETALL` ; si la clé a expiré : dernière ligne de Q22        | —              |
 | Q22 | Historique des positions (rejeu)             | `GET /trips/:id/positions`         | Cassandra `positions_by_trip`                             | Partition `(trip_id, day)`, plage sur `ts` (`from`, `to`) ; une requête par jour couvert | `ONE`          |
 | Q23 | Progression du trajet                        | `GET /trips/:id/progress`          | Redis `{trip:<id>}:pos`                                   | `HGET … progress`, calculée à l'écriture (Q20)                | —              |
-| Q24 | Suivi en direct                              | méthode à décider (AGENTS.md §7)   | Redis, canal `trip:<id>`                                  | `SUBSCRIBE` côté API, si le suivi par flux est retenu         | —              |
+| Q24 | Suivi en direct                              | `GET /trips/:id/positions/stream`  | Redis, canal `trip:<id>`                                  | `positionModel.subscribe` sur la connexion d'abonnement partagée, un écouteur par client (Server-Sent Events) ; méthode encore à confirmer ([AGENTS.md](../../AGENTS.md) §7) | —              |
 | Q25 | Véhicules en circulation autour d'un point   | `GET /trips/live`                  | Redis `trips:live`                                        | `GEOSEARCH … BYRADIUS` ; les trajets muets depuis 10 min sont retirés chaque minute (`purgeStale`) | —              |
 | Q26 | Statistiques : axes demandés, prix moyen, remplissage | `GET /stats/routes` | MongoDB `trips_search`                                    | Pipeline d'agrégation (`$match` indexé, `$group`)             | secondaire possible |
 | Q27 | Itinéraire d'un trajet                       | interne (Q6, Q20)                  | Cassandra `trip_routes`                                   | Écrit une fois à la publication (Q6) ; lu à la première position reçue, puis gardé en mémoire par l'API jusqu'à la fin du trajet | `LOCAL_QUORUM` |
 
 ## Ce que cette liste change pour les tables
 
-À valider par les responsables de la base principale, puis à reporter dans [cassandra.md](cassandra.md) avant d'être codé :
+À valider par les responsables de la base principale, puis à reporter dans [cassandra.md](cassandra.md) avant d'être codé.
+`bookings` et `bookings_by_trip` y sont depuis la #70 (tables des trajets et des réservations) ; restent :
 
 | Table proposée     | Clé de partition | Clustering                 | Pourquoi                                                                                              |
 | ------------------ | ---------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `bookings`         | `booking_id`     |                            | Q14 : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il faudrait parcourir les partitions. Colonne `status` (`confirmed`, `cancelled`), changée seulement par transaction légère |
-| `bookings_by_trip` | `trip_id`        | `user_id`                  | Déjà dans `cassandra.md`, à compléter : `booking_id` et `status` (`pending`, `confirmed`, `cancelled`). Une ligne par passager et par trajet : Q13 empêche ainsi une double réservation avec `IF NOT EXISTS` |
 | `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
 | `user_rating`      | `user_id`        |                            | Q19 : compteurs `rating_sum` et `rating_count`, incrémentés sans lecture préalable                    |
 | `trip_routes`      | `trip_id`        |                            | Q27 : itinéraire routier du trajet, `points` (`frozen<list<frozen<tuple<double, double>>>>`, latitude puis longitude : écrit une fois, lu d'un bloc), `distance_m`, `source` (service qui l'a calculé), `created_at`. Une seule ligne par trajet : écrite à la publication (Q6), réécrite si Q8 change le départ ou l'arrivée ; écrite avec `IF NOT EXISTS` quand elle est demandée à la première position, pour qu'un seul appel l'emporte |
@@ -133,7 +136,8 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
   `GET /trips/nearby`, `GET /trips/live` et `GET /stats/routes`.
 - Toutes ces requêtes passent par les **comptes applicatifs** de `.env`, jamais par les comptes d'administration
   ([securite.md](securite.md)).
-- Q24 dépend du choix « Suivi de position » ([AGENTS.md](../../AGENTS.md) §7) : interrogation régulière (Q21 suffit) ou flux.
+- Q24 : le flux est codé (`backend/controllers/positionStream.controller.js`), sa route sera montée avec `authenticate`
+  et le contrôle « participant ». Le choix « Suivi de position » reste à écrire ([AGENTS.md](../../AGENTS.md) §7).
 - **Progression (Q20, Q27)** : elle se mesure le long de l'itinéraire routier, pas à vol d'oiseau. À la publication
   (Q6), l'API demande cet itinéraire à un service de routage (OSRM, sans clé, avec `overview=simplified` pour garder
   quelques centaines de points) et l'écrit dans `trip_routes`. Pendant le trajet, elle le lit une fois, le prépare
@@ -148,4 +152,5 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
 - **Positions (Q20, Q25)** : `positionModel.save` renvoie `false` quand la position est plus ancienne que celle déjà
   enregistrée ; elle est alors ignorée côté Redis (elle reste dans `positions_by_trip`). L'API appelle
   `positionModel.purgeStale()` chaque minute, pour retirer de la carte les trajets qui n'envoient plus rien.
-- Q13 suppose la transaction légère pour les places restantes, encore à trancher ([AGENTS.md](../../AGENTS.md) §7).
+- **Places restantes** : transaction légère sur `trips.seats_left`, décidée le 04/12/2026 ([decisions.md](../decisions.md)).
+  Après sa création, toute écriture sur `trips` est une transaction légère ([cassandra.md](cassandra.md), « Écritures »).
