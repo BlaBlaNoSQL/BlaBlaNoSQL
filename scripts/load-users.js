@@ -284,6 +284,8 @@ async function setUp({ admin, seeder, userCount, options, now }) {
     const marker = await readMarker();
     const announced = { trips: Math.max(marker.trips, options.trips), users: Math.max(marker.users, userCount) };
     await redisClient.set(MARKER_KEY, JSON.stringify(announced));
+    // Kept unless the sweep says it removed everything: a read failing inside it throws before the answer comes back
+    keepMarker = true;
     const swept = await sweepOldRows({ admin, seeder, userCount, options, marker });
     if (swept.removed > 0) process.stderr.write(`Removed ${swept.removed} trip(s) or user(s) left by an interrupted run.\n`);
     // What could not be removed stays announced: the next run has to try again
@@ -301,7 +303,6 @@ async function setUp({ admin, seeder, userCount, options, now }) {
 }
 
 async function tearDown({ admin, seeder, options, userCount }) {
-    await purgeSearchCache();
     const tripIds = [...Array.from({ length: options.trips }, (_, i) => loadTripId(i + 1)), RACE_TRIP_ID];
     const failures = [];
     // The seeder removes the bookings of a trip, its copies and its MongoDB document; one trip at a time
@@ -318,8 +319,15 @@ async function tearDown({ admin, seeder, options, userCount }) {
     if (failures.length > 0) {
         process.stderr.write(`load-users: clean-up incomplete (${failures.length} failure(s)): ${shortMessage(failures[0])}\n`);
     }
+    // After the deletions, and apart: Redis down must not skip them nor stop the connections from closing
+    await purgeSearchCache().catch((err) =>
+        process.stderr.write(`load-users: search cache not purged: ${shortMessage(err)}\n`),
+    );
     // The marker goes only when nothing is left behind, here or by the sweep of the start
-    if (failures.length === 0 && !keepMarker) await redisClient.del(MARKER_KEY);
+    if (failures.length === 0 && !keepMarker)
+        await redisClient
+            .del(MARKER_KEY)
+            .catch((err) => process.stderr.write(`load-users: marker not removed: ${shortMessage(err)}\n`));
     return failures.length > 0;
 }
 
