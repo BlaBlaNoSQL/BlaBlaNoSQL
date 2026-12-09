@@ -350,6 +350,66 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
+### Historique des positions (`positions_by_trip`)
+
+Table de la v0.4 (issue #21), prête pour l'API. Elle garde **toutes** les positions d'un trajet, pour le rejeu ; la
+position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)). Code : `backend/models/positionHistory.model.js`.
+
+| Table | Requête servie | Clé de partition | Clustering |
+|---|---|---|---|
+| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré | `(trip_id, day)` | `ts DESC` |
+
+| Colonne | Type | Rôle |
+|---|---|---|
+| trip_id | uuid | Partition, avec `day` |
+| day | date | Jour de `ts` **en UTC**, calculé par l'API |
+| ts | timestamp | Heure du point, en UTC ; deux points d'un trajet ne peuvent pas avoir le même `ts` (le second remplace le premier) |
+| lat, lon | double | Coordonnées (WGS 84) |
+| speed | double | Vitesse en km/h ; vide si le simulateur ne l'a pas envoyée |
+
+#### Choix du modèle
+
+- **Partition `(trip_id, day)`** : une partition par trajet et par jour, donc bornée. Un point toutes les 5 secondes
+  donne au plus 17 280 lignes par jour, loin des limites de Cassandra. Une partition `trip_id` seule grandirait sans
+  limite pour un trajet très long ou un simulateur qui ne s'arrête pas (interdit par `database/AGENTS.md`).
+- **`day` en UTC**, et non à l'heure de Paris comme `trips_by_route_date` : ici, personne ne cherche « le jour » ; il
+  faut seulement que toutes les instances de l'API rangent un point dans la même partition, sans dépendre de leur
+  fuseau ni du changement d'heure.
+- **`ts DESC`** : la dernière position (repli de Q21) est la première ligne de la partition du jour. Le rejeu lit dans
+  l'autre sens (`ORDER BY ts ASC`), ce que Cassandra permet sur une partition.
+- **Pas de TTL** : le sujet demande de conserver l'historique ([analyse-bdd.md](../architecture/analyse-bdd.md)).
+- **Compaction `TimeWindowCompactionStrategy`** par fenêtre d'un jour : série temporelle écrite une fois et jamais
+  modifiée, chaque fenêtre est compactée une seule fois.
+- **Aucun index ni `ALLOW FILTERING`** : chaque requête désigne une partition complète et borne `ts`.
+
+#### Écritures et lectures (à appliquer par le pôle API)
+
+| Requête | Méthode du model | CQL | Cohérence |
+|---|---|---|---|
+| Q20 | `positionHistoryModel.saveMany(tripId, positions)` | Un `INSERT INTO positions_by_trip … VALUES (?, ?, ?, ?, ?, ?)` par point, tous en parallèle, sans lecture | `ONE` |
+| Q22 | `positionHistoryModel.findRange(tripId, from, to)` | Par jour UTC couvert : `SELECT ts, lat, lon, speed … WHERE trip_id = ? AND day = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC` | `ONE` |
+
+- **Q20, ordre** : Cassandra d'abord (`saveMany`), puis Redis (`positionModel.save`). Si Cassandra échoue, l'API
+  répond 503 et le simulateur renvoie le lot : un point déjà écrit est réécrit à l'identique (même clé), sans doublon.
+- **Q20, pas de `BATCH`** : les points d'un même lot peuvent tomber sur deux partitions (autour de minuit UTC), et un
+  `BATCH` multi-partitions coûterait plus cher que des écritures séparées. `executeConcurrent` du driver n'est pas
+  utilisé : il ne laisse choisir la cohérence que par un profil d'exécution, et le client partagé n'en a pas.
+- **Q20, taille du lot** : au plus `MAX_POSITIONS_PER_BATCH` (100) points par appel. Le contrat d'API n'envoie
+  aujourd'hui qu'un point par requête, alors que [analyse-bdd.md](../architecture/analyse-bdd.md) prévoit un envoi
+  par lots du simulateur : à trancher avec le pôle API. Si la route accepte un lot, son middleware refuse en 400 un lot
+  plus grand.
+- **Q22, bornes** : `from` et `to` sont **inclus**. Si le contrat les laisse vides, le service choisit les bornes :
+  par exemple `from` = départ du trajet (`trips.departure_time`) et `to` = maintenant, ou `from` + 2 jours si le
+  trajet est fini. `from` après `to` : le middleware répond 400 avant l'appel (le model renvoie une liste vide).
+- **Q22, durée** : au plus `MAX_REPLAY_DAYS` (7) jours UTC couverts, soit au plus 7 requêtes. Le middleware refuse une
+  plage plus longue en 400 ; le model la refuse aussi, par une erreur non typée (500), sans lire la base.
+- **Q22, volume** : toutes les pages d'un jour sont lues (le driver suit le `pageState`). La réponse n'est pas paginée,
+  comme le prévoit le contrat ; à revoir avec le choix « Pagination » ([AGENTS.md](../../AGENTS.md) §7) si les
+  plages deviennent longues.
+- **Q21, repli** : pas encore de méthode. Elle lira `LIMIT 1` dans la partition du jour, puis de la veille.
+- **Cohérence `ONE`** : un point perdu ou lu en retard est remplacé par le suivant quelques secondes après ; la
+  disponibilité de l'écriture compte plus que l'exactitude d'un point ([architecture.md](../architecture/architecture.md)).
+
 ## Données de démo
 
 ### Comptes
@@ -468,7 +528,8 @@ réserver aux bases de développement et de recette. Pour chaque trajet, dans ce
 
 ## Choix à documenter
 
-- Positions : la partition `(trip_id, day)` borne la taille des partitions ; TTL éventuel pour limiter l'historique.
+- Positions : la partition `(trip_id, day)` borne la taille des partitions ; pas de TTL, l'historique est conservé
+  (voir « Historique des positions »).
 - Places restantes : **transaction légère** sur `trips.seats_left`, décidé le 04/12/2026 (voir « Trajets et réservations »).
 - Recherche multicritère (prix, note, rayon) : servie par la copie MongoDB `trips_search` (voir [architecture/analyse-bdd.md](../architecture/analyse-bdd.md)) ; `trips_by_route_date` reste la recherche de repli si MongoDB est indisponible.
 - Cohérence : `LOCAL_QUORUM` pour réservations et utilisateurs, `ONE` pour positions.

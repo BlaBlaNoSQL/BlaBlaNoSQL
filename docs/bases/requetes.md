@@ -175,7 +175,7 @@ arrêt, ne les rendent qu'une fois.
 | Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id` ; moyenne = somme / nombre, à la lecture   | `LOCAL_ONE`    |
 | Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; progression calculée le long de l'itinéraire (Q27) ; puis un script Redis en un aller-retour, ignoré si une position plus récente est déjà enregistrée ([redis.md](redis.md)) | `ONE`          |
 | Q21 | Position actuelle                            | `GET /trips/:id/positions/current` | Redis `{trip:<id>}:pos`                                   | `HGETALL` ; si la clé a expiré : dernière ligne de Q22        | —              |
-| Q22 | Historique des positions (rejeu)             | `GET /trips/:id/positions`         | Cassandra `positions_by_trip`                             | Partition `(trip_id, day)`, plage sur `ts` (`from`, `to`) ; une requête par jour couvert | `ONE`          |
+| Q22 | Historique des positions (rejeu)             | `GET /trips/:id/positions`         | Cassandra `positions_by_trip`                             | Partition `(trip_id, day)` (`day` en UTC), plage sur `ts` (`from`, `to` inclus) ; une requête par jour couvert, 7 jours au plus ([cassandra.md](cassandra.md)) | `ONE`          |
 | Q23 | Progression du trajet                        | `GET /trips/:id/progress`          | Redis `{trip:<id>}:pos`                                   | `HGET … progress`, calculée à l'écriture (Q20)                | —              |
 | Q24 | Suivi en direct                              | `GET /trips/:id/positions/stream`  | Redis, canal `trip:<id>`                                  | `positionModel.subscribe` sur la connexion d'abonnement partagée, un écouteur par client (Server-Sent Events) ; méthode encore à confirmer ([AGENTS.md](../../AGENTS.md) §7) | —              |
 | Q25 | Véhicules en circulation autour d'un point   | `GET /trips/live`                  | Redis `trips:live`                                        | `GEOSEARCH … BYRADIUS` ; les trajets muets depuis 10 min sont retirés chaque minute (`purgeStale`) | —              |
@@ -222,6 +222,9 @@ datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc cré
   l'itinéraire est redemandé à la première position et écrit avec `INSERT … IF NOT EXISTS` : si plusieurs positions
   arrivent en même temps, une seule écriture l'emporte et les autres relisent la ligne. Si Q8 change le départ ou
   l'arrivée, l'itinéraire est redemandé et réécrit, et l'API oublie celui qu'elle avait en mémoire.
+- **Historique (Q20, Q22)** : `positionHistoryModel.saveMany` écrit les points dans `positions_by_trip` avant
+  `positionModel.save` ; `positionHistoryModel.findRange` sert le rejeu (`backend/models/positionHistory.model.js`).
+  Bornes, taille des lots et durée maximale : [cassandra.md](cassandra.md), « Historique des positions ».
 - **Positions (Q20, Q25)** : `positionModel.save` renvoie `false` quand la position est plus ancienne que celle déjà
   enregistrée ; elle est alors ignorée côté Redis (elle reste dans `positions_by_trip`). L'API appelle
   `positionModel.purgeStale()` chaque minute, pour retirer de la carte les trajets qui n'envoient plus rien.
