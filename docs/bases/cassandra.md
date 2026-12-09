@@ -277,7 +277,10 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   valeur lue) à sa condition ; refusée parce que la version a changé : relire et recommencer. Cassandra ordonne donc les
   versions d'un trajet comme ses écritures, et l'événement qui suit porte la nouvelle version : le consommateur
   (`trip-indexer`) ignore un événement dont la version n'est pas plus grande que celle de sa copie
-  ([redis.md](redis.md)). Une ligne écrite avant la colonne a `version` à `null`, lue comme 0 (`IF version = null`).
+  ([redis.md](redis.md)). Une ligne écrite avant la colonne a `version` à `null` : 0 sert seulement à calculer
+  `v + 1`, la condition garde la valeur lue (`IF version = null`), sinon elle serait refusée sans fin. Une étape qui
+  n'écrit pas `trips` (annulation rejouée, trajet supprimé) publie la version relue en `SERIAL`, ou rien si le trajet
+  n'existe plus : détail dans [requetes.md](requetes.md), « Événements quand aucune version n'est écrite ».
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
   écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` réécrit aussi
   `booking_id`, `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la
@@ -309,8 +312,9 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
      sur les deux valeurs lues : avec `seats_left` seul, deux modifications concurrentes appliqueraient chacune leur
      différence à partir du même `seats_total`, et une place réservée entre les deux ne serait plus comptée. Non
      appliquée parce qu'une valeur a changé : relire (Q7) et recommencer ; ligne absente : 404. L'API distingue les
-     deux cas dans la réponse de la transaction : `[applied] = false` avec les colonnes de condition à `null` veut dire
-     que la ligne n'existe plus, et il ne faut pas recommencer (une suppression passée
+     deux cas dans la réponse de la transaction : `[applied] = false` sans `origin_key` ni `seats_left` (le driver les
+     lit `undefined`) veut dire que la ligne n'existe plus (jamais `version` seule : elle est vide sur un trajet de démo
+     qui existe), et il ne faut pas recommencer (une suppression passée
      entre la lecture et l'écriture ne peut donc pas être annulée par une modification) ;
   2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
      `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
@@ -326,8 +330,8 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   après un arrêt de l'API ne les rend pas deux fois.
 - **Q14 sur un trajet supprimé** : l'annulation de la réservation est appliquée, puis l'étape qui rend les places
   (`UPDATE trips … IF seats_left = ? AND version = ?`) ne l'est pas, car la ligne `trips` n'existe plus (aucune valeur
-  à lire). L'API passe alors cette étape **sans nouvel essai** et termine l'annulation : il n'y a plus de places à
-  rendre.
+  à lire). L'API passe alors cette étape **sans nouvel essai** et termine l'annulation, sans événement
+  `booking.cancelled` (`trip.deleted` a déjà retiré la copie) : il n'y a plus de places à rendre.
 - **Copies de `seats_left`** (`trips_by_route_date`, `trips_by_driver`) : écrites simplement après chaque transaction
   légère sur `trips`, avec la valeur qu'elle a fixée. Deux écritures simultanées (réservations de plusieurs places,
   annulations, Q8) peuvent écrire leurs copies dans le désordre : l'écart avec `trips` peut alors dépasser une place, et
@@ -340,7 +344,8 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   l'ancienne ligne dans une copie (un `BATCH` en retard la réécrit après qu'un autre l'a supprimée) : le trajet apparaît
   alors deux fois. De même, une modification suivie d'une suppression peut laisser dans les copies un trajet supprimé,
   qui mène à une 404. Même traitement que l'écart sur `seats_left` : accepté (Q7 fait foi), corrigé par le script de
-  réindexation ; plus tard, `BATCH … USING TIMESTAMP` tiré d'une version gardée dans `trips`.
+  réindexation. `trips.version` ne suffit pas : en `USING TIMESTAMP`, elle serait bien plus petite que l'horodatage
+  des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle.
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
