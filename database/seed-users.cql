@@ -1,4 +1,5 @@
--- BlaBlaNoSQL: demo accounts, one per role, plus a banned account (docs/bases/cassandra.md, "Données de démo").
+-- BlaBlaNoSQL: demo accounts, one per role, plus a banned account and two more drivers
+-- (docs/bases/cassandra.md, "Données de démo").
 -- Generated data: no real person, emails on the reserved example.test domain.
 -- Passwords are documented demo values, hashed with bcrypt (cost 12) as in production (docs/securite/jwt.md).
 -- Replayable: every write is a lightweight transaction on a fixed id (IF NOT EXISTS, or IF first_name = null),
@@ -56,4 +57,21 @@ IF first_name = null;
 INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
 VALUES ('banni@example.test', d0000000-0000-4000-8000-000000000004,
         '$2b$12$JdXFRR0qodezt3kJjgfwbenCfIZ4ufp5T6At.Wk5zu3gl8Nw8t5nm', 'passager', 'banned')
+IF NOT EXISTS;
+
+-- two more drivers, so that the demo trips (scripts/seed-trips.js) do not all have the same driver
+INSERT INTO blablanosql.users (user_id, email, role, first_name, last_name, created_at)
+VALUES (d0000000-0000-4000-8000-000000000005, 'charlie@example.test', 'conducteur', 'Charlie', 'Covoit', '2026-12-01T09:00:00Z')
+IF NOT EXISTS;
+INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
+VALUES ('charlie@example.test', d0000000-0000-4000-8000-000000000005,
+        '$2b$12$OXHQ6rMwEgcByxFUPaG2d.XH81AOfir9hck6smBi7oeMmwtq.Ekju', 'conducteur', 'active')
+IF NOT EXISTS;
+
+INSERT INTO blablanosql.users (user_id, email, role, first_name, last_name, created_at)
+VALUES (d0000000-0000-4000-8000-000000000006, 'morgan@example.test', 'conducteur', 'Morgan', 'Trajet', '2026-12-01T09:00:00Z')
+IF NOT EXISTS;
+INSERT INTO blablanosql.users_by_email (email, user_id, password_hash, role, status)
+VALUES ('morgan@example.test', d0000000-0000-4000-8000-000000000006,
+        '$2b$12$TQVUZ4D5JF/DZRoErtjVH.ODaWq2UrzlldJzufCu.71l3zcgnocXS', 'conducteur', 'active')
 IF NOT EXISTS;

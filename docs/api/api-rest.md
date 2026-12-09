@@ -26,19 +26,19 @@ implémenter.
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | POST | /auth/register | public | Inscription |
-| POST | /auth/login | public | Connexion, retourne le JWT |
+| POST | /auth/login | public | Connexion, retourne le JWT et pose le cookie de refresh |
 | POST | /auth/refresh | public (cookie de refresh) | Nouveau JWT à partir du cookie de refresh ; le refresh token est remplacé à chaque appel (rotation) |
-| POST | /auth/logout | connecté | Déconnexion : révoque le jeton |
+| POST | /auth/logout | connecté | Déconnexion : révoque le jeton, supprime le refresh token et efface le cookie |
 | GET | /auth/me | connecté | Profil de l'utilisateur courant |
 
-Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à faire). Corps des requêtes et réponses :
+Implémentées : `register`, `login`, `refresh`, `logout` et `me`. Corps des requêtes et réponses :
 
 | Route | Corps envoyé | Réponse | Erreurs |
 |---|---|---|---|
 | POST /auth/register | `{ firstName, lastName, email, password, role }` | 201 : le profil (comme `/auth/me`) | 400 (champ invalide, détail par champ dans `error.details`), 409 `EMAIL_TAKEN`, 503 |
-| POST /auth/login | `{ email, password }` | 200 : `{ accessToken }` | 400, 401 (même réponse pour un e-mail inconnu et un mauvais mot de passe), 403 (compte banni, bon mot de passe), 429, 503 |
-| POST /auth/refresh *(à implémenter)* | — (cookie `HttpOnly` de refresh sur `/api/auth`) | 200 : `{ accessToken }` + nouveau cookie de refresh (rotation) | 401 (cookie absent, expiré, inconnu ou déjà utilisé), 503 |
-| POST /auth/logout *(à implémenter)* | — (en-tête `Authorization: Bearer <accessToken>` + cookie de refresh) | 204 (jeton révoqué, refresh supprimé, cookie effacé) | 401, 503 |
+| POST /auth/login | `{ email, password }` | 200 : `{ accessToken }` et cookie `refresh_token` | 400, 401 (même réponse pour un e-mail inconnu et un mauvais mot de passe), 403 (compte banni, bon mot de passe), 429, 503 |
+| POST /auth/refresh | — (cookie `refresh_token`) | 200 : `{ accessToken }` et nouveau cookie `refresh_token` | 401 (cookie absent, inconnu, expiré, déjà utilisé ou révoqué), 503 |
+| POST /auth/logout | — (en-tête `Authorization: Bearer <accessToken>` ; le cookie `refresh_token` si le navigateur l'envoie) | 204 : cookie effacé | 401, 503 |
 | GET /auth/me | — (en-tête `Authorization: Bearer <accessToken>`) | 200 : `{ id, firstName, lastName, email, role }` | 401, 404 `USER_NOT_FOUND` (compte supprimé), 503 |
 
 - Validation : e-mail au format `a@b.c` (254 caractères au plus, enregistré en minuscules sans espaces autour), mot de
@@ -48,7 +48,11 @@ Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à f
   stockés dans les colonnes `first_name` et `last_name` de la table `users` (PR #71).
 - 429 (login) : plus de 10 tentatives en 15 minutes depuis la même adresse IP, connexions réussies comprises, ou pour
   le même e-mail (compteur remis à zéro après une connexion réussie). 503 : Redis ne répond pas en 500 ms.
-- Le login ne pose pas encore de cookie de refresh : il arrivera avec `POST /auth/refresh`.
+- Le cookie `refresh_token` contient un jeton opaque de 43 caractères (32 octets aléatoires en base64url), jamais un JWT :
+  il n'est valable qu'une fois (rotation). Un refresh déjà utilisé qui revient plus de 10 secondes après révoque tous les
+  jetons de l'utilisateur ; dans les 10 secondes (deux onglets), il est refusé en 401 sans révocation. Le `role` est repris
+  de celui du refresh d'origine. Le cookie est `Secure` : sur `http://localhost`, Chrome et Firefox l'acceptent, pas Safari.
+- `logout` demande un jeton d'accès valide : si le jeton a expiré, le front appelle d'abord `refresh`, puis `logout`.
 
 Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 

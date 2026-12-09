@@ -15,7 +15,7 @@ const SSE_HEADERS = {
 };
 
 /**
- * Server-Sent Events stream of a trip's live positions (Q22).
+ * Server-Sent Events stream of a trip's live positions (Q24).
  * The rights (participant of the trip) are checked by the middlewares of the route, before this controller.
  * @param {{ follow: typeof positionStreamService.follow }} [service]
  * @param {number} [heartbeatMs] Replaced in tests

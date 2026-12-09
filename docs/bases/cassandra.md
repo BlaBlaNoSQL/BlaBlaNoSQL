@@ -25,18 +25,24 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 ## Requêtes à couvrir
 
+La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes. Ce tableau ne garde que les
+**lectures** servies par Cassandra, avec leur table (présente ou prévue) ; les écritures (Q1, Q6, Q8, Q13, Q14, Q17,
+Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md](requetes.md).
+
 | # | Requête | Table |
 |---|---|---|
-| Q1 | Connexion par email | users_by_email |
-| Q2 | Profil par id | users |
-| Q3 | Recherche de trajets par départ, destination, date | trips_by_route_date |
-| Q4 | Détail d'un trajet | trips |
-| Q5 | Trajets d'un conducteur | trips_by_driver |
-| Q6 | Réservations d'un passager | bookings_by_user |
-| Q7 | Passagers d'un trajet | bookings_by_trip |
-| Q8 | Avis reçus par un utilisateur | reviews_by_user |
-| Q9 | Position actuelle d'un trajet | positions_by_trip (dernière ligne) |
-| Q10 | Historique des positions pour le rejeu | positions_by_trip |
+| Q2 | Connexion par email | users_by_email |
+| Q3 | Profil par id | users |
+| Q7 | Détail d'un trajet | trips |
+| Q9 | Trajets d'un conducteur | trips_by_driver |
+| Q10 | Recherche de trajets par départ, destination, date | trips_by_route_date |
+| Q15 | Réservations d'un passager | bookings_by_user |
+| Q16 | Passagers d'un trajet | bookings_by_trip |
+| Q18 | Avis reçus par un utilisateur | reviews_by_user |
+| Q19 | Note moyenne d'un utilisateur | user_rating (compteurs) |
+| Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
+| Q22 | Historique des positions pour le rejeu | positions_by_trip |
+| Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | trip_routes |
 
 ## Tables proposées
 
@@ -57,7 +63,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versions suivantes.
 
-### `users` (Q2) et `users_by_email` (Q1)
+### `users` (Q3) et `users_by_email` (Q1, Q2)
 
 | Table | Colonne | Type | Rôle |
 |---|---|---|---|
@@ -81,7 +87,7 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
   par clé.
 - **`users_by_email` porte `password_hash`, `role` et `status`** : la connexion se fait en une seule lecture, sans relire
   `users`.
-- **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q2 n'en a pas
+- **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q3 n'en a pas
   besoin, et une seule copie ne peut pas diverger.
 - **`status` n'existe qu'à un endroit, `users_by_email`** : `active` ou `banned`. La connexion le lit après la
   vérification du mot de passe : `banned` donne 403 ([securite/jwt.md](../securite/jwt.md)). Il est dans
@@ -232,10 +238,14 @@ refusé sans `ALLOW FILTERING`).
 - **`bookings`, partition `booking_id`** : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il
   faudrait parcourir les partitions.
 - **Villes normalisées dans la clé** : `origin_key` et `destination_key` sont calculées par l'API, sur le nom affiché :
-  suppression des espaces au début et à la fin, minuscules, accents retirés, puis chaque suite de caractères autres que
-  lettres et chiffres remplacée par un tiret (« Saint-Étienne » et « saint etienne » donnent `saint-etienne`). Sans
-  cela, une recherche qui n'a pas la même casse ou les mêmes accents que la publication tomberait sur une autre partition.
-  La même fonction sert à la publication et à la recherche.
+  suppression des espaces au début et à la fin, minuscules, accents retirés, lettres latines sans décomposition
+  écrites en lettres simples (« Œ » donne `oe`, « ß » `ss`, « Ł » `l`, « Ø » `o`), puis chaque suite de caractères
+  autres que lettres et chiffres remplacée par un tiret (« Saint-Étienne » et « saint etienne » donnent
+  `saint-etienne`). Sans cela, une recherche qui n'a pas la même casse ou les mêmes accents que la publication tomberait
+  sur une autre partition. Les autres alphabets (grec, cyrillique…) ne sont pas translittérés. Un nom sans lettre
+  latine ni chiffre donnerait une clé vide : `cityKey` lève une erreur, et l'API refuse ce nom (400) avant de l'appeler.
+  La même fonction sert à la publication et à la recherche : `cityKey` de
+  [backend/utils/tripKeys.js](../../backend/utils/tripKeys.js), avec `parisDay` pour le jour ci-dessous.
 - **`day` à l'heure de Paris** : un départ le 18/12 à 0 h 30 (heure de Paris) est le 17/12 à 23 h 30 en UTC ; il doit
   sortir dans la recherche du 18/12.
 - **Partitions bornées** : `trips_by_route_date` ne garde qu'un axe et un jour. Un axe très demandé (Paris → Lyon un
@@ -327,7 +337,9 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 
 ## Données de démo
 
-Comptes de démonstration, un par rôle, plus un compte banni, chargés par
+### Comptes
+
+Comptes de démonstration, un par rôle, plus un compte banni et deux conducteurs pour les trajets de démo, chargés par
 [database/seed-users.cql](../../database/seed-users.cql). Ce sont des données générées : aucune personne réelle, des
 adresses du domaine réservé `example.test`. Les mots de passe sont des valeurs de démo publiques, hachées en `bcrypt`
 (coût 12) comme en production : **ne jamais les réutiliser ailleurs**.
@@ -338,6 +350,8 @@ adresses du domaine réservé `example.test`. Les mots de passe sont des valeurs
 | `conducteur` | `conducteur@example.test` | `Demo-Conducteur-2026` | `active` | `d0000000-0000-4000-8000-000000000002` |
 | `admin` | `admin@example.test` | `Demo-Admin-2026` | `active` | `d0000000-0000-4000-8000-000000000003` |
 | `passager` | `banni@example.test` | `Demo-Banni-2026` | `banned` | `d0000000-0000-4000-8000-000000000004` |
+| `conducteur` | `charlie@example.test` | `Demo-Charlie-2026` | `active` | `d0000000-0000-4000-8000-000000000005` |
+| `conducteur` | `morgan@example.test` | `Demo-Morgan-2026` | `active` | `d0000000-0000-4000-8000-000000000006` |
 
 Le compte banni sert à la recette : le bon mot de passe doit donner 403 à la connexion. Le compte `admin` n'existe que
 par ce script, l'inscription ne permet pas de le créer ([securite/jwt.md](../securite/jwt.md)).
@@ -350,6 +364,86 @@ docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSA
 
 Le script n'écrase rien : un compte de démo modifié pendant les essais (mot de passe, rôle) le reste. Pour revenir à
 l'état de départ, supprimer ce compte (voir « Écritures ») puis relancer le script.
+
+### Trajets
+
+16 trajets de démonstration (issue #33), chargés par [scripts/seed-trips.js](../../scripts/seed-trips.js) dans `trips`,
+`trips_by_route_date`, `trips_by_driver` et la copie MongoDB `trips_search`. Données générées, conducteurs pris parmi les
+comptes de démo ; coordonnées des centres-villes (WGS 84, arrondies). Ils servent la recette de v0.3 :
+
+- **Recherche par départ, arrivée et date** : 8 axes entre 8 villes (Limoges, Bordeaux, Paris, Lyon, Marseille,
+  Saint-Étienne, Toulouse, Nantes). Paris → Lyon a 3 trajets le lendemain du chargement, à des prix (22,50 à 29 €) et des
+  places (2 à 4) différents ; Limoges → Bordeaux en a 2. De quoi essayer les filtres « prix maximum » et « places libres ».
+- **Dates calculées au chargement** : du lendemain à J + 6, à l'heure de Paris, pour que les trajets soient à venir le
+  jour de la recette. Un départ à 0 h 30 (Saint-Étienne → Lyon) vérifie que `day` est bien le jour de Paris.
+- **Aucune réservation** : toutes les places sont libres ; la recette réserve elle-même.
+
+Liste des trajets (`NN` = fin de l'identifiant `d1000000-0000-4000-8000-0000000000NN` ; J = jour du chargement, J + 1
+le lendemain ; départ à l'heure de Paris) :
+
+| NN | Conducteur | Trajet | Jour | Départ | Prix | Places | Options |
+| -- | ---------- | ------ | ---- | ------ | ---- | ------ | ------- |
+| 01 | Dominique | Limoges → Bordeaux | J + 1 | 08:00 | 18,50 € | 3 | bagage moyen |
+| 02 | Charlie | Limoges → Bordeaux | J + 1 | 17:30 | 15,00 € | 2 | animaux, petit bagage |
+| 03 | Dominique | Limoges → Bordeaux | J + 3 | 09:15 | 20,00 € | 4 | grand bagage |
+| 04 | Dominique | Bordeaux → Limoges | J + 2 | 18:00 | 18,50 € | 3 | bagage moyen |
+| 05 | Morgan | Limoges → Paris | J + 1 | 06:30 | 35,00 € | 4 | grand bagage |
+| 06 | Charlie | Limoges → Paris | J + 2 | 14:00 | 32,00 € | 1 | petit bagage |
+| 07 | Morgan | Paris → Lyon | J + 1 | 07:45 | 29,00 € | 3 | bagage moyen |
+| 08 | Charlie | Paris → Lyon | J + 1 | 12:00 | 24,00 € | 2 | fumeur, petit bagage |
+| 09 | Dominique | Paris → Lyon | J + 1 | 19:00 | 22,50 € | 4 | animaux, bagage moyen |
+| 10 | Morgan | Paris → Lyon | J + 4 | 08:30 | 27,00 € | 3 | grand bagage |
+| 11 | Charlie | Lyon → Marseille | J + 2 | 10:00 | 25,00 € | 3 | bagage moyen |
+| 12 | Morgan | Lyon → Marseille | J + 5 | 16:45 | 23,00 € | 2 | petit bagage |
+| 13 | Dominique | Saint-Étienne → Lyon | J + 1 | 07:15 | 6,00 € | 3 | petit bagage |
+| 14 | Charlie | Saint-Étienne → Lyon | J + 1 | 00:30 | 5,00 € | 2 | petit bagage |
+| 15 | Morgan | Toulouse → Bordeaux | J + 3 | 11:00 | 19,00 € | 4 | animaux, grand bagage |
+| 16 | Dominique | Nantes → Paris | J + 6 | 08:00 | 30,00 € | 3 | bagage moyen |
+
+Chargement, après `schema.cql`, `seed-users.cql` et `database/mongodb/trips-search.js` :
+
+```bash
+cd scripts && npm ci && npm run seed:trips
+```
+
+Le script lit la connexion dans `.env` (comptes de l'API : `CASSANDRA_*`, `MONGODB_URI`, `MONGODB_DB`). Pour chaque
+trajet :
+
+1. `INSERT INTO trips … IF NOT EXISTS`, avec un identifiant fixe (`d1000000-0000-4000-8000-0000000000NN`) ;
+2. relecture de la ligne en `SERIAL` ;
+3. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6) ;
+4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fera
+   `scripts/reindex-mongo` (issue #19).
+
+**Rejouable sans doublon** : un trajet déjà présent garde ses dates et ses places restantes (réservations faites pendant
+un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `trips`, ce qui termine aussi un chargement
+interrompu. Rejouer le script un autre jour ne déplace donc pas les dates.
+
+**Repartir de dates fraîches** (trajets passés après la recette) : `npm run seed:trips -- --reset` supprime d'abord les
+16 trajets de démo, leurs copies, leur document MongoDB **et leurs réservations** (dans `bookings`, `bookings_by_trip`,
+`bookings_by_user`), puis les recharge datés du jour. Il ne touche qu'aux identifiants fixes des trajets de démo : à
+réserver aux bases de développement et de recette. Pour chaque trajet, dans cet ordre :
+
+| Étape | Requête                                                                                                      |
+| ----- | ------------------------------------------------------------------------------------------------------------ |
+| 1     | `SELECT … FROM trips WHERE trip_id = ?` (`SERIAL`) : clés des copies                                         |
+| 2     | `SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?`                                          |
+| 3     | Par passager : `SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?`, lignes du trajet gardées |
+| 4     | Par réservation trouvée : `BATCH` logué `DELETE FROM bookings WHERE booking_id = ?` et `DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?` |
+| 5     | `DELETE FROM bookings_by_trip WHERE trip_id = ?`                                                             |
+| 6     | `BATCH` logué : suppression des deux copies (`trips_by_route_date`, `trips_by_driver`) avec les clés lues      |
+| 7     | Document MongoDB supprimé (`deleteOne` par `_id`)                                                            |
+| 8     | `DELETE FROM trips WHERE trip_id = ? IF EXISTS` (transaction légère), **en dernier**                         |
+
+- Les réservations sont retrouvées par `bookings_by_user` : un passager qui a réservé, annulé puis réservé de nouveau
+  n'a plus qu'une ligne dans `bookings_by_trip` (Q13 la reprend), mais ses deux réservations restent dans `bookings` et
+  `bookings_by_user`. Leur `created_at` est lu dans `bookings_by_user`, jamais supposé égal à celui de
+  `bookings_by_trip`.
+- La ligne `trips` part en dernier parce qu'elle porte les clés des copies : un `--reset` interrompu peut être relancé
+  et retrouve encore les copies.
+- **Tables à venir** : `--reset` ne nettoie que les tables existantes. Les avis et les positions (Q17 à Q22, clés Redis
+  `{trip:<id>}:pos`) devront y être ajoutés quand elles arriveront, sinon un trajet rechargé garderait les avis et les
+  positions de l'essai précédent (une nouvelle note sur le même trajet serait refusée en 409).
 
 ## Choix à documenter
 
