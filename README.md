@@ -52,7 +52,7 @@ BlaBlaNoSQL/
 ├── backend/        API Express (routes, controllers, services, middlewares, models, config)
 ├── frontend/       Application React
 ├── database/       Schémas, scripts CQL, jeux de données de démo (seed)
-├── scripts/        Scripts d'import et de simulation de positions
+├── scripts/        Scripts de données : trajets de démo, puis import et simulation de positions
 ├── docs/           Documentation technique
 ├── .github/        CI, modèles d'issue et de PR, contrôle du nommage
 ├── .claude/        Skills et réglages partagés de Claude Code
@@ -85,6 +85,8 @@ docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSA
 docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /database/mongodb/trips-search.js'
 #    Comptes de démo (un par rôle, plus un compte banni)
 docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSANDRA_ADMIN_PASSWORD" -f /database/seed-users.cql'
+#    Trajets de démo, dans Cassandra et MongoDB (rejouable ; --reset pour les redater du jour)
+(cd scripts && npm ci && npm run seed:trips)
 
 # 5. Backend
 cd backend && npm ci && npm start    # http://localhost:3000/api/health

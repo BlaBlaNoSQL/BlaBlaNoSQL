@@ -1,0 +1,53 @@
+// BlaBlaNoSQL: loads the demo trips (issue #33) into Cassandra (trips and its two search copies) and their search copy
+// into MongoDB (trips_search). Usage and behaviour: docs/bases/cassandra.md, "Données de démo".
+//
+//   npm run seed:trips              loads the trips that are not there yet (replayable, no duplicate)
+//   npm run seed:trips -- --reset   removes the demo trips and their bookings first, then loads them with fresh dates
+//
+// Connection: the API accounts of ../.env (CASSANDRA_*, MONGODB_URI, MONGODB_DB), never the administration accounts.
+// Requires database/schema.cql, database/seed-users.cql and database/mongodb/trips-search.js to be loaded first.
+
+import cassandra from "cassandra-driver";
+import { MongoClient } from "mongodb";
+import { buildDemoTrips, DEMO_TRIP_IDS } from "./lib/demoTrips.js";
+import { createTripSeeder } from "./lib/tripSeeder.js";
+
+function requireEnv(name) {
+    const value = process.env[name];
+    if (!value) throw new Error(`missing environment variable ${name} (see .env.example)`);
+    return value;
+}
+
+async function main(argv) {
+    const unknown = argv.filter((arg) => arg !== "--reset");
+    if (unknown.length > 0) throw new Error(`unknown argument ${unknown[0]} (only --reset is accepted)`);
+
+    const client = new cassandra.Client({
+        contactPoints: requireEnv("CASSANDRA_CONTACT_POINTS").split(","),
+        localDataCenter: requireEnv("CASSANDRA_LOCAL_DC"),
+        keyspace: requireEnv("CASSANDRA_KEYSPACE"),
+        authProvider: new cassandra.auth.PlainTextAuthProvider(requireEnv("CASSANDRA_USER"), requireEnv("CASSANDRA_PASSWORD")),
+    });
+    const mongo = new MongoClient(requireEnv("MONGODB_URI"), { serverSelectionTimeoutMS: 5000 });
+
+    try {
+        await client.connect();
+        await mongo.connect();
+        const seeder = createTripSeeder({ client, collection: mongo.db(requireEnv("MONGODB_DB")).collection("trips_search") });
+
+        if (argv.includes("--reset")) {
+            const { removed, bookings } = await seeder.reset(DEMO_TRIP_IDS);
+            console.info(`Demo trips removed: ${removed}, with ${bookings} booking(s).`);
+        }
+        const { created, existing } = await seeder.seed(buildDemoTrips(new Date()));
+        console.info(`Demo trips: ${created} created, ${existing} already there (kept as they are).`);
+        console.info("Copies written: trips_by_route_date, trips_by_driver and MongoDB trips_search.");
+    } finally {
+        await Promise.allSettled([client.shutdown(), mongo.close()]);
+    }
+}
+
+main(process.argv.slice(2)).catch((err) => {
+    console.error(`seed-trips: ${err.message}`);
+    process.exitCode = 1;
+});

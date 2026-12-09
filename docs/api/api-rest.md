@@ -26,17 +26,19 @@ implémenter.
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | POST | /auth/register | public | Inscription |
-| POST | /auth/login | public | Connexion, retourne le JWT |
+| POST | /auth/login | public | Connexion, retourne le JWT et pose le cookie de refresh |
 | POST | /auth/refresh | public (cookie de refresh) | Nouveau JWT à partir du cookie de refresh ; le refresh token est remplacé à chaque appel (rotation) |
-| POST | /auth/logout | connecté | Déconnexion : révoque le jeton |
+| POST | /auth/logout | connecté | Déconnexion : révoque le jeton, supprime le refresh token et efface le cookie |
 | GET | /auth/me | connecté | Profil de l'utilisateur courant |
 
-Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à faire). Corps des requêtes et réponses :
+Implémentées : `register`, `login`, `refresh`, `logout` et `me`. Corps des requêtes et réponses :
 
 | Route | Corps envoyé | Réponse | Erreurs |
 |---|---|---|---|
-| POST /auth/register | `{ firstName, lastName, email, password, role }` | 201 : le profil (comme `/auth/me`) | 400 (champ invalide, détail par champ dans `error.details`), 409 `EMAIL_TAKEN` |
-| POST /auth/login | `{ email, password }` | 200 : `{ accessToken }` | 400, 401 (même réponse pour un e-mail inconnu et un mauvais mot de passe), 403 (compte banni, bon mot de passe), 429, 503 |
+| POST /auth/register | `{ firstName, lastName, email, password, role }` | 201 : le profil (comme `/auth/me`) | 400 (champ invalide, détail par champ dans `error.details`), 409 `EMAIL_TAKEN`, 503 |
+| POST /auth/login | `{ email, password }` | 200 : `{ accessToken }` et cookie `refresh_token` | 400, 401 (même réponse pour un e-mail inconnu et un mauvais mot de passe), 403 (compte banni, bon mot de passe), 429, 503 |
+| POST /auth/refresh | — (cookie `refresh_token`) | 200 : `{ accessToken }` et nouveau cookie `refresh_token` | 401 (cookie absent, inconnu, expiré, déjà utilisé ou révoqué), 503 |
+| POST /auth/logout | — (en-tête `Authorization: Bearer <accessToken>` ; le cookie `refresh_token` si le navigateur l'envoie) | 204 : cookie effacé | 401, 503 |
 | GET /auth/me | — (en-tête `Authorization: Bearer <accessToken>`) | 200 : `{ id, firstName, lastName, email, role }` | 401, 404 `USER_NOT_FOUND` (compte supprimé), 503 |
 
 - Validation : e-mail au format `a@b.c` (254 caractères au plus, enregistré en minuscules sans espaces autour), mot de
@@ -46,7 +48,11 @@ Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à f
   stockés dans les colonnes `first_name` et `last_name` de la table `users` (PR #71).
 - 429 (login) : plus de 10 tentatives en 15 minutes depuis la même adresse IP, connexions réussies comprises, ou pour
   le même e-mail (compteur remis à zéro après une connexion réussie). 503 : Redis ne répond pas en 500 ms.
-- Le login ne pose pas encore de cookie de refresh : il arrivera avec `POST /auth/refresh`.
+- Le cookie `refresh_token` contient un jeton opaque de 43 caractères (32 octets aléatoires en base64url), jamais un JWT :
+  il n'est valable qu'une fois (rotation). Un refresh déjà utilisé qui revient plus de 10 secondes après révoque tous les
+  jetons de l'utilisateur ; dans les 10 secondes (deux onglets), il est refusé en 401 sans révocation. Le `role` est repris
+  de celui du refresh d'origine. Le cookie est `Secure` : sur `http://localhost`, Chrome et Firefox l'acceptent, pas Safari.
+- `logout` demande un jeton d'accès valide : si le jeton a expiré, le front appelle d'abord `refresh`, puis `logout`.
 
 Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 
@@ -69,6 +75,26 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | DELETE | /trips/:id | conducteur (propriétaire), admin | Supprimer un trajet |
 | GET | /users/me/trips | conducteur | Mes trajets publiés |
 
+Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
+
+| Route | Corps envoyé / paramètres | Réponse | Erreurs |
+|---|---|---|---|
+| POST /trips | `{ origin: { city, lat, lon }, destination: { city, lat, lon }, departureTime, price, seatsTotal, options?: { pets, smoking, luggage } }` | 201 : `{ id, driverId, origin, destination, departureTime, price, seatsTotal, seatsLeft, status, options, createdAt }` | 400 (`VALIDATION_ERROR`, détail par champ dans `error.details`), 401, 403, 503 |
+| GET /trips/:id | Paramètre d'URL `id` (UUID) | 200 : détail du trajet (mêmes champs que `POST /trips`) | 400 (UUID invalide), 404 `TRIP_NOT_FOUND`, 503 |
+| PUT /trips/:id | Paramètre d'URL `id` (UUID) ; corps partiel ou complet parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`, `options` | 200 : trajet mis à jour | 400, 401, 403 (non propriétaire), 404 `TRIP_NOT_FOUND`, 409 (ex. `seatsTotal` inférieur aux places déjà réservées), 503 |
+| DELETE /trips/:id | Paramètre d'URL `id` (UUID) | 204 (aucun corps) | 400, 401, 403 (ni propriétaire ni admin), 404 `TRIP_NOT_FOUND`, 503 |
+| GET /users/me/trips | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status }], pagination }` triés par `departureTime DESC` | 400, 401, 403, 503 |
+
+- Validation : `city` (1 à 100 caractères), `lat` entre -90 et 90, `lon` entre -180 et 180 (WGS 84), `departureTime` en
+  ISO 8601 UTC (dans le futur à la publication), `price` nombre ≥ 0 (converti depuis `BigDecimal` Cassandra),
+  `seatsTotal` entier ≥ 1 (`seatsLeft` initialisé à `seatsTotal`), `options.pets` et `options.smoking` booléens,
+  `options.luggage` parmi `small`, `medium`, `large`. Les champs inconnus sont ignorés.
+- Valeurs proposées pour `status` : `planned`, `in_progress`, `done`, `cancelled` (voir
+  [bases/cassandra.md](../bases/cassandra.md) et [bases/mongodb.md](../bases/mongodb.md), liste définitive à confirmer
+  entre le pôle API et le pôle BDD).
+- Écart connu avec le model factice `backend/models/trip.model.js` (v0.1) : celui-ci utilise `from`, `to` et
+  `departureAt` ; il sera aligné sur ce contrat lors du passage à Cassandra en v0.3.
+
 ## Réservations
 
 | Méthode | Route | Accès | Description |
@@ -78,12 +104,36 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | GET | /users/me/bookings | connecté | Mes réservations |
 | GET | /trips/:id/bookings | conducteur (propriétaire) | Passagers d'un trajet |
 
+Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/requetes.md](../bases/requetes.md)) :
+
+| Route | Corps envoyé / paramètres | Réponse | Erreurs |
+|---|---|---|---|
+| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps optionnel `{ seats }` (entier ≥ 1, `1` par défaut) | 201 : `{ id, tripId, userId, seats, status, createdAt }` (`status: "confirmed"`) | 400, 401, 403 (réservation de son propre trajet), 404 `TRIP_NOT_FOUND`, 409 (`ALREADY_BOOKED`, `NO_SEATS_LEFT` ou trajet non `planned`), 503 |
+| DELETE /bookings/:id | Paramètre d'URL `id` (UUID de la réservation) | 204 (annulation idempotente : renvoie aussi 204 si déjà `cancelled`) | 400, 401, 403 (non propriétaire), 404 `BOOKING_NOT_FOUND`, 503 |
+| GET /users/me/bookings | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination }` triés par `createdAt DESC` (`trip` peut être `null` si le trajet a été supprimé) | 400, 401, 503 |
+| GET /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) | 200 : `{ items: [{ bookingId, userId, firstName, lastName, seats, createdAt }] }` (réservations `confirmed` uniquement, **sans l'e-mail**) | 400, 401, 403 (non propriétaire du trajet ; pas d'accès admin), 404 `TRIP_NOT_FOUND`, 503 |
+
+- Une seule réservation active par passager et par trajet : si le passager annule puis réserve de nouveau, la ligne
+  `bookings_by_trip` est réutilisée (Q13).
+- Les places restantes sont mises à jour par transaction légère sur `trips.seats_left` (décision du 04/12/2026).
+
 ## Recherche
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
 | GET | /trips/nearby | public | Trajets au départ d'un point (points de départ seulement) : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
+
+Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
+
+| Route | Paramètres de requête (`query`) | Réponse | Erreurs |
+|---|---|---|---|
+| GET /trips/search | `from` (ville de départ), `to` (ville d'arrivée), `date` (`YYYY-MM-DD`, heure de Paris), `priceMax` (nombre ≥ 0), `seatsMin` (entier ≥ 1), `minRating` (nombre 0 à 5), `pets` (`true`/`false`), `smoking` (`true`/`false`), `luggage` (`small`/`medium`/`large`), `sort` (`departureTime`, `price`, `rating`), pagination | 200 : `{ items: [{ id, origin, destination, departureTime, price, seatsTotal, seatsLeft, status, driver: { id, name, rating, ratingCount }, options }], pagination }` | 400 (paramètre invalide), 503 |
+| GET /trips/nearby | `lat` (obligatoire, -90 à 90), `lon` (obligatoire, -180 à 180), `radiusKm` (nombre > 0, borné côté serveur), `date` (optionnel) et mêmes filtres facultatifs que `/trips/search`, pagination | 200 : même structure que `/trips/search`, avec `distanceKm` depuis le point demandé | 400 (`lat`/`lon` manquants ou hors bornes, `radiusKm` hors bornes), 503 |
+
+- Service nominal sur MongoDB `trips_search` (cache Redis 60 s pour `/trips/search`). Si MongoDB est indisponible,
+  `/trips/search` peut basculer en mode dégradé sur Cassandra `trips_by_route_date` (Q10, sur `from` + `to` + `date`
+  uniquement, sans note conducteur). `/trips/nearby` renvoie 503 si MongoDB est indisponible.
 
 ## Avis
 
@@ -92,6 +142,14 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | POST | /trips/:id/reviews | connecté (participant du trajet) | Noter un conducteur ou un passager |
 | GET | /users/:id/reviews | public | Avis reçus par un utilisateur |
 | GET | /users/:id/rating | public | Note moyenne |
+
+Contrat détaillé (à implémenter en v0.4 ; requêtes Q17 à Q19 de [bases/requetes.md](../bases/requetes.md)) :
+
+| Route | Corps envoyé / paramètres | Réponse | Erreurs |
+|---|---|---|---|
+| POST /trips/:id/reviews | Paramètre d'URL `id` (UUID du trajet) ; corps `{ targetUserId, rating, comment? }` (`rating` entier 1 à 5, `comment` texte borné) | 201 : `{ id, tripId, authorId, targetUserId, authorRole, rating, comment, createdAt }` | 400 (auto-notation ou champ invalide), 401, 403 (non participant au trajet), 404 `TRIP_NOT_FOUND`, 409 `ALREADY_REVIEWED`, 503 |
+| GET /users/:id/reviews | Paramètre d'URL `id` (UUID) ; pagination | 200 : `{ items: [{ id, tripId, authorId, authorRole, rating, comment, createdAt }], pagination }` triés par `createdAt DESC` | 400, 404 `USER_NOT_FOUND`, 503 |
+| GET /users/:id/rating | Paramètre d'URL `id` (UUID) | 200 : `{ userId, average, count }` (`average: null` si `count === 0`) | 400, 404 `USER_NOT_FOUND`, 503 |
 
 ## Positions (géolocalisation simulée)
 
@@ -103,6 +161,16 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | GET | /trips/:id/positions | participant | Historique (rejeu), filtre `from`, `to` |
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
 | GET | /trips/live | admin | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
+
+Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/requetes.md](../bases/requetes.md)) :
+
+| Route | Corps envoyé / paramètres | Réponse | Erreurs |
+|---|---|---|---|
+| POST /trips/:id/positions | Paramètre d'URL `id` (UUID) ; corps `{ lat, lon, speed?, ts? }` (`lat` -90 à 90, `lon` -180 à 180, `speed` ≥ 0 en km/h, `ts` ISO 8601 UTC par défaut maintenant) | 201 : `{ lat, lon, speed, ts, progress }` (`progress` entre 0 et 1) | 400, 401, 403 (non propriétaire du trajet), 404 `TRIP_NOT_FOUND`, 503 |
+| GET /trips/:id/positions/current | Paramètre d'URL `id` (UUID) | 200 : `{ lat, lon, speed, ts, progress }` | 400, 401, 403 (non participant), 404 (trajet ou aucune position enregistrée), 503 |
+| GET /trips/:id/positions | Paramètre d'URL `id` (UUID) ; `query` optionnels `from`, `to` (ISO 8601 UTC) | 200 : `{ items: [{ lat, lon, speed, ts }] }` | 400 (`from` > `to` ou format invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
+| GET /trips/:id/progress | Paramètre d'URL `id` (UUID) | 200 : `{ tripId, progress }` (`progress` entre 0 et 1, ou `0` avant la première position) | 400, 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
+| GET /trips/live | `query` `lat`, `lon`, `radiusKm` (obligatoires, bornés) | 200 : `{ items: [{ tripId, lat, lon, speed, ts, progress }] }` | 400, 401, 403 (réservé `admin`), 503 |
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
@@ -125,6 +193,12 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | /stats/routes | connecté | Statistiques agrégées : axes les plus demandés, nombre de trajets, prix moyen, taux de remplissage (aucune donnée personnelle) |
+
+Contrat détaillé (à implémenter en v0.4 ; requête Q26 de [bases/requetes.md](../bases/requetes.md)) :
+
+| Route | Paramètres de requête (`query`) | Réponse | Erreurs |
+|---|---|---|---|
+| GET /stats/routes | `from`, `to` (dates ISO 8601 optionnelles), `limit` (borné côté serveur) | 200 : `{ items: [{ originCity, destinationCity, tripCount, avgPrice, occupancyRate }] }` (aucune donnée personnelle) | 400, 401, 503 |
 
 ## Conventions
 
