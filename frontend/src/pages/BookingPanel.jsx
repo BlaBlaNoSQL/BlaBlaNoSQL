@@ -6,7 +6,7 @@ import { StatusBadge } from "../components/StatusBadge.jsx";
 import { formatPrice, formatSeatsLeft, isPast, plural } from "../format.js";
 import { useAuth } from "../hooks/useAuth.js";
 import { useFormSubmit } from "../hooks/useFormSubmit.js";
-import { ROUTES } from "../routes.js";
+import { ROUTES, trackingPath } from "../routes.js";
 import * as tripsService from "../services/trips.service.js";
 import { describeTripError } from "./tripErrors.js";
 import styles from "./BookingPanel.module.css";
@@ -79,6 +79,10 @@ export function BookingPanel({ trip, onTripChange }) {
                     <div className={styles.confirmationActions}>
                         <Link to={ROUTES.myTrips} className={styles.textLink}>
                             Voir mes trajets
+                        </Link>
+                        {/* Mock-up 03b: the position will show there once the driver has left */}
+                        <Link to={trackingPath(trip.id)} className={styles.textLink}>
+                            Suivre le trajet
                         </Link>
                     </div>
                     <ConfirmAction
