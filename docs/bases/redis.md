@@ -193,6 +193,13 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
 - Le `payload` porte l'**état après** le changement, pas la différence : rejouer un événement redonne le même résultat
   (idempotence).
 
+**Publication** : toute écriture Cassandra sur un trajet, une réservation ou un avis passe par
+`writeThenPublish(write, toEvent)` (`backend/utils/writeThenPublish.js`), qui publie avec `tripEventModel`
+(`backend/models/tripEvent.model.js`) seulement après la réussite de l'écriture. Un type hors de ce tableau, un `id` qui
+n'est pas un UUID ou un `payload` qui n'est pas un objet est refusé avant l'envoi. Si l'écriture réussit mais que le
+`XADD` échoue, la requête reste un succès (Cassandra est la référence ; une erreur ferait réessayer une écriture déjà
+faite) : l'échec est journalisé et la copie se rattrape avec le script de reconstruction (issue #19).
+
 **Lecture** : groupe de consommateurs `trip-indexer`, créé une fois au démarrage du consommateur.
 
 ```text
