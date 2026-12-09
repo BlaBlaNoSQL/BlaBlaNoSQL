@@ -1,4 +1,5 @@
 import { AppError } from "../utils/AppError.js";
+import { isUuid } from "../utils/isUuid.js";
 import { cityKey } from "../utils/tripKeys.js";
 import { checkFields, validateBody, validatePagination } from "./validate.js";
 
@@ -6,7 +7,6 @@ const CITY_MAX_LENGTH = 100;
 const LUGGAGE = ["small", "medium", "large"];
 const SORTS = ["departureTime", "price"];
 export const TRIP_STATUSES = ["planned", "in_progress", "done", "cancelled"];
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // ISO 8601 in UTC only (docs/api/api-rest.md): a local time would be read in the server's time zone
 const UTC_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -103,7 +103,7 @@ export const validatePublishTrip = (req, res, next) =>
 
 /** `:id` of /trips/:id must be a UUID: anything else cannot name a trip. */
 export const validateTripId = (req, res, next) => {
-    if (!UUID_PATTERN.test(req.params.id)) {
+    if (!isUuid(req.params.id)) {
         throw AppError.validation("Invalid payload", [{ field: "id", message: "Must be a UUID" }]);
     }
     next();
