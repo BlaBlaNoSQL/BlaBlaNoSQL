@@ -232,10 +232,12 @@ refusé sans `ALLOW FILTERING`).
 - **`bookings`, partition `booking_id`** : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il
   faudrait parcourir les partitions.
 - **Villes normalisées dans la clé** : `origin_key` et `destination_key` sont calculées par l'API, sur le nom affiché :
-  suppression des espaces au début et à la fin, minuscules, accents retirés, ligatures écrites en deux lettres
-  (« Œ » donne `oe`), puis chaque suite de caractères autres que lettres et chiffres remplacée par un tiret
-  (« Saint-Étienne » et « saint etienne » donnent `saint-etienne`). Sans
-  cela, une recherche qui n'a pas la même casse ou les mêmes accents que la publication tomberait sur une autre partition.
+  suppression des espaces au début et à la fin, minuscules, accents retirés, lettres latines sans décomposition
+  écrites en lettres simples (« Œ » donne `oe`, « ß » `ss`, « Ł » `l`, « Ø » `o`), puis chaque suite de caractères
+  autres que lettres et chiffres remplacée par un tiret (« Saint-Étienne » et « saint etienne » donnent
+  `saint-etienne`). Sans cela, une recherche qui n'a pas la même casse ou les mêmes accents que la publication tomberait
+  sur une autre partition. Les autres alphabets (grec, cyrillique…) ne sont pas translittérés. Un nom sans lettre
+  latine ni chiffre donnerait une clé vide : `cityKey` lève une erreur, et l'API refuse ce nom (400) avant de l'appeler.
   La même fonction sert à la publication et à la recherche : `cityKey` de
   [backend/utils/tripKeys.js](../../backend/utils/tripKeys.js), avec `parisDay` pour le jour ci-dessous.
 - **`day` à l'heure de Paris** : un départ le 18/12 à 0 h 30 (heure de Paris) est le 17/12 à 23 h 30 en UTC ; il doit
@@ -361,7 +363,28 @@ interrompu. Rejouer le script un autre jour ne déplace donc pas les dates.
 **Repartir de dates fraîches** (trajets passés après la recette) : `npm run seed:trips -- --reset` supprime d'abord les
 16 trajets de démo, leurs copies, leur document MongoDB **et leurs réservations** (dans `bookings`, `bookings_by_trip`,
 `bookings_by_user`), puis les recharge datés du jour. Il ne touche qu'aux identifiants fixes des trajets de démo : à
-réserver aux bases de développement et de recette.
+réserver aux bases de développement et de recette. Pour chaque trajet, dans cet ordre :
+
+| Étape | Requête                                                                                                      |
+| ----- | ------------------------------------------------------------------------------------------------------------ |
+| 1     | `SELECT … FROM trips WHERE trip_id = ?` (`SERIAL`) : clés des copies                                         |
+| 2     | `SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?`                                          |
+| 3     | Par passager : `SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?`, lignes du trajet gardées |
+| 4     | Par réservation trouvée : `BATCH` logué `DELETE FROM bookings WHERE booking_id = ?` et `DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?` |
+| 5     | `DELETE FROM bookings_by_trip WHERE trip_id = ?`                                                             |
+| 6     | `BATCH` logué : suppression des deux copies (`trips_by_route_date`, `trips_by_driver`) avec les clés lues      |
+| 7     | Document MongoDB supprimé (`deleteOne` par `_id`)                                                            |
+| 8     | `DELETE FROM trips WHERE trip_id = ? IF EXISTS` (transaction légère), **en dernier**                         |
+
+- Les réservations sont retrouvées par `bookings_by_user` : un passager qui a réservé, annulé puis réservé de nouveau
+  n'a plus qu'une ligne dans `bookings_by_trip` (Q13 la reprend), mais ses deux réservations restent dans `bookings` et
+  `bookings_by_user`. Leur `created_at` est lu dans `bookings_by_user`, jamais supposé égal à celui de
+  `bookings_by_trip`.
+- La ligne `trips` part en dernier parce qu'elle porte les clés des copies : un `--reset` interrompu peut être relancé
+  et retrouve encore les copies.
+- **Tables à venir** : `--reset` ne nettoie que les tables existantes. Les avis et les positions (Q17 à Q22, clés Redis
+  `{trip:<id>}:pos`) devront y être ajoutés quand elles arriveront, sinon un trajet rechargé garderait les avis et les
+  positions de l'essai précédent (une nouvelle note sur le même trajet serait refusée en 409).
 
 ## Choix à documenter
 
