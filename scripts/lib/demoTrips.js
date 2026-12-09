@@ -78,6 +78,8 @@ export function buildDemoTrips(now) {
             seats_total: seats,
             seats_left: seats,
             status: "planned",
+            // Version of the trip, raised by every lightweight transaction on it (docs/bases/cassandra.md)
+            version: 1,
             pets: options.pets ?? false,
             smoking: options.smoking ?? false,
             luggage: options.luggage,

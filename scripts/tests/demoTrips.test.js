@@ -22,6 +22,10 @@ describe("demo trips", () => {
         );
     });
 
+    it("starts every trip at version 1, like a published trip", () => {
+        assert.ok(trips.every((t) => t.version === 1));
+    });
+
     it("dates every trip after the loading instant", () => {
         for (const trip of trips) assert.ok(trip.departure_time > NOW, `${trip.trip_id} departs before loading`);
     });

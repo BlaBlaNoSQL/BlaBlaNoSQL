@@ -51,7 +51,7 @@ l'ingestion continue et les historiques volumineux, ce que le sujet met en avant
 |---|---|---|
 | Historique des positions et rejeu | ✅ Excellent | `positions_by_trip`, partition `(trip_id, day)`, clustering `ts` : lecture par plage native |
 | Trajets, réservations, utilisateurs, avis | ✅ Bon | Une table par requête, dénormalisation assumée |
-| Places restantes sans surréservation | ✅ Possible | Transaction légère `SET seats_left = ? IF seats_left = ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
+| Places restantes sans surréservation | ✅ Possible | Transaction légère `SET seats_left = ?, version = ? IF seats_left = ? AND version = ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
 | Recherche départ / arrivée / date | ✅ Bon | Partition `(origin_city, destination_city, day)` |
 | Filtres secondaires (prix max, note min, places) | ⚠️ Moyen | Pas de filtre hors clé sans `ALLOW FILTERING` (anti-pattern du cours) ; filtrage côté API sur une partition bornée, ou index SAI de Cassandra 5 à valider |
 | Recherche par proximité (« départs à moins de 10 km ») | ❌ Faible | Aucun index géospatial natif |

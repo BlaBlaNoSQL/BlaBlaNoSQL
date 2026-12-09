@@ -26,6 +26,7 @@ const TRIP_COLUMNS = [
     "seats_total",
     "seats_left",
     "status",
+    "version",
     "pets",
     "smoking",
     "luggage",
