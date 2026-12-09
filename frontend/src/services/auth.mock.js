@@ -8,7 +8,7 @@ import { ApiError } from "./apiClient.js";
 
 const DELAY_MS = 400;
 
-/** Demo account, always available in mock mode. The password is fake and only exists here. */
+/** Password of the demo accounts, always available in mock mode. It is fake and only exists here. */
 const DEMO_PASSWORD = "motdepasse";
 
 /** @type {Map<string, { password: string, user: import("./auth.service.js").User }>} Accounts by e-mail */
@@ -23,6 +23,20 @@ const accounts = new Map([
                 lastName: "Martin",
                 email: "camille.martin@exemple.fr",
                 role: "passager",
+            },
+        },
+    ],
+    [
+        // Driver of demo trips in trips.mock.js (same id), to try publishing and seeing one's passengers
+        "thomas.renard@exemple.fr",
+        {
+            password: DEMO_PASSWORD,
+            user: {
+                id: "mock-driver-1",
+                firstName: "Thomas",
+                lastName: "Renard",
+                email: "thomas.renard@exemple.fr",
+                role: "conducteur",
             },
         },
     ],

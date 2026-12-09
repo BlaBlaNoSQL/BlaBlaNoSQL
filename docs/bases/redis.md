@@ -170,7 +170,7 @@ Chaque entrée a un seul champ, `data`, qui contient un objet JSON :
 {
   "type": "trip.created",
   "id": "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c",
-  "occurredAt": "2026-12-18T17:30:00Z",
+  "occurredAt": "2026-12-18T17:30:00.000Z",
   "payload": {}
 }
 ```
@@ -181,17 +181,62 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
 
 | `type`              | `id`             | `payload`                                                                                   |
 | ------------------- | ---------------- | ------------------------------------------------------------------------------------------- |
-| `trip.created`      | `trip_id`        | Le trajet tel que la recherche l'affiche : villes et coordonnées, `departureTime`, `price`, `seatsTotal`, `seatsLeft`, `status`, conducteur (`id`, `name`, `rating`, `ratingCount`), options |
+| `trip.created`      | `trip_id`        | Le trajet tel que la recherche l'affiche : `version`, `origin` et `destination` (ville et coordonnées), `departureTime`, `price`, `seatsTotal`, `seatsLeft`, `status`, `driver` (`id`, `name`, `rating`, `ratingCount`), options |
 | `trip.updated`      | `trip_id`        | Le trajet complet après modification (même forme)                                           |
-| `trip.deleted`      | `trip_id`        | `{}`                                                                                        |
-| `booking.created`   | `booking_id`     | `tripId`, `seatsLeft` (après la réservation)                                                |
-| `booking.cancelled` | `booking_id`     | `tripId`, `seatsLeft` (après l'annulation)                                                  |
+| `trip.deleted`      | `trip_id`        | `version`                                                                                   |
+| `booking.created`   | `booking_id`     | `tripId`, `seatsLeft` et `version` du trajet (après la réservation)                         |
+| `booking.cancelled` | `booking_id`     | `tripId`, `seatsLeft` et `version` du trajet (après l'annulation)                           |
 | `review.created`    | `review_id`      | `targetUserId`, `rating` (moyenne après l'avis), `ratingCount`                              |
 
 - Les champs du `payload` suivent la casse du [contrat d'API](../api/api-rest.md) (camelCase, en attendant la décision sur
   la casse, [AGENTS.md](../../AGENTS.md) §7).
 - Le `payload` porte l'**état après** le changement, pas la différence : rejouer un événement redonne le même résultat
   (idempotence).
+- **Champs requis**, vérifiés avant l'envoi : `trip.created` et `trip.updated` : `version`, `origin`, `destination`,
+  `departureTime`, `price`, `seatsTotal`, `seatsLeft`, `status`, `driver` (ceux qu'exige le validateur de `trips_search`,
+  [mongodb.md](mongodb.md)) ; `trip.deleted` : `version` ; `booking.created` et `booking.cancelled` : `tripId`,
+  `seatsLeft`, `version` ; `review.created` : `targetUserId`, `rating`, `ratingCount`. Seule l'absence est refusée.
+- **Ordre : la `version` du trajet.** `trips` a une colonne `version` (entier, 1 à la création), augmentée de 1 par
+  **la même transaction légère** que celle qui change `seats_left`, le statut ou le trajet (`IF version = ?`) :
+  Cassandra ordonne donc les versions d'un trajet comme ses écritures (Q6, Q8, Q13, Q14 dans [requetes.md](requetes.md)
+  et [cassandra.md](cassandra.md)). Le consommateur **ignore un événement dont la `version` est strictement inférieure**
+  à celle déjà appliquée à la copie, en retard ou arrivé dans le désordre, et **applique une version égale** : un
+  événement de version `v` décrit l'état après l'écriture `v`, et deux événements peuvent la porter (l'écriture et une
+  étape qui relit `v`) ; ignorer l'égalité perdrait le second. Une étape qui n'écrit pas `trips` publie la version
+  relue, ou rien si le trajet n'existe plus ([requetes.md](requetes.md), « Événements quand aucune version n'est
+  écrite »). La compensation de Q13 publie un `booking.cancelled` pour une réservation qui n'a jamais eu de
+  `booking.created` : un consommateur autre que `trip-indexer` (notifications, par exemple) ne doit pas y voir une
+  annulation par le passager. Ce qui reste à faire :
+  - le champ `version` dans la copie `trips_search` (validateur et [mongodb.md](mongodb.md)) : issue #18, Responsable
+    base secondaire ;
+  - la reconstruction (issue #19) recopie `version` depuis `trips`, sinon le premier événement suivant n'a rien à quoi
+    se comparer.
+- **Ordre des avis** : `review.created` n'a pas de `version`. `ratingCount` ne fait qu'augmenter (un avis n'est jamais
+  supprimé) et sert de repère : le consommateur ignore un `review.created` dont le `ratingCount` est inférieur ou égal à
+  celui déjà appliqué pour ce conducteur. Cela suppose que la moyenne et le nombre d'avis soient écrits ensemble.
+- **Suppression (point ouvert)** : un `trip.updated` en retard ne doit pas recréer un trajet supprimé, donc la `version`
+  du trajet supprimé doit rester connue du consommateur. Comment la garder (collection à part avec durée de vie, ou
+  document gardé avec `status: "deleted"` et exclu des recherches), et ce qu'en fait la reconstruction : à trancher avec
+  le Responsable base secondaire, dans [mongodb.md](mongodb.md).
+- **`occurredAt`** est l'instant de l'écriture (`Date` ou ISO 8601 complet avec fuseau, envoyé avec millisecondes). Il
+  est **informatif** : il ne sert pas à ordonner, car l'horloge de l'API ne suit pas l'ordre des transactions légères.
+
+**Publication** : toute écriture Cassandra sur un trajet, une réservation ou un avis passe par
+`writeThenPublish(type, write, toEvent)` (`backend/utils/writeThenPublish.js`), qui publie avec `tripEventModel`
+(`backend/models/tripEvent.model.js`) seulement après la réussite de l'écriture.
+
+- **Erreur de programmation** : un `type` hors de ce tableau est refusé **avant l'écriture**. Ce qui dépend du résultat de
+  l'écriture (`toEvent` qui lève, `id` qui n'est pas un UUID, champ requis manquant, `version` qui n'est pas un entier
+  ≥ 1, `occurredAt` invalide, type différent de celui annoncé) est vérifié avant l'envoi : l'erreur remonte et donne une
+  500 journalisée, **alors que l'écriture est faite** : un client qui réessaie tombe sur le contrôle de l'écriture
+  elle-même (par exemple `ALREADY_BOOKED` pour une réservation). Choix assumé : ce cas est un bug, à attraper par le test
+  de chaque écriture, alors qu'une panne Redis est un incident normal.
+- **Redis en panne ou trop lent** : l'envoi est refusé tout de suite si le client n'est pas prêt (pas de file d'attente
+  qui grossit pendant une coupure), et borné à 500 ms (`REDIS_TIMEOUT_MS`, comme `withRedis`). Au-delà, ou sur une
+  erreur Redis, la requête reste un succès (Cassandra est la référence ; une erreur ferait réessayer une écriture déjà
+  faite) et l'échec est journalisé. Un événement en retard est écarté par sa `version` ; un événement perdu est
+  rattrapé par le script de reconstruction (issue #19). Cette exception à `backend/AGENTS.md` §3 (comme `forgetUser`)
+  reste à inscrire dans §3 avec l'accord du pôle API.
 
 **Lecture** : groupe de consommateurs `trip-indexer`, créé une fois au démarrage du consommateur.
 

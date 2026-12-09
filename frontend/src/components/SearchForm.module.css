@@ -1,0 +1,22 @@
+.form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    align-items: start;
+    gap: 1rem;
+    padding: clamp(1rem, 2.5vw, 1.25rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-panel);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+}
+
+/* Aligned with the fields, under their labels */
+.submit {
+    align-self: end;
+}
+
+@media (min-width: 60rem) {
+    .form {
+        grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+    }
+}
