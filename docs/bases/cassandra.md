@@ -341,7 +341,8 @@ comptes de démo ; coordonnées des centres-villes (WGS 84, arrondies). Ils serv
   jour de la recette. Un départ à 0 h 30 (Saint-Étienne → Lyon) vérifie que `day` est bien le jour de Paris.
 - **Aucune réservation** : toutes les places sont libres ; la recette réserve elle-même.
 
-Liste des trajets (`NN` = fin de l'identifiant ; jour = lendemain du chargement + décalage ; heure de Paris) :
+Liste des trajets (`NN` = fin de l'identifiant `d1000000-0000-4000-8000-0000000000NN` ; J = jour du chargement, J + 1
+le lendemain ; départ à l'heure de Paris) :
 
 | NN | Conducteur | Trajet | Jour | Départ | Prix | Places | Options |
 | -- | ---------- | ------ | ---- | ------ | ---- | ------ | ------- |
