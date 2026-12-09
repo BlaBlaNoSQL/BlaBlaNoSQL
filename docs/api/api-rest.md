@@ -186,16 +186,17 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
 | GET | /users/:id/reviews | public | Avis reçus par un utilisateur |
 | GET | /users/:id/rating | public | Note moyenne |
 
-Routes encore à implémenter (pôle API) ; le model (`models/review.model.js`) et le service
-(`services/review.service.js`) existent ([socle.md](socle.md)). Le middleware de validation du pôle API vérifie `role`,
-la longueur de `comment` et le curseur de pagination. Aucun code ne fait encore passer un trajet en `done` : d'ici là,
-seuls les trajets importés peuvent recevoir des avis.
+Implémentées en v0.4 : routes, controller et validation (`middlewares/validateReview.js`) du pôle API, branchés sur le
+model et le service du pôle BDD ([socle.md](socle.md)). La validation vérifie les UUID, `rating` (entier de 1 à 5),
+`comment` (500 caractères au plus, vide ramené à `null`), `role` (`driver` ou `passenger`) et la pagination
+(`limit` de 1 à 50, `cursor`). Aucun code ne fait encore passer un trajet en `done` : d'ici là, seuls les trajets importés
+peuvent recevoir des avis.
 
 Qui note qui (décision du 09/12/2026, comme la PR #113 et le front, #104) : seulement le conducteur et un passager,
 l'un sur l'autre. Le conducteur note un passager `confirmed` du trajet, un passager `confirmed` note le conducteur ; un
 passager ne note pas un autre passager.
 
-Contrat détaillé (à implémenter en v0.4 ; requêtes Q17 à Q19 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.4 ; requêtes Q17 à Q19 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
@@ -210,7 +211,7 @@ inventé côté front en attendant) :
   personne (`GET /users/:id/reviews`, première page seulement) et cherche son `authorId` ;
 - un avis donne `authorId` et `authorRole` sans le nom de l'auteur : les écrans écrivent « un passager » ou
   « un conducteur » ;
-- la longueur maximale de `comment` n'est pas donnée : le formulaire s'arrête à 500 caractères ;
+- `comment` : 500 caractères au plus, comme le formulaire ;
 - à partir de quand un trajet peut être noté n'est pas dit : le front ne l'offre que pour un trajet au statut `done`
   (un trajet resté `planned` après son heure de départ n'a peut-être jamais eu lieu). Il faut donc que l'API passe les
   trajets à `done`.
