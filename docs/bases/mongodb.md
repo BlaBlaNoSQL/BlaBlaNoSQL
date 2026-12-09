@@ -122,19 +122,28 @@ npm run indexer
 
 | Événement | Écriture dans `trips_search` |
 |---|---|
-| `trip.created`, `trip.updated` | `replaceOne` du document entier, en *upsert* : le `payload` porte l'état après l'écriture. `origin` et `destination` arrivent sous la forme du contrat d'API (`city`, `lat`, `lon`) et deviennent des points GeoJSON ; `departureTime` devient une date ; seuls les champs de la validation sont recopiés |
+| `trip.created`, `trip.updated` | Document entier, par `updateOne` en *upsert* avec un pipeline (`$replaceWith`, valeurs en `$literal`) : le `payload` porte l'état après l'écriture. Seule exception, `driver` : celui de la copie est gardé s'il compte plus d'avis (`ratingCount`), car un `trip.updated` peut porter une note relue avant un `review.created` déjà appliqué. `origin` et `destination` arrivent sous la forme du contrat d'API (`city`, `lat`, `lon`) et deviennent des points GeoJSON ; `departureTime` devient une date ; seuls les champs de la validation sont recopiés, une option `null` est omise |
 | `booking.created`, `booking.cancelled` | `updateOne` de `seatsLeft`, `version` et `updatedAt`, **sans** *upsert* |
 | `trip.deleted` | `updateOne` : `status: "deleted"`, `version` et `updatedAt`. Le document est **gardé** |
 | `review.created` | `updateMany` sur `driver.id` (index `driver_id`) de `driver.rating` et `driver.ratingCount`, seulement là où `driver.ratingCount` est plus petit |
 
-- **Ordre et rejeu** : chaque écriture d'un trajet porte le filtre `{ _id, version: { $not: { $gt: v } } }`. Un événement
+- **Ordre et rejeu** : chaque écriture d'un trajet porte le filtre `{ _id, version: { $not: { $gt: v } } }` (plus
+  `status: { $ne: "deleted" }`, sauf pour `trip.deleted`). Un événement
   dont la `version` est **strictement plus petite** que celle de la copie ne change rien (en retard, arrivé dans le
   désordre). Une version **égale** est appliquée : tout événement de version `v` décrit l'état après l'écriture `v`, et
   deux événements peuvent porter la même ([redis.md](redis.md)). Rejouer un événement réécrit donc le même état, sans
   doublon : l'*upsert* se fait sur `_id`, et une copie plus récente fait refuser l'insertion (clé en double), comptée
-  comme un événement en retard. `$not` prend aussi une copie sans `version`, comptée comme 0.
-- **Trajet supprimé** : sa copie reste, avec `status: "deleted"` et la version de la suppression. Un `trip.updated`
-  encore en route est alors plus ancien et ignoré, au lieu de recréer le trajet. **Les recherches et statistiques
+  comme un événement en retard. `$not` prend aussi une copie sans `version`, comptée comme 0. Les identifiants
+  (`_id`, `driver.id`) sont écrits en minuscules, comme Cassandra les renvoie : le même UUID en majuscules ne crée pas
+  de seconde copie.
+- **Un événement à la fois**, dans l'ordre du Stream, plutôt qu'un `bulkWrite` par lot (écart voulu avec l'issue #18) :
+  chaque écriture dépend de la copie laissée par la précédente (version, statut, note), et une écriture refusée doit
+  être isolée des autres pour décider de l'acquittement entrée par entrée. Débit suffisant aux volumes du projet.
+- **Trajet supprimé** : sa copie reste, avec `status: "deleted"` et la version de la suppression, et n'est **plus
+  jamais réécrite** par un `trip.*` ou un `booking.*`, quelle que soit leur version : un `trip_id` n'est jamais
+  réutilisé, et un `trip.updated` encore en route (publié par une autre instance de l'API) ne recrée pas le trajet.
+  `trip.deleted` porte la version lue plus 1 ([cassandra.md](cassandra.md), Q8) ; le filtre sur le statut protège la
+  copie même si cette règle est oubliée à la publication. **Les recherches et statistiques
   (Q11, Q12, Q26) excluent ce statut** (pôle API). Ces documents ne sont pas purgés au fil de l'eau : la
   reconstruction (issue #19) les retire, le trajet n'étant plus dans `trips`.
 - **Acquittement** (`XACK`) : une entrée est acquittée une fois la copie écrite, ou ignorée parce qu'elle est en retard.
@@ -148,9 +157,14 @@ npm run indexer
 - **Limites connues** :
   - un `booking.*` ou un `trip.deleted` qui arrive avant le `trip.created` de son trajet ne trouve pas de copie et
     ne change rien ; la copie garde l'état du `trip.created` jusqu'au prochain événement du trajet, ou jusqu'à la
+    reconstruction. En particulier, un `trip.created` arrivé **après** le `trip.deleted` du même trajet crée la copie
+    d'un trajet supprimé, cherchable jusqu'à la reconstruction (deux instances de l'API qui publient dans le
+    désordre : rare) ;
+  - une entrée qui échoue **toujours** sur une autre erreur que celles ci-dessus (document trop gros, par exemple) est
+    relue sans fin, et rien n'est traité derrière elle : le journal répète `… pending entries read again`, et
+    `XPENDING` montre l'entrée. Pas de plafond de livraisons : une panne de MongoDB ferait monter le même compteur, et
+    des événements valides seraient jetés. À retirer à la main (`XACK events:trips trip-indexer <id>`), puis lancer la
     reconstruction ;
-  - la note du conducteur d'un `trip.updated` remplace celle de la copie, même si un `review.created` plus récent est
-    déjà passé : elle se corrige au prochain avis ;
   - un consommateur qui change de nom (autre machine) laisse ses entrées en attente à l'ancien nom : elles se
     voient dans `XPENDING` et se reprennent avec `XAUTOCLAIM`, que le consommateur ne fait pas encore.
 
@@ -197,8 +211,8 @@ npm run reindex:mongo -- --yes
   notes de tous les documents jusqu'au `review.created` suivant.
 - **`version` et trajets supprimés** : `trips.version` existe ([cassandra.md](cassandra.md)) et la validation de
   `trips_search` accepte le champ `version` (issue #18), mais `toSearchDocument` ne le recopie pas encore : les
-  documents reconstruits n'en ont pas (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un trajet absent de `trips` sont supprimées.
-  Au redémarrage du consommateur, un événement en attente plus ancien que la copie reconstruite peut donc encore
+  documents reconstruits n'en ont pas (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un
+  trajet absent de `trips` sont supprimées. Au redémarrage du consommateur, un événement en attente plus ancien que la copie reconstruite peut donc encore
   s'appliquer, jusqu'au prochain événement du trajet. **Reste à faire** : `toSearchDocument` recopie `version`, et
   l'écriture devient conditionnelle (seulement sur une copie absente ou de version plus petite), comme celle du
   consommateur ([redis.md](redis.md), « Ordre »).
