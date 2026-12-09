@@ -39,7 +39,8 @@ export function BookingPanel({ trip, onTripChange }) {
         const created = await tripsService.bookTrip(getToken(), trip.id, seats);
         setBooking(created);
         setIsCancelled(false);
-        onTripChange(created.trip);
+        // The answer does not carry the trip: the seats left are updated here, the API checked them
+        onTripChange({ ...trip, seatsLeft: trip.seatsLeft - created.seats });
     });
 
     const cancel = useFormSubmit(async () => {

@@ -3,7 +3,6 @@ import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar.jsx";
 import { DataState } from "../components/DataState.jsx";
 import { PageTitle } from "../components/PageTitle.jsx";
-import { StatusBadge } from "../components/StatusBadge.jsx";
 import { TripRoute } from "../components/TripRoute.jsx";
 import { formatLongDay, formatShortName, plural, toDateInputValue } from "../format.js";
 import { useAuth } from "../hooks/useAuth.js";
@@ -67,11 +66,11 @@ function TripDetails({ initialTrip }) {
 
                     <section className={styles.card} aria-labelledby="driver-name">
                         <div className={styles.driver}>
-                            <Avatar person={trip.driver} />
+                            <Avatar name={trip.driver.name} />
                             <div>
                                 <p className={styles.eyebrow}>Conducteur</p>
                                 <h2 id="driver-name" className={styles.driverName}>
-                                    {formatShortName(trip.driver)}
+                                    {trip.driver.name ?? "Nom non communiqué"}
                                 </h2>
                             </div>
                         </div>
@@ -117,11 +116,10 @@ function Passengers({ trip }) {
                     <ul className={styles.passengers}>
                         {passengers?.map((passenger) => (
                             <li key={passenger.bookingId} className={styles.passenger}>
-                                <Avatar person={passenger} tone="warm" size="sm" />
+                                <Avatar name={formatShortName(passenger)} tone="warm" size="sm" />
                                 <span>
                                     {formatShortName(passenger)} · {plural(passenger.seats, "place")}
                                 </span>
-                                {passenger.status === "pending" && <StatusBadge tone="warning">En attente</StatusBadge>}
                             </li>
                         ))}
                     </ul>

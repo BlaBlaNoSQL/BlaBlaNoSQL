@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { formatPrice, formatSeatsLeft, formatShortName, formatTime } from "../format.js";
+import { formatPrice, formatSeatsLeft, formatTime } from "../format.js";
 import { tripPath } from "../routes.js";
 import { Avatar } from "./Avatar.jsx";
 import { TripRoute } from "./TripRoute.jsx";
@@ -27,10 +27,10 @@ export function TripCard({ trip }) {
             <TripRoute trip={trip} className={styles.route} />
 
             <div className={styles.driver}>
-                <Avatar person={trip.driver} />
+                <Avatar name={trip.driver.name} />
                 <p>
                     <span className="visually-hidden">Conducteur : </span>
-                    {formatShortName(trip.driver)}
+                    {trip.driver.name ?? "Nom non communiqué"}
                 </p>
             </div>
 

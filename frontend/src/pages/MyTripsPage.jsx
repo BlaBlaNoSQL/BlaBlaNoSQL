@@ -5,7 +5,7 @@ import { DataState, EmptyState } from "../components/DataState.jsx";
 import { FormAlert } from "../components/FormAlert.jsx";
 import { PageTitle } from "../components/PageTitle.jsx";
 import { StatusBadge } from "../components/StatusBadge.jsx";
-import { formatShortDay, formatShortName, formatTime, isPast, plural } from "../format.js";
+import { formatShortDay, formatTime, isPast, plural } from "../format.js";
 import { useAuth } from "../hooks/useAuth.js";
 import { useFormSubmit } from "../hooks/useFormSubmit.js";
 import { useMyBookings, useMyTrips } from "../hooks/useTrips.js";
@@ -66,7 +66,9 @@ function Bookings({ past }) {
     const { status, data, error, refresh } = useMyBookings();
     // Cancelled here: the line is updated in place rather than reloading the whole list
     const [cancelledIds, setCancelledIds] = useState(() => new Set());
+    // shortcut: a booking whose trip was deleted (trip null) is not listed; show it as such if people ask for it
     const bookings = (data ?? [])
+        .filter((booking) => booking.trip !== null)
         .map((booking) => (cancelledIds.has(booking.id) ? { ...booking, status: "cancelled" } : booking))
         .filter((booking) => isPast(booking.trip.departureTime) === past)
         .sort((a, b) => (past ? -1 : 1) * a.trip.departureTime.localeCompare(b.trip.departureTime));
@@ -131,7 +133,9 @@ function BookingRow({ booking, canCancel, onCancelled }) {
     return (
         <TripRow
             trip={trip}
-            detail={`Conducteur : ${formatShortName(trip.driver)} · ${plural(booking.seats, "place")}`}
+            detail={[trip.driver.name && `Conducteur : ${trip.driver.name}`, plural(booking.seats, "place")]
+                .filter(Boolean)
+                .join(" · ")}
             badge={
                 <StatusBadge tone={isActive && isPast(trip.departureTime) ? "neutral" : bookingStatus.tone}>
                     {isActive && isPast(trip.departureTime) ? "Terminé" : bookingStatus.label}

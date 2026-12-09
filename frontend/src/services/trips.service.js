@@ -1,37 +1,20 @@
 import { ApiError, request } from "./apiClient.js";
 
 /**
- * Calls of the trip, search and booking routes of docs/api/api-rest.md: `GET /trips/search`, `GET /trips/:id`,
- * `POST /trips`, `GET /users/me/trips`, `POST /trips/:id/bookings`, `GET /trips/:id/bookings`,
- * `DELETE /bookings/:id` and `GET /users/me/bookings`. This file is the only one that knows the shape of their bodies.
+ * Calls of the trip, search and booking routes, as described in docs/api/api-rest.md (detailed contract of v0.3):
+ * `GET /trips/search`, `GET /trips/:id`, `POST /trips`, `GET /users/me/trips`, `POST /trips/:id/bookings`,
+ * `DELETE /bookings/:id`, `GET /users/me/bookings` and `GET /trips/:id/bookings`. This file is the only one that
+ * knows the shape of their bodies: the screens get the Trip, Booking and Passenger objects described below.
  *
- * The contract does not describe those bodies yet, so what is read and sent here is a PROPOSAL, to be confirmed
- * by the API team. Field names follow the columns of the `trips` and `bookings` tables (database/schema.cql),
- * in camelCase like the authentication routes:
- * - Trip:    `{ id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status, pets, smoking,
- *            driver: { id, firstName, lastName } }` (`departureTime`: ISO 8601, `price`: euros per seat);
- * - search:  query `from`, `to`, `date` (YYYY-MM-DD), `seatsMin`, `priceMax`, `sort` ("departure" or "price"),
- *            answer `{ trips: Trip[] }`;
- * - publish: sent `{ originCity, destinationCity, departureTime, price, seatsTotal, pets, smoking }`, answer the Trip;
- * - book:    sent `{ seats }`, answer the Booking (409 when there are not enough seats left);
- * - Booking: `{ id, seats, status, createdAt, trip: Trip }` (`status`: "pending", "confirmed" or "cancelled");
- * - passengers of a trip: `{ passengers: [{ bookingId, firstName, lastName, seats, status }] }`;
- * - my trips: `{ trips: Trip[] }`, my bookings: `{ bookings: Booking[] }`, cancel: answer 204;
- * - error codes: TRIP_NOT_FOUND, BOOKING_NOT_FOUND (404), OWN_TRIP, FORBIDDEN (403), ALREADY_BOOKED, NO_SEATS_LEFT (409).
+ * Gaps of the contract, to settle with the API team (until then, nothing is invented here):
+ * - `POST /trips` asks for `lat` and `lon` with each city, but the form only knows city names: only `{ city }` is sent;
+ * - `GET /trips/:id` and the `trip` of `GET /users/me/bookings` give `driverId` without a name: the name is then
+ *   unknown (`driver.name` is null) until they give `driver: { id, name }` as `GET /trips/search` does;
+ * - pagination (`?limit=`, `?page=` or a cursor) is not settled: only the first page of each list is read;
+ * - booking one's own trip answers 403 without an error code.
  *
- * Still open with the API team: `price` as a JSON number (a Cassandra `decimal` is often sent as a string); the
- * `?limit=` and `?page=` pagination of the lists (docs/api/api-rest.md), not read here yet; the day of a search and
- * of a departure in the Europe/Paris time zone, as in database/schema.cql (the screens use the browser's).
- *
- * With `VITE_USE_MOCK_TRIPS=true` in development (never in a production build), the calls are answered by a fake
- * service (trips.mock.js) instead of the API.
- */
-
-/**
- * @typedef {object} Driver
- * @property {string} id
- * @property {string} firstName
- * @property {string} lastName
+ * With `VITE_USE_MOCK_TRIPS=true` in development (never in a production build), the bodies come from a fake service
+ * (trips.mock.js) that answers like the contract, and are read by the same code as the API's.
  */
 
 /**
@@ -43,39 +26,38 @@ import { ApiError, request } from "./apiClient.js";
  * @property {number} price Euros per seat
  * @property {number} seatsTotal
  * @property {number} seatsLeft
- * @property {string} status
+ * @property {string} status "planned", "in_progress", "done" or "cancelled" (list still to be confirmed by the API)
  * @property {boolean} pets
  * @property {boolean} smoking
- * @property {Driver} driver
+ * @property {{ id: string | null, name: string | null }} driver Null when the route does not give them
  */
 
-/**
- * @typedef {"pending" | "confirmed" | "cancelled"} BookingStatus
- */
+/** @typedef {"pending" | "confirmed" | "cancelled"} BookingStatus */
 
 /**
  * @typedef {object} Booking
  * @property {string} id
+ * @property {string} tripId
  * @property {number} seats
  * @property {BookingStatus} status
  * @property {string} createdAt ISO 8601
- * @property {Trip} trip
+ * @property {Trip | null} trip Null when the trip has been deleted (or is not sent, as by `POST /trips/:id/bookings`)
  */
 
 /**
+ * A confirmed booking of a trip, as its driver sees it.
  * @typedef {object} Passenger
  * @property {string} bookingId
  * @property {string} firstName
  * @property {string} lastName
  * @property {number} seats
- * @property {BookingStatus} status
  */
 
 /**
  * @typedef {object} SearchParams
  * @property {string} from Departure city
  * @property {string} to Arrival city
- * @property {string} date Day of departure, YYYY-MM-DD
+ * @property {string} date Day of departure, YYYY-MM-DD (Paris time for the API)
  * @property {number} [seatsMin]
  * @property {number} [priceMax]
  * @property {"departure" | "price"} [sort]
@@ -100,24 +82,28 @@ const isText = (value) => typeof value === "string" && value !== "";
 /** @param {unknown} value @returns {boolean} */
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 
+/** @param {string} what @returns {ApiError} */
+const invalid = (what) => new ApiError("INVALID_RESPONSE", `The API answered with ${what} that misses a field`);
+
 /**
- * Checks the shape of a trip sent by the API, so that an unexpected answer fails here rather than as a blank screen.
+ * Reads a trip, whichever route sent it: detail (`origin`, `destination`, `driverId`, `options`), search result
+ * (the same with `driver: { id, name }`) or list of one's published trips (`originCity`, `destinationCity`).
+ * An unexpected answer fails here rather than as a blank screen.
  * @param {any} body
  * @returns {Trip}
- * @throws {ApiError} "INVALID_RESPONSE" when a field is missing
  */
 export function toTrip(body) {
-    const { id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status, driver } = body ?? {};
+    const { id, departureTime, price, seatsTotal, seatsLeft, status, driver, driverId, options } = body ?? {};
+    const originCity = body?.origin?.city ?? body?.originCity;
+    const destinationCity = body?.destination?.city ?? body?.destinationCity;
     const valid =
         [id, originCity, destinationCity, departureTime, status].every(isText) &&
         !Number.isNaN(Date.parse(departureTime)) &&
         typeof price === "number" &&
         isCount(seatsTotal) &&
         isCount(seatsLeft) &&
-        isText(driver?.id) &&
-        isText(driver?.firstName) &&
-        typeof driver?.lastName === "string";
-    if (!valid) throw new ApiError("INVALID_RESPONSE", "The API answered with a trip that misses a field");
+        (driver == null || isText(driver.id));
+    if (!valid) throw invalid("a trip");
     return {
         id,
         originCity,
@@ -127,34 +113,44 @@ export function toTrip(body) {
         seatsTotal,
         seatsLeft,
         status,
-        pets: body.pets === true,
-        smoking: body.smoking === true,
-        driver: { id: driver.id, firstName: driver.firstName, lastName: driver.lastName },
+        pets: options?.pets === true,
+        smoking: options?.smoking === true,
+        driver: driver
+            ? { id: driver.id, name: isText(driver.name) ? driver.name : null }
+            : { id: isText(driverId) ? driverId : null, name: null },
     };
 }
 
 /**
  * @param {any} body
  * @returns {Booking}
- * @throws {ApiError} "INVALID_RESPONSE" when a field is missing
  */
 export function toBooking(body) {
-    const { id, seats, status, createdAt, trip } = body ?? {};
-    if (!isText(id) || !isCount(seats) || !isText(status) || !isText(createdAt)) {
-        throw new ApiError("INVALID_RESPONSE", "The API answered with a booking that misses a field");
-    }
-    return { id, seats, status, createdAt, trip: toTrip(trip) };
+    const { id, tripId, seats, status, createdAt, trip } = body ?? {};
+    if (![id, tripId, status, createdAt].every(isText) || !isCount(seats)) throw invalid("a booking");
+    return { id, tripId, seats, status, createdAt, trip: trip ? toTrip(trip) : null };
 }
 
 /**
  * @param {any} body
- * @param {string} key Name of the list in the body
+ * @returns {Passenger}
+ */
+function toPassenger(body) {
+    const { bookingId, firstName, lastName, seats } = body ?? {};
+    if (![bookingId, firstName].every(isText) || typeof lastName !== "string" || !isCount(seats)) {
+        throw invalid("a passenger");
+    }
+    return { bookingId, firstName, lastName, seats };
+}
+
+/**
+ * shortcut: first page only, as long as the pagination of the contract is not settled; read the next pages then.
+ * @param {any} body
  * @returns {any[]}
  */
-function readList(body, key) {
-    const list = body?.[key];
-    if (!Array.isArray(list)) throw new ApiError("INVALID_RESPONSE", `The API answered without a "${key}" list`);
-    return list;
+function readItems(body) {
+    if (!Array.isArray(body?.items)) throw new ApiError("INVALID_RESPONSE", 'The API answered without an "items" list');
+    return body.items;
 }
 
 /**
@@ -163,14 +159,15 @@ function readList(body, key) {
  * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<Trip[]>}
  */
-export async function searchTrips(params, { signal } = {}) {
-    if (USE_MOCK) return (await loadMock()).searchTrips(params);
+export async function searchTrips({ from, to, date, seatsMin, priceMax, sort }, { signal } = {}) {
+    const query = new URLSearchParams({ from, to, date, sort: sort === "price" ? "price" : "departureTime" });
+    if (seatsMin !== undefined) query.set("seatsMin", String(seatsMin));
+    if (priceMax !== undefined) query.set("priceMax", String(priceMax));
 
-    const query = new URLSearchParams();
-    for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== "") query.set(key, String(value));
-    }
-    return readList(await request(`/trips/search?${query}`, { signal }), "trips").map(toTrip);
+    const body = USE_MOCK
+        ? await (await loadMock()).searchTrips(query)
+        : await request(`/trips/search?${query}`, { signal });
+    return readItems(body).map(toTrip);
 }
 
 /**
@@ -180,9 +177,10 @@ export async function searchTrips(params, { signal } = {}) {
  * @throws {ApiError} 404 when the trip does not exist
  */
 export async function getTrip(tripId, { signal } = {}) {
-    if (USE_MOCK) return (await loadMock()).getTrip(tripId);
-
-    return toTrip(await request(`/trips/${encodeURIComponent(tripId)}`, { signal }));
+    const body = USE_MOCK
+        ? await (await loadMock()).getTrip(tripId)
+        : await request(`/trips/${encodeURIComponent(tripId)}`, { signal });
+    return toTrip(body);
 }
 
 /**
@@ -192,14 +190,26 @@ export async function getTrip(tripId, { signal } = {}) {
  * @returns {Promise<Trip>}
  * @throws {ApiError} 400 for invalid data, 403 when the person is not a driver
  */
-export async function publishTrip(token, trip) {
-    if (USE_MOCK) return (await loadMock()).publishTrip(token, trip);
-
-    const body = await request("/trips", {
-        method: "POST",
-        headers: { ...bearer(token), "Content-Type": "application/json" },
-        body: JSON.stringify(trip),
-    });
+export async function publishTrip(
+    token,
+    { originCity, destinationCity, departureTime, price, seatsTotal, pets, smoking },
+) {
+    // The contract also asks for lat and lon: see the gaps at the top of this file
+    const sent = {
+        origin: { city: originCity },
+        destination: { city: destinationCity },
+        departureTime,
+        price,
+        seatsTotal,
+        options: { pets, smoking },
+    };
+    const body = USE_MOCK
+        ? await (await loadMock()).publishTrip(token, sent)
+        : await request("/trips", {
+              method: "POST",
+              headers: { ...bearer(token), "Content-Type": "application/json" },
+              body: JSON.stringify(sent),
+          });
     return toTrip(body);
 }
 
@@ -210,27 +220,28 @@ export async function publishTrip(token, trip) {
  * @returns {Promise<Trip[]>}
  */
 export async function getMyTrips(token, { signal } = {}) {
-    if (USE_MOCK) return (await loadMock()).getMyTrips(token);
-
-    return readList(await request("/users/me/trips", { signal, headers: bearer(token) }), "trips").map(toTrip);
+    const body = USE_MOCK
+        ? await (await loadMock()).getMyTrips(token)
+        : await request("/users/me/trips", { signal, headers: bearer(token) });
+    return readItems(body).map(toTrip);
 }
 
 /**
- * Books seats on a trip.
+ * Books seats on a trip. The answer does not carry the trip: its seats left are to be updated by the caller.
  * @param {string} token
  * @param {string} tripId
  * @param {number} seats
  * @returns {Promise<Booking>}
- * @throws {ApiError} 403 on one's own trip, 409 when there are not enough seats left
+ * @throws {ApiError} 403 on one's own trip, 409 when there are not enough seats left or the trip is already booked
  */
 export async function bookTrip(token, tripId, seats) {
-    if (USE_MOCK) return (await loadMock()).bookTrip(token, tripId, seats);
-
-    const body = await request(`/trips/${encodeURIComponent(tripId)}/bookings`, {
-        method: "POST",
-        headers: { ...bearer(token), "Content-Type": "application/json" },
-        body: JSON.stringify({ seats }),
-    });
+    const body = USE_MOCK
+        ? await (await loadMock()).bookTrip(token, tripId, { seats })
+        : await request(`/trips/${encodeURIComponent(tripId)}/bookings`, {
+              method: "POST",
+              headers: { ...bearer(token), "Content-Type": "application/json" },
+              body: JSON.stringify({ seats }),
+          });
     return toBooking(body);
 }
 
@@ -252,28 +263,22 @@ export async function cancelBooking(token, bookingId) {
  * @returns {Promise<Booking[]>}
  */
 export async function getMyBookings(token, { signal } = {}) {
-    if (USE_MOCK) return (await loadMock()).getMyBookings(token);
-
-    return readList(await request("/users/me/bookings", { signal, headers: bearer(token) }), "bookings").map(toBooking);
+    const body = USE_MOCK
+        ? await (await loadMock()).getMyBookings(token)
+        : await request("/users/me/bookings", { signal, headers: bearer(token) });
+    return readItems(body).map(toBooking);
 }
 
 /**
- * Passengers of a trip. Only for the driver who published it.
+ * Confirmed bookings of a trip. Its driver only.
  * @param {string} token
  * @param {string} tripId
  * @param {{ signal?: AbortSignal }} [options]
  * @returns {Promise<Passenger[]>}
  */
 export async function getTripPassengers(token, tripId, { signal } = {}) {
-    if (USE_MOCK) return (await loadMock()).getTripPassengers(token, tripId);
-
-    const body = await request(`/trips/${encodeURIComponent(tripId)}/bookings`, { signal, headers: bearer(token) });
-    return readList(body, "passengers").map((passenger) => {
-        const { bookingId, firstName, lastName, seats, status } = passenger ?? {};
-        const valid = [bookingId, firstName, status].every(isText) && typeof lastName === "string" && isCount(seats);
-        if (!valid) {
-            throw new ApiError("INVALID_RESPONSE", "The API answered with a passenger that misses a field");
-        }
-        return { bookingId, firstName, lastName, seats, status };
-    });
+    const body = USE_MOCK
+        ? await (await loadMock()).getTripPassengers(token, tripId)
+        : await request(`/trips/${encodeURIComponent(tripId)}/bookings`, { signal, headers: bearer(token) });
+    return readItems(body).map(toPassenger);
 }

@@ -3,20 +3,34 @@ import { getMe as getMockUser } from "./auth.mock.js";
 
 /**
  * FAKE trip and booking service, used instead of the API when VITE_USE_MOCK_TRIPS=true (see trips.service.js).
- * It answers with the same shapes and the same errors as the proposal documented there. Everything lives in memory
- * only: a page reload brings the demo trips back and forgets what was published or booked. Never meant for production.
+ * It answers with the bodies and the errors of the contract (docs/api/api-rest.md), which trips.service.js then reads
+ * as it reads the API's. Everything lives in memory only: a page reload brings the demo trips back and forgets what
+ * was published or booked. Never meant for production.
  */
 
 const DELAY_MS = 400;
 
 const wait = () => new Promise((resolve) => setTimeout(resolve, DELAY_MS));
 
-/** Demo drivers. Thomas is also a mock account (auth.mock.js), to try the driver's side. */
-const DRIVERS = {
-    thomas: { id: "mock-driver-1", firstName: "Thomas", lastName: "Renard" },
-    sarah: { id: "mock-driver-2", firstName: "Sarah", lastName: "Lemoine" },
-    karim: { id: "mock-driver-3", firstName: "Karim", lastName: "Benali" },
-    julie: { id: "mock-driver-4", firstName: "Julie", lastName: "Morel" },
+/** Names of the people known here, by id. Thomas is also a mock account (auth.mock.js), to try the driver's side. */
+const people = new Map([
+    ["mock-driver-1", { firstName: "Thomas", lastName: "Renard" }],
+    ["mock-driver-2", { firstName: "Sarah", lastName: "Lemoine" }],
+    ["mock-driver-3", { firstName: "Karim", lastName: "Benali" }],
+    ["mock-driver-4", { firstName: "Julie", lastName: "Morel" }],
+    ["mock-p-1", { firstName: "Léa", lastName: "Dubois" }],
+    ["mock-p-2", { firstName: "Adrien", lastName: "Martin" }],
+    ["mock-p-3", { firstName: "Nora", lastName: "Petit" }],
+]);
+
+/** Coordinates of the demo cities (WGS 84), as the contract sends them with each city. */
+const PLACES = {
+    Limoges: { city: "Limoges", lat: 45.8336, lon: 1.2611 },
+    Bordeaux: { city: "Bordeaux", lat: 44.8378, lon: -0.5792 },
+    "Clermont-Ferrand": { city: "Clermont-Ferrand", lat: 45.7772, lon: 3.087 },
+    Paris: { city: "Paris", lat: 48.8566, lon: 2.3522 },
+    Poitiers: { city: "Poitiers", lat: 46.5802, lon: 0.3404 },
+    Lyon: { city: "Lyon", lat: 45.764, lon: 4.8357 },
 };
 
 /**
@@ -35,51 +49,40 @@ function departureIn(daysFromToday, time) {
 let nextId = 1;
 const newId = (prefix) => `mock-${prefix}-${nextId++}`;
 
-/** @returns {import("./trips.service.js").Trip} */
-function demoTrip(driver, originCity, destinationCity, days, time, price, seatsTotal, seatsLeft, options = {}) {
+/** A trip stored as `GET /trips/:id` gives it. */
+function demoTrip(driverId, origin, destination, days, time, price, seatsTotal, seatsLeft, options = {}) {
     return {
         id: newId("trip"),
-        originCity,
-        destinationCity,
+        driverId,
+        origin: PLACES[origin],
+        destination: PLACES[destination],
         departureTime: departureIn(days, time),
         price,
         seatsTotal,
         seatsLeft,
-        status: "active",
-        pets: options.pets ?? false,
-        smoking: options.smoking ?? false,
-        driver,
+        status: "planned",
+        options: { pets: options.pets ?? false, smoking: options.smoking ?? false, luggage: "medium" },
+        createdAt: new Date().toISOString(),
     };
 }
 
-/** @type {import("./trips.service.js").Trip[]} */
 const trips = [
-    demoTrip(DRIVERS.thomas, "Limoges", "Bordeaux", 1, "07:10", 18, 4, 2),
-    demoTrip(DRIVERS.sarah, "Limoges", "Bordeaux", 1, "08:30", 20, 3, 1, { pets: true }),
-    demoTrip(DRIVERS.karim, "Limoges", "Bordeaux", 1, "13:00", 17, 3, 3),
-    demoTrip(DRIVERS.julie, "Limoges", "Bordeaux", 1, "18:15", 19, 3, 0),
-    demoTrip(DRIVERS.thomas, "Limoges", "Clermont-Ferrand", 3, "09:00", 22, 3, 1),
-    demoTrip(DRIVERS.thomas, "Limoges", "Paris", 10, "08:00", 35, 4, 4),
-    demoTrip(DRIVERS.sarah, "Bordeaux", "Limoges", 2, "17:45", 18, 3, 2, { smoking: true }),
-    demoTrip(DRIVERS.karim, "Limoges", "Poitiers", 2, "17:45", 12, 4, 3),
-    demoTrip(DRIVERS.julie, "Paris", "Lyon", 1, "07:30", 32, 3, 2),
+    demoTrip("mock-driver-1", "Limoges", "Bordeaux", 1, "07:10", 18, 4, 2),
+    demoTrip("mock-driver-2", "Limoges", "Bordeaux", 1, "08:30", 20, 3, 1, { pets: true }),
+    demoTrip("mock-driver-3", "Limoges", "Bordeaux", 1, "13:00", 17, 3, 3),
+    demoTrip("mock-driver-4", "Limoges", "Bordeaux", 1, "18:15", 19, 3, 0),
+    demoTrip("mock-driver-1", "Limoges", "Clermont-Ferrand", 3, "09:00", 22, 3, 1),
+    demoTrip("mock-driver-1", "Limoges", "Paris", 10, "08:00", 35, 4, 4),
+    demoTrip("mock-driver-2", "Bordeaux", "Limoges", 2, "17:45", 18, 3, 2, { smoking: true }),
+    demoTrip("mock-driver-3", "Limoges", "Poitiers", 2, "17:45", 12, 4, 3),
+    demoTrip("mock-driver-4", "Paris", "Lyon", 1, "07:30", 32, 3, 2),
 ];
 
-/**
- * @typedef {object} StoredBooking
- * @property {string} id
- * @property {string} tripId
- * @property {{ id: string, firstName: string, lastName: string }} user
- * @property {number} seats
- * @property {import("./trips.service.js").BookingStatus} status
- * @property {string} createdAt
- */
-
-/** @type {StoredBooking[]} Demo passengers, so that a driver sees bookings on the trips already full */
+/** Bookings stored as `POST /trips/:id/bookings` gives them. Demo passengers, so that a driver sees some. */
 const bookings = [
-    { tripId: trips[0].id, user: { id: "mock-p-1", firstName: "Léa", lastName: "Dubois" }, seats: 1 },
-    { tripId: trips[0].id, user: { id: "mock-p-2", firstName: "Adrien", lastName: "Martin" }, seats: 1 },
-    { tripId: trips[4].id, user: { id: "mock-p-3", firstName: "Nora", lastName: "Petit" }, seats: 2 },
+    { tripId: trips[0].id, userId: "mock-p-1", seats: 1 },
+    { tripId: trips[0].id, userId: "mock-p-2", seats: 1 },
+    { tripId: trips[4].id, userId: "mock-p-3", seats: 2 },
 ].map((booking) => ({ ...booking, id: newId("booking"), status: "confirmed", createdAt: new Date().toISOString() }));
 
 /** Same normalisation as the API should do on city names: no accents, no case, no spaces around. */
@@ -97,6 +100,12 @@ function localDay(iso) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** @param {string} id @returns {string} e.g. "Thomas R." (the contract does not say which form `name` takes) */
+function nameOf(id) {
+    const person = people.get(id);
+    return person ? `${person.firstName} ${person.lastName.charAt(0)}.`.trim() : "Conducteur";
+}
+
 /**
  * Who the token belongs to. A mock token (auth.mock.js) gives the full account; a real JWT, when only the trips
  * are mocked, gives its `sub` and `role` (read without checking the signature: mock only).
@@ -104,13 +113,19 @@ function localDay(iso) {
  * @returns {Promise<{ id: string, firstName: string, lastName: string, role: string }>}
  */
 async function userOf(token) {
-    if (token?.startsWith("mock-token:")) return getMockUser(token);
-    try {
-        const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-        return { id: String(payload.sub), firstName: "Vous", lastName: "", role: String(payload.role) };
-    } catch {
-        throw new ApiError("UNAUTHORIZED", "Unknown token", 401);
+    let user;
+    if (token?.startsWith("mock-token:")) {
+        user = await getMockUser(token);
+    } else {
+        try {
+            const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+            user = { id: String(payload.sub), firstName: "Vous", lastName: "", role: String(payload.role) };
+        } catch {
+            throw new ApiError("UNAUTHORIZED", "Unknown token", 401);
+        }
     }
+    if (!people.has(user.id)) people.set(user.id, { firstName: user.firstName, lastName: user.lastName });
+    return user;
 }
 
 /** @param {string} tripId */
@@ -120,78 +135,95 @@ function findTrip(tripId) {
     return trip;
 }
 
-/** @param {StoredBooking} booking @returns {import("./trips.service.js").Booking} */
-function toBooking({ id, seats, status, createdAt, tripId }) {
-    return { id, seats, status, createdAt, trip: { ...findTrip(tripId) } };
+/** @returns {object} A copy, so that the screens never change what is stored here */
+const copy = (value) => structuredClone(value);
+
+/** A result of `GET /trips/search`: the detail without `driverId` and `createdAt`, with the driver. */
+function searchItem(trip) {
+    const { driverId, ...item } = copy(trip);
+    delete item.createdAt;
+    return { ...item, driver: { id: driverId, name: nameOf(driverId), rating: null, ratingCount: 0 } };
 }
 
-/** @param {import("./trips.service.js").SearchParams} params */
-export async function searchTrips({ from, to, date, seatsMin = 1, priceMax, sort = "departure" }) {
+/** @param {URLSearchParams} query Parameters of `GET /trips/search` */
+export async function searchTrips(query) {
     await wait();
+    const seatsMin = Number(query.get("seatsMin") ?? 1);
+    const priceMax = query.has("priceMax") ? Number(query.get("priceMax")) : undefined;
     const found = trips.filter(
         (trip) =>
-            trip.status === "active" &&
-            cityKey(trip.originCity) === cityKey(from) &&
-            cityKey(trip.destinationCity) === cityKey(to) &&
-            localDay(trip.departureTime) === date &&
+            trip.status === "planned" &&
+            cityKey(trip.origin.city) === cityKey(query.get("from") ?? "") &&
+            cityKey(trip.destination.city) === cityKey(query.get("to") ?? "") &&
+            localDay(trip.departureTime) === query.get("date") &&
             // A full trip is still listed, marked "Complet" (mock-up 02), whatever the number of seats asked for
             (trip.seatsLeft === 0 || trip.seatsLeft >= seatsMin) &&
             (priceMax === undefined || trip.price <= priceMax),
     );
     const byDeparture = (a, b) => a.departureTime.localeCompare(b.departureTime);
-    found.sort(sort === "price" ? (a, b) => a.price - b.price || byDeparture(a, b) : byDeparture);
-    return found.map((trip) => ({ ...trip }));
+    found.sort(query.get("sort") === "price" ? (a, b) => a.price - b.price || byDeparture(a, b) : byDeparture);
+    return { items: found.map(searchItem), pagination: { page: 1, total: found.length } };
 }
 
 /** @param {string} tripId */
 export async function getTrip(tripId) {
     await wait();
-    return { ...findTrip(tripId) };
+    return copy(findTrip(tripId));
 }
 
-export async function publishTrip(
-    token,
-    { originCity, destinationCity, departureTime, price, seatsTotal, pets, smoking },
-) {
+/** @param {string} token @param {any} body Body of `POST /trips` */
+export async function publishTrip(token, { origin, destination, departureTime, price, seatsTotal, options = {} }) {
     await wait();
     const user = await userOf(token);
     if (user.role !== "conducteur") throw new ApiError("FORBIDDEN", "Drivers only", 403);
+    // shortcut: lat and lon are not required here, as the form cannot send them yet (see trips.service.js)
+    const place = (city) => PLACES[city.trim()] ?? { city: city.trim() };
     const trip = {
         id: newId("trip"),
-        originCity: originCity.trim(),
-        destinationCity: destinationCity.trim(),
+        driverId: user.id,
+        origin: place(origin.city),
+        destination: place(destination.city),
         departureTime,
         price,
         seatsTotal,
         seatsLeft: seatsTotal,
-        status: "active",
-        pets,
-        smoking,
-        driver: { id: user.id, firstName: user.firstName, lastName: user.lastName },
+        status: "planned",
+        options: { pets: options.pets === true, smoking: options.smoking === true, luggage: "medium" },
+        createdAt: new Date().toISOString(),
     };
     trips.push(trip);
-    return { ...trip };
+    return copy(trip);
 }
 
+/** @param {string} token */
 export async function getMyTrips(token) {
     await wait();
     const user = await userOf(token);
     if (user.role !== "conducteur") throw new ApiError("FORBIDDEN", "Drivers only", 403);
-    return trips
-        .filter((trip) => trip.driver.id === user.id)
+    const items = trips
+        .filter((trip) => trip.driverId === user.id)
         .sort((a, b) => b.departureTime.localeCompare(a.departureTime))
-        .map((trip) => ({ ...trip }));
+        .map(({ id, origin, destination, departureTime, price, seatsTotal, seatsLeft, status }) => ({
+            id,
+            originCity: origin.city,
+            destinationCity: destination.city,
+            departureTime,
+            price,
+            seatsTotal,
+            seatsLeft,
+            status,
+        }));
+    return { items, pagination: { page: 1, total: items.length } };
 }
 
-export async function bookTrip(token, tripId, seats) {
+/** @param {string} token @param {string} tripId @param {{ seats?: number }} body */
+export async function bookTrip(token, tripId, { seats = 1 }) {
     await wait();
     const user = await userOf(token);
     const trip = findTrip(tripId);
-    if (trip.driver.id === user.id) throw new ApiError("OWN_TRIP", "A driver cannot book their own trip", 403);
+    if (trip.driverId === user.id) throw new ApiError("FORBIDDEN", "A driver cannot book their own trip", 403);
     if (!Number.isInteger(seats) || seats < 1) throw new ApiError("VALIDATION_ERROR", "seats must be 1 or more", 400);
-    const alreadyBooked = bookings.some(
-        (b) => b.tripId === tripId && b.user.id === user.id && b.status !== "cancelled",
-    );
+    const alreadyBooked = bookings.some((b) => b.tripId === tripId && b.userId === user.id && b.status !== "cancelled");
     if (alreadyBooked) throw new ApiError("ALREADY_BOOKED", "This trip is already booked by this person", 409);
     if (trip.seatsLeft < seats) throw new ApiError("NO_SEATS_LEFT", "Not enough seats left", 409);
 
@@ -199,46 +231,54 @@ export async function bookTrip(token, tripId, seats) {
     const booking = {
         id: newId("booking"),
         tripId,
-        user: { id: user.id, firstName: user.firstName, lastName: user.lastName },
+        userId: user.id,
         seats,
         status: "confirmed",
         createdAt: new Date().toISOString(),
     };
     bookings.push(booking);
-    return toBooking(booking);
+    return copy(booking);
 }
 
+/** @param {string} token @param {string} bookingId */
 export async function cancelBooking(token, bookingId) {
     await wait();
     const user = await userOf(token);
     const booking = bookings.find(({ id }) => id === bookingId);
     if (!booking) throw new ApiError("BOOKING_NOT_FOUND", "No booking with this id", 404);
-    if (booking.user.id !== user.id) throw new ApiError("FORBIDDEN", "Not the owner of this booking", 403);
+    if (booking.userId !== user.id) throw new ApiError("FORBIDDEN", "Not the owner of this booking", 403);
     if (booking.status === "cancelled") return;
     booking.status = "cancelled";
     findTrip(booking.tripId).seatsLeft += booking.seats;
 }
 
+/** @param {string} token */
 export async function getMyBookings(token) {
     await wait();
     const user = await userOf(token);
-    return bookings
-        .filter((booking) => booking.user.id === user.id)
+    const items = bookings
+        .filter((booking) => booking.userId === user.id)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map(toBooking);
+        .map(({ id, tripId, seats, status, createdAt }) => {
+            const trip = trips.find((candidate) => candidate.id === tripId);
+            return { id, tripId, seats, status, createdAt, trip: trip ? copy(trip) : null };
+        });
+    return { items, pagination: { page: 1, total: items.length } };
 }
 
+/** @param {string} token @param {string} tripId */
 export async function getTripPassengers(token, tripId) {
     await wait();
     const user = await userOf(token);
-    if (findTrip(tripId).driver.id !== user.id) throw new ApiError("FORBIDDEN", "Only the driver of the trip", 403);
-    return bookings
-        .filter((booking) => booking.tripId === tripId && booking.status !== "cancelled")
-        .map(({ id, user: { firstName, lastName }, seats, status }) => ({
+    if (findTrip(tripId).driverId !== user.id) throw new ApiError("FORBIDDEN", "Only the driver of the trip", 403);
+    const items = bookings
+        .filter((booking) => booking.tripId === tripId && booking.status === "confirmed")
+        .map(({ id, userId, seats, createdAt }) => ({
             bookingId: id,
-            firstName,
-            lastName,
+            userId,
+            ...people.get(userId),
             seats,
-            status,
+            createdAt,
         }));
+    return { items };
 }

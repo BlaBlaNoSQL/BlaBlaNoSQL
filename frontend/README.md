@@ -92,11 +92,12 @@ démonstration : `camille.martin@exemple.fr` (passagère) et `thomas.renard@exem
 Il n'est actif qu'avec `npm run dev` : un build de production ne l'embarque jamais, même avec la variable à `true`.
 
 **Trajets simulés (v0.3)** : avec `VITE_USE_MOCK_TRIPS=true`, `src/services/trips.mock.js` remplace les routes `/trips` et
-`/bookings`, que l'API n'a pas encore. Il contient des trajets Limoges → Bordeaux pour le lendemain, datés par rapport au jour
-du lancement. Les réservations restent en mémoire : un rechargement de la page les efface, et déconnecte aussi (le jeton
-n'existe qu'en mémoire). À utiliser avec `VITE_USE_MOCK_AUTH=true`. Le contrat d'API ne décrit pas encore le contenu des
-requêtes ni des réponses : les formes utilisées sont une **proposition** documentée en tête de `src/services/trips.service.js`,
-qui reprend les colonnes de `database/schema.cql`. Elle est à valider avec le pôle API.
+`/bookings`, que l'API n'a pas encore. Il répond avec les corps et les erreurs du contrat
+([docs/api/api-rest.md](../docs/api/api-rest.md)), lus par le même code que les réponses de l'API. Il contient des trajets
+Limoges → Bordeaux pour le lendemain, datés par rapport au jour du lancement. Les réservations restent en mémoire : un
+rechargement de la page les efface, et déconnecte aussi (le jeton n'existe qu'en mémoire). À utiliser avec
+`VITE_USE_MOCK_AUTH=true`. Les écarts du contrat encore à régler avec le pôle API sont listés en tête de
+`src/services/trips.service.js`.
 
 ## Structure
 
