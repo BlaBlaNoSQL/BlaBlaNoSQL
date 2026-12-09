@@ -2,8 +2,9 @@
 
 Endpoints prévus (préfixe `/api`). Format JSON. Authentification : `Authorization: Bearer <JWT>`.
 Rôles : `passager`, `conducteur`, `admin` (voir [securite/jwt.md](../securite/jwt.md)).
-Statut : `GET /health`, `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, `POST /trips/:id/bookings`,
-`DELETE /bookings/:id` et `GET /users/me/bookings` sont implémentés ; le reste est à implémenter.
+Statut : sont implémentés `GET /health`, les cinq routes `/auth`, `POST /trips`, `GET /trips/:id`, `GET /trips/search`
+(repli Cassandra), les trois routes de réservation et quatre routes de positions (flux en direct compris). Chaque
+section dit ce qui reste à faire.
 
 ## État du service
 
@@ -104,7 +105,8 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
     envoyées : si une seule l'est, le service compare avec la ville enregistrée.
   - `GET /trips/nearby` : `lat`, `lon` et `radiusKm` obligatoires, `radiusKm` supérieur à 0 et au plus 100 km ; mêmes
     filtres facultatifs que `/trips/search` (`date`, `priceMax`, `seatsMin`, `sort`), avec les mêmes refus pour `minRating`,
-    `pets`, `smoking`, `luggage`.
+    `pets`, `smoking`, `luggage`. **À concilier** : le service de recherche MongoDB
+    (`backend/services/tripSearch.service.js`) borne `radiusKm` à 50 km (10 km par défaut), le validateur à 100 km.
   - `GET /users/me/trips` : pagination, voir Conventions.
 
 ## Réservations
@@ -122,9 +124,9 @@ Corps des requêtes et réponses :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
-| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps `{ seats? }` (entier ≥ 1, 1 par défaut) | 201 : `{ id, tripId, userId, seats, status: "confirmed", createdAt }` | 400 (`VALIDATION_ERROR`), 401, 403 (réserver son propre trajet), 404 `TRIP_NOT_FOUND` ou `USER_NOT_FOUND`, 409 `TRIP_NOT_PLANNED`, `NO_SEATS_LEFT`, `ALREADY_BOOKED` (déjà une réservation active) ou `BOOKING_CANCELLED` (annulée par le passager pendant qu'elle se faisait), 503 (dont trajet trop demandé : 5 essais épuisés, réessayer) |
+| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps `{ seats? }` (entier ≥ 1, 1 par défaut) | 201 : `{ id, tripId, userId, seats, status: "confirmed", createdAt }` | 400 (`VALIDATION_ERROR`), 401, 403 (réserver son propre trajet, ou rôle `admin`), 404 `TRIP_NOT_FOUND` ou `USER_NOT_FOUND`, 409 `TRIP_NOT_PLANNED`, `NO_SEATS_LEFT`, `ALREADY_BOOKED` (déjà une réservation active) ou `BOOKING_CANCELLED` (annulée par le passager pendant qu'elle se faisait), 503 (dont trajet trop demandé : 5 essais épuisés, réessayer) |
 | DELETE /bookings/:id | Paramètre d'URL `id` (UUID de la réservation) | 204, aussi pour une réservation déjà annulée | 400 (`VALIDATION_ERROR`), 401, 403 (réservation d'un autre), 404 `BOOKING_NOT_FOUND`, 503 |
-| GET /users/me/bookings | Query `limit` (1 à 50, 20 par défaut) et `cursor` (valeur `nextCursor` de la page précédente) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }`, plus récentes d'abord ; `trip` a les champs du détail d'un trajet, ou `null` si le trajet a été supprimé | 400 (`limit` ou `cursor` invalide), 401, 503 |
+| GET /users/me/bookings | Query `limit` (1 à 50, 20 par défaut) et `cursor` (valeur `nextCursor` de la page précédente, 512 caractères au plus) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }`, plus récentes d'abord ; `trip` a les champs du détail d'un trajet, ou `null` si le trajet a été supprimé | 400 (`limit` ou `cursor` invalide), 401, 503 |
 
 - `POST /trips/:id/bookings` : le conducteur hérite des droits du passager, mais ne peut pas réserver son propre trajet.
   Les champs inconnus du corps sont ignorés. Quand une étape de Q13 échoue de façon certaine, les étapes déjà faites sont
@@ -139,13 +141,10 @@ Corps des requêtes et réponses :
   `booking.cancelled`.
 - `cursor` est opaque pour le front : le renvoyer tel quel. `nextCursor` vaut `null` sur la dernière page.
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat de la route qui reste à faire (requête Q16 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
-| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps optionnel `{ seats }` (entier ≥ 1, `1` par défaut) | 201 : `{ id, tripId, userId, seats, status, createdAt }` (`status: "confirmed"`) | 400 (`VALIDATION_ERROR`), 401, 403 (réservation de son propre trajet ou rôle `admin`), 404 (`TRIP_NOT_FOUND`, `USER_NOT_FOUND`), 409 (`ALREADY_BOOKED`, `NO_SEATS_LEFT`, `TRIP_NOT_PLANNED`, `BOOKING_CANCELLED`), 503 (`SERVICE_UNAVAILABLE`, dont 5 essais LWT épuisés) |
-| DELETE /bookings/:id | Paramètre d'URL `id` (UUID de la réservation) | 204 (annulation idempotente : renvoie aussi 204 si déjà `cancelled`) | 400, 401, 403 (non propriétaire), 404 `BOOKING_NOT_FOUND`, 503 |
-| GET /users/me/bookings | `query` optionnels `limit` (entier `1` à `50`, défaut `20`) et `cursor` (chaîne hexadécimale, `pageState` Cassandra, max 512 car. ; choix global de pagination encore à valider, voir [AGENTS.md](../../AGENTS.md) §7) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }` triés par `createdAt DESC` (`trip` peut être `null` si le trajet a été supprimé) | 400 (`VALIDATION_ERROR`), 401, 503 |
 | GET /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) | 200 : `{ items: [{ bookingId, userId, firstName, lastName, seats, createdAt }] }` (réservations `confirmed` uniquement, **sans l'e-mail**) | 400, 401, 403 (non propriétaire du trajet ; pas d'accès admin), 404 `TRIP_NOT_FOUND`, 503 |
 
 - Une seule réservation active par passager et par trajet : si le passager annule puis réserve de nouveau, la ligne
@@ -227,7 +226,7 @@ inventé côté front en attendant) :
 | GET | /trips/:id/progress | participant | Progression en % entre départ et arrivée |
 | GET | /trips/live | admin | Véhicules en circulation autour d'un point : `lat`, `lon`, `radiusKm` (borné) |
 
-Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.4 ; requêtes Q20 à Q25 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
@@ -260,7 +259,7 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   **et** `in_progress → done`. En attendant, le suivi du front déduit le statut d'un trajet `planned` de ses positions :
   règle et limites dans [frontend/README.md](../../frontend/README.md), section « Règles ».
 
-Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
+Suivi en direct (`/trips/:id/positions/stream`, implémenté) :
 
 - Réponse `text/event-stream`, gardée ouverte. Chaque position arrive en événement `position`, sa donnée a les mêmes
   champs que `/positions/current` :
@@ -310,7 +309,7 @@ Contrat détaillé (à implémenter en v0.4 ; requête Q26 de [bases/requetes.md
 
 ## Conventions
 
-- Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places), 413 (corps de requête trop gros), 429 (trop de tentatives de connexion), 503 (Redis ne répond pas : la requête est refusée plutôt qu'acceptée sans vérification).
+- Codes : 200, 201, 204, 400 (validation), 401 (non authentifié), 403 (rôle insuffisant), 404, 409 (conflit, ex. plus de places), 413 (corps de requête trop gros), 429 (trop de tentatives de connexion, ou plus de 5 flux en direct ouverts par personne), 503 (Cassandra, Redis ou MongoDB ne répond pas : la requête est refusée plutôt qu'acceptée sans vérification).
   Le 503 est à concilier avec [bases/seconde-base.md](../bases/seconde-base.md), qui prévoit un mode dégradé quand Redis
   est indisponible : préciser quelles routes refusent (vérification de révocation, limitation des tentatives).
 - Droits détaillés route par route : [securite/jwt.md](../securite/jwt.md).

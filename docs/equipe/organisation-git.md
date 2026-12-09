@@ -64,11 +64,12 @@ Cette relecture s'ajoute aux deux approbations. `dependabot.yml` propose chaque 
 
 | Check | Vérifie |
 |---|---|
-| `CI OK` | Résumé de la CI : aucun `.env` ni `node_modules` versionné, `backend/` et `frontend/` (seulement s'ils sont modifiés), syntaxe des workflows |
+| `CI OK` | Résumé de la CI : aucun `.env` ni `node_modules` versionné, `backend/`, `frontend/` et `scripts/` (seulement s'ils sont modifiés), syntaxe des workflows |
 | `Règles PR` | Titre au format `type(portée): résumé` (la langue n'est pas vérifiée) ; une PR vers `main` vient de `develop` ; nom de la branche et message de chaque commit (voir [Contrôle du nommage](#contrôle-du-nommage)) |
 | `Relecture du pôle` | Approbation du responsable du pôle de l'auteur (voir [Relecture du pôle](#relecture-du-pôle)) |
 
-Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. Il doit alors respecter ces règles :
+Un `backend/`, `frontend/` ou `scripts/` est testé dès qu'il contient un `package.json`. `scripts/` est aussi testé
+quand `backend/utils/tripKeys.js` change, car il l'importe. Chaque dossier doit alors respecter ces règles :
 
 - Gestionnaire de paquets : npm, avec `package-lock.json` versionné.
 - Version de Node : celle de [`.nvmrc`](../../.nvmrc).
@@ -76,8 +77,8 @@ Un `backend/` ou `frontend/` est testé dès qu'il contient un `package.json`. I
 - `test` doit se terminer seul (pas de mode watch).
 
 Avant de pousser, dans le dossier modifié : `npm ci && npm run lint && npm run format:check`, puis `npm test` pour
-`backend/` ou `npm run build` pour `frontend/` (le front n'a pas de script `test` : l'avertissement de la CI est
-attendu).
+`backend/` et `scripts/`, ou `npm run build` pour `frontend/` (le front n'a pas de script `test` : l'avertissement de la
+CI est attendu).
 
 ## Relecture du pôle
 

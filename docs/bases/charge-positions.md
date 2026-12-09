@@ -95,9 +95,9 @@ supprimées à la fin : la table est vide après le test.
   l'écriture Cassandra reste à 2 ms au p95, et l'écriture complète (Cassandra puis Redis) à 4 ms au p95. Ajouter
   Cassandra devant Redis garde le délai de diffusion à quelques millisecondes (4 ms au p95 à 10 000/s, contre 2 ms
   pour Redis seul).
-- **Les maximums viennent de Cassandra** (jusqu'à 229 ms à 5 000/s, contre 66 ms au plus pour Redis seul), en même
-  temps que les pics de processeur. Cause non mesurée ; probablement l'écriture sur disque des données en mémoire
-  (*flush*) ou la compaction, qui arrivent par à-coups. Le p95 ne bouge pas : ce sont des cas isolés.
+- **Les maximums viennent de Cassandra** (jusqu'à 229 ms à 5 000/s, contre 18 ms au même palier et 103 ms au plus pour
+  Redis seul), en même temps que les pics de processeur. Cause non mesurée ; probablement l'écriture sur disque des
+  données en mémoire (*flush*) ou la compaction, qui arrivent par à-coups. Le p95 ne bouge pas : ce sont des cas isolés.
 
 - **Redis seul : la cible est tenue avec une marge de 25 fois** : 10 000 positions/s, soit 25 fois les 400/s estimés,
   passent sans erreur, avec une diffusion en 2 ms au p95 jusqu'aux 8 000 suiveurs. Redis envoie un message par position
@@ -116,8 +116,8 @@ supprimées à la fin : la table est vide après le test.
   plusieurs processus en parallèle.
 - **Redis et le script sur la même machine** : pas de latence réseau. En production, ajouter l'aller-retour réseau.
 - **Durées en millisecondes entières** (`Date.now()`) : « < 1 ms » veut dire 0 ms mesuré.
-- **Sans l'API HTTP** : le test mesure Redis et le model, pas Express ni l'envoi aux navigateurs, qui reste à mesurer
-  si le suivi par flux est retenu (« Suivi de position », à décider : [AGENTS.md](../../AGENTS.md), §7).
+- **Sans l'API HTTP** : le test mesure Redis et le model, pas Express ni l'envoi aux navigateurs par le flux SSE
+  (`GET /trips/:id/positions/stream`, [api-rest.md](../api/api-rest.md)), qui reste à mesurer.
 - **Cassandra sur un nœud, sur le même poste** : pas de réplication ni de réseau entre nœuds. Avec un facteur de
   réplication 3, chaque écriture part vers 3 nœuds ; en `ONE`, l'API n'attend toujours qu'une réponse.
 - **Volume et compaction sur la durée** : chaque passage dure quelques minutes. À 400 positions/s tenues toute une

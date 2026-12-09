@@ -1,8 +1,9 @@
 # Socle de l'API
 
 Ce document décrit le code de base de `backend/`, celui dont toutes les routes ont besoin : configuration, connexion aux
-trois bases, CORS, format des erreurs, un model factice pour les trajets, et les outils de test et de style. Routes livrées : `GET /api/health`, et `POST /api/auth/register`, `POST /api/auth/login`,
-`GET /api/auth/me` (voir [api-rest.md](api-rest.md) et [securite/jwt.md](../securite/jwt.md)).
+trois bases, CORS, format des erreurs, les models, et les outils de test et de style. Les routes livrées (santé,
+authentification, trajets, réservations, positions) sont listées en tête de [api-rest.md](api-rest.md) ; les droits sont
+dans [securite/jwt.md](../securite/jwt.md).
 
 Pour lancer l'API : [backend/README.md](../../backend/README.md). Pour les règles de code (couches, nommage, tests) :
 [backend/AGENTS.md](../../backend/AGENTS.md). Pour les routes prévues : [api-rest.md](api-rest.md).
@@ -39,9 +40,12 @@ Elles sont toutes dans [.env.example](../../.env.example).
 | `REDIS_URL`                | `config/redis.js`     | Échec de la connexion à Redis                          |
 | `MONGODB_URI`              | `config/mongodb.js`   | Échec de la connexion à MongoDB                        |
 | `MONGODB_DB`               | `config/mongodb.js`   | Échec de la connexion à MongoDB                        |
+| `JWT_SECRET`               | `services/token.service.js` | Erreur à la création ou à la vérification d'un jeton ; refusé sous 32 caractères |
+| `JWT_EXPIRES_IN`           | `services/token.service.js` | `15m`                                            |
+| `LOGIN_EMAIL_HMAC_SECRET`  | `services/auth.service.js`  | Erreur à la connexion (clé du HMAC de l'e-mail dans les compteurs de tentatives) |
 
-`CASSANDRA_CONTACT_POINTS` accepte plusieurs adresses séparées par des virgules. `JWT_SECRET` et `JWT_EXPIRES_IN` sont
-dans `.env.example` mais aucun code ne les lit encore.
+`CASSANDRA_CONTACT_POINTS` accepte plusieurs adresses séparées par des virgules. `JWT_SECRET` et
+`LOGIN_EMAIL_HMAC_SECRET` sont lues au moment de l'appel, pas au démarrage.
 
 Une variable obligatoire se lit avec `requireEnv(name)` (`config/env.js`). Si elle est absente ou vide, la fonction lève
 `missing environment variable <NAME> (see .env.example)`.
@@ -98,6 +102,9 @@ tests appellent l'API normalement.
 
 `CORS_ORIGIN` est lue au chargement de `app.js` : après l'avoir changée, redémarrez l'API.
 
+CORS est réglé avec `credentials: true` : le navigateur envoie et reçoit le cookie `refresh_token` sur les appels à
+`/api/auth` (voir [securite/jwt.md](../securite/jwt.md)).
+
 L'en-tête `X-Powered-By: Express` est désactivé, pour ne pas indiquer la technologie du serveur.
 
 ## Erreurs
@@ -124,12 +131,13 @@ throw new AppError(404, "TRIP_NOT_FOUND", "Trip not found");
 | `code`    | Code fixe en majuscules, lu par le front pour savoir quoi afficher      |
 | `message` | Texte envoyé tel quel au client : jamais de détail interne ni de secret |
 
-`AppError` propose des fabriques : `badRequest`, `validation`, `unauthorized`, `forbidden`, `notFound`, `conflict` et
-`tooManyRequests`. Les codes communs sont dans `ErrorCodes` (`BAD_REQUEST`, `VALIDATION_ERROR`, `UNAUTHORIZED`,
-`FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_REQUESTS`, `INTERNAL_ERROR`). Un quatrième
-paramètre facultatif, `details`, est renvoyé dans `error.details` (liste des champs invalides, par exemple). Le code
-`SERVICE_UNAVAILABLE` (503) n'a pas de fabrique : il est levé par `utils/withCassandra.js` (Cassandra injoignable) et
-`utils/withRedis.js` (Redis injoignable ou plus lent que 500 ms, pour les vérifications de sécurité).
+`AppError` propose des fabriques : `badRequest`, `validation`, `unauthorized`, `forbidden`, `notFound`, `conflict`,
+`tooManyRequests` et `serviceUnavailable`. Les codes communs sont dans `ErrorCodes` (`BAD_REQUEST`, `VALIDATION_ERROR`,
+`UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_REQUESTS`, `SERVICE_UNAVAILABLE`,
+`INTERNAL_ERROR`). Un quatrième paramètre facultatif, `details`, est renvoyé dans `error.details` (liste des champs
+invalides, par exemple). Le 503 `SERVICE_UNAVAILABLE` est levé par `utils/withCassandra.js` (Cassandra injoignable),
+`utils/withRedis.js` (Redis injoignable ou plus lent que 500 ms, pour les vérifications de sécurité) et
+`utils/withMongo.js` (MongoDB injoignable).
 
 Express 5 transmet aussi les erreurs des fonctions `async` : un `throw` ou une promesse rejetée dans un controller arrive
 au gestionnaire d'erreurs, sans `try/catch` ni `next(err)`.
@@ -152,10 +160,11 @@ Une route inconnue renvoie 404, `NOT_FOUND`, `Route not found`.
 
 ## Ajouter une ressource
 
-Les dossiers `routes/`, `controllers/` et `services/` contiennent pour l'instant les ressources `health` et `auth`
-(`*.routes.js`, `*.controller.js`, `*.service.js`), plus `token.service.js` et `position.service.js`. Une ressource
-s'ajoute en suivant ce modèle et les couches de [backend/AGENTS.md](../../backend/AGENTS.md), puis son routeur se monte dans
-`app.js`, **avant** le 404 :
+Les dossiers `routes/`, `controllers/` et `services/` contiennent les ressources `health`, `auth`, `trip`, `booking` et
+`position` (`*.routes.js`, `*.controller.js`, `*.service.js`), plus `positionStream` (controller et service du flux en
+direct) et des services sans route : `token`, `session`, `review`, `tripIndexer`, `tripSearch` et `tripStats`.
+Une ressource s'ajoute en suivant ce modèle et les couches de [backend/AGENTS.md](../../backend/AGENTS.md), puis son
+routeur se monte dans `app.js`, **avant** le 404 :
 
 ```js
 app.use("/api/trips", tripRoutes);
@@ -163,38 +172,23 @@ app.use("/api/trips", tripRoutes);
 
 Monté après le 404, il ne serait jamais atteint.
 
-## Model des trajets (données factices)
+## Model des trajets
 
-`models/trip.model.js` sert deux trajets écrits en dur, pour pouvoir construire les routes de trajets avant que les tables
-Cassandra existent. Il sera remplacé par de vraies requêtes CQL en v0.3. Tant que les fonctions gardent le même nom et le
-même retour, le reste du code n'aura pas à changer.
+`models/trip.model.js` lit et écrit les trajets dans Cassandra (`trips`, `trips_by_route_date`, `trips_by_driver`, voir
+[cassandra.md](../bases/cassandra.md)) :
 
-| Fonction       | Renvoie                                  |
-| -------------- | ---------------------------------------- |
-| `findAll()`    | La liste des trajets                     |
-| `findById(id)` | Le trajet, ou `null` si l'id est inconnu |
+| Fonction                                          | Rôle                                                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `insert(trip, { originKey, destinationKey, day })` | Q6 : écrit les trois tables en un `BATCH` logué, `LOCAL_QUORUM`                            |
+| `findById(tripId)`                                | Q7 : le trajet au format du contrat (`origin`, `destination`, `departureTime`…), ou `null` |
+| `findByRouteAndDay({ originKey, destinationKey, day }, limit)` | Q10 : les trajets d'un axe et d'un jour de Paris, `LOCAL_ONE` (recherche de repli) |
 
-Les deux fonctions sont `async` et renvoient des copies : modifier un trajet reçu ne change pas les données du model.
-
-Champs d'un trajet :
-
-| Champ         | Exemple                                      |
-| ------------- | -------------------------------------------- |
-| `id`          | `"11111111-1111-4111-8111-111111111111"`     |
-| `driverId`    | `"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"`     |
-| `from`, `to`  | `"Limoges"`, `"Bordeaux"`                    |
-| `departureAt` | `"2026-12-15T08:00:00.000Z"` (ISO 8601, UTC) |
-| `price`       | `18` (en euros)                              |
-| `seatsTotal`  | `3`                                          |
-| `seatsLeft`   | `2`                                          |
-
-Le second trajet (Limoges → Paris) a `seatsLeft: 0`, pour tester le cas d'un trajet complet.
-
-Les champs sont en camelCase, comme le contrat actuel. La casse définitive reste à décider (voir [AGENTS.md](../../AGENTS.md)).
+Les erreurs de Cassandra remontent telles quelles : le service les change en 503. Les champs renvoyés sont en camelCase,
+comme le contrat ; la casse des champs JSON reste à décider (voir [AGENTS.md](../../AGENTS.md) §7).
 
 ## Autres models
 
-En plus du model factice des trajets, `models/` contient :
+En plus du model des trajets, `models/` contient :
 
 | Fichier                         | Rôle                                                                                                  |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -231,8 +225,22 @@ vérifie le format UUID d'un identifiant (models et middlewares de validation de
 comme `middlewares/validateBooking.js`).
 
 `services/position.service.js` calcule la progression d'un trajet le long de son itinéraire (`buildRoute`,
-`computeProgress`, `distanceMeters`) : voir « Pour le pôle API » dans [requetes.md](../bases/requetes.md). Le client
-Pub/Sub de Redis (`getRedisSubscriber`, `config/redis.js`) est décrit dans [redis.md](../bases/redis.md).
+`computeProgress`, `distanceMeters`) : voir « Pour le pôle API » dans [requetes.md](../bases/requetes.md). Faute de
+table `trip_routes`, l'itinéraire n'a pour l'instant que deux points, le départ et l'arrivée : la progression est
+mesurée en ligne droite. Le client Pub/Sub de Redis (`getRedisSubscriber`, `config/redis.js`) est décrit dans
+[redis.md](../bases/redis.md).
+
+Autres models, pas encore dans le tableau ci-dessus :
+
+| Fichier                            | Rôle                                                                                     |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- |
+| `models/positionHistory.model.js`  | Historique des positions dans Cassandra (`positions_by_trip`, écrit et lu en `ONE`)       |
+| `models/refreshToken.model.js`     | Jetons de rafraîchissement dans Redis ([redis.md](../bases/redis.md))                     |
+| `models/tripParticipant.model.js`  | Participants d'un trajet, lus dans `bookings_by_trip` (Q16), pour `isTripParticipant`     |
+| `models/tripSearch.model.js`       | Copie de recherche `trips_search` dans MongoDB, écrite par le consommateur et la réindexation |
+| `models/tripSearchQuery.model.js`  | Requêtes de recherche sur `trips_search` ([mongodb.md](../bases/mongodb.md))              |
+| `models/searchCache.model.js`      | Cache Redis des recherches (`search:<hash>`)                                             |
+| `models/tripStats.model.js`        | Agrégations de statistiques sur `trips_search` (Q26, Q28)                                |
 
 ## Tests
 
@@ -244,7 +252,7 @@ Pub/Sub de Redis (`getRedisSubscriber`, `config/redis.js`) est décrit dans [red
 | `tests/app.test.js`               | 404 et 400 au bon format, pas d'`X-Powered-By`, CORS limité au front, 204 sur `OPTIONS`  |
 | `tests/config/database.test.js`   | Une base en échec n'empêche pas les autres de se connecter, et l'échec est affiché       |
 | `tests/config/env.test.js`        | `requireEnv` renvoie la valeur, ou lève une erreur si elle manque ou est vide            |
-| `tests/models/trip.model.test.js` | Recherche par id, id inconnu, copies des données                                         |
+| `tests/models/trip.model.test.js` | Écriture des trois tables en un `BATCH`, lecture par id, id inconnu, recherche Q10 (faux client Cassandra) |
 | `tests/errorHandler.test.js`      | `AppError`, format des erreurs : détails, 413, 500, route inconnue                       |
 | `tests/config/redis.test.js`      | Connexion Pub/Sub de Redis (`getRedisSubscriber`), avec un faux client                   |
 | `tests/models/health.model.test.js` | Une requête légère par base, refus si la base n'est pas connectée                      |
@@ -286,5 +294,7 @@ Prettier : indentation de 4 espaces, lignes de 128 caractères au plus. Il ignor
 | `cassandra-driver`                | Client Cassandra          |
 | `redis`                           | Client Redis (node-redis) |
 | `mongodb`                         | Client MongoDB            |
+| `bcryptjs`                        | Hachage des mots de passe |
+| `jsonwebtoken`                    | Jetons d'accès JWT        |
 | `eslint`, `@eslint/js`, `globals` | Lint (développement)      |
 | `prettier`                        | Formatage (développement) |

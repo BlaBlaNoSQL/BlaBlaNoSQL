@@ -45,9 +45,14 @@ n'arrivent pas dans MongoDB. Il refuse de démarrer tant que `database/mongodb/t
 depuis l'ajout de `version` à la validation. Fonctionnement, ordre des événements et reprise après panne :
 [../docs/bases/mongodb.md](../docs/bases/mongodb.md#le-consommateur-trip-indexer).
 
+Limite actuelle : `POST /trips` ne publie pas encore `trip.created` (parmi les routes livrées, seules les réservations
+publient leurs événements). Un trajet publié par l'API n'arrive donc dans MongoDB qu'avec la reconstruction
+(`npm run reindex:mongo` dans `scripts/`).
+
 ### Authentification
 
-Routes `register`, `login` et `me` : contrat dans [../docs/api/api-rest.md](../docs/api/api-rest.md), règles dans
+Routes `register`, `login`, `refresh`, `logout` et `me` : contrat dans
+[../docs/api/api-rest.md](../docs/api/api-rest.md), règles dans
 [../docs/securite/jwt.md](../docs/securite/jwt.md). Variables de `.env` :
 
 - `JWT_SECRET` : 32 caractères au moins, sinon toute émission ou vérification de jeton échoue (500).
@@ -65,12 +70,12 @@ comprises**, le login répond 429. Attendre la fin de la fenêtre, ou supprimer 
 backend/
 ├── app.js            Point d'entrée Express : CORS, JSON, routes, gestion d'erreurs
 ├── config/           Variables d'environnement, connexions Cassandra, Redis et MongoDB
-├── routes/           Déclaration des endpoints (auth, trips, bookings, search, reviews, positions)
+├── routes/           Déclaration des endpoints (health, auth, trips, bookings, positions)
 ├── controllers/      Lecture de la requête, appel des services, réponse HTTP
 ├── services/         Logique métier
 ├── middlewares/      JWT, contrôle des rôles, validation, gestion d'erreurs
-├── models/           Requêtes par table / collection (trip.model.js : données factices en attendant Cassandra)
-├── utils/            AppError
+├── models/           Requêtes par table / collection (Cassandra, Redis, MongoDB)
+├── utils/            AppError, validations (isUuid, isIsoDateTime), tripKeys, refreshCookie, with*, writeThenPublish
 ├── workers/          Processus à part de l'API : tripIndexer.js (consommateur trip-indexer)
 └── tests/            Tests de l'API, en miroir des dossiers
 ```

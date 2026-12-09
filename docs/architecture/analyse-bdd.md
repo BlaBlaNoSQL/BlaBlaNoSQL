@@ -52,7 +52,7 @@ l'ingestion continue et les historiques volumineux, ce que le sujet met en avant
 | Historique des positions et rejeu | ✅ Excellent | `positions_by_trip`, partition `(trip_id, day)`, clustering `ts` : lecture par plage native |
 | Trajets, réservations, utilisateurs, avis | ✅ Bon | Une table par requête, dénormalisation assumée |
 | Places restantes sans surréservation | ✅ Possible | Transaction légère `SET seats_left = ?, version = ? IF seats_left = ? AND version = ?` (Paxos) en `LOCAL_QUORUM` : coûteuse mais rare |
-| Recherche départ / arrivée / date | ✅ Bon | Partition `(origin_city, destination_city, day)` |
+| Recherche départ / arrivée / date | ✅ Bon | Partition `(origin_key, destination_key, day)` (villes normalisées) |
 | Filtres secondaires (prix max, note min, places) | ⚠️ Moyen | Pas de filtre hors clé sans `ALLOW FILTERING` (anti-pattern du cours) ; filtrage côté API sur une partition bornée, ou index SAI de Cassandra 5 à valider |
 | Recherche par proximité (« départs à moins de 10 km ») | ❌ Faible | Aucun index géospatial natif |
 | Position courante en direct | ⚠️ Moyen | Lisible (`LIMIT 1` sur la partition du jour), mais aucune notification : le front doit interroger en boucle |
@@ -170,7 +170,8 @@ flowchart LR
   bonne pratique du cours sur la cohérence).
 - Les messages non acquittés (`XPENDING`) sont retraités au redémarrage du consommateur.
 - Si l'API plante entre l'étape 1 et l'étape 2, l'événement est perdu : un script `scripts/reindex-mongo.js` reconstruit
-  MongoDB depuis Cassandra (lancé au démarrage et à la demande). Ce choix évite un mécanisme de type *outbox*, trop
+  MongoDB depuis Cassandra (lancé à la main, `npm run reindex:mongo` dans `scripts/` ; le lancer aussi au démarrage
+  reste ouvert, section 12). Ce choix évite un mécanisme de type *outbox*, trop
   lourd pour 16 h ; il est documenté comme compromis.
 - Événements émis : `trip.created`, `trip.updated`, `trip.deleted`, `booking.created`, `booking.cancelled` (mise à
   jour de `seatsLeft` dans la copie), `review.created` (mise à jour de la note du conducteur).
@@ -179,7 +180,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    SIM[Simulateur GPS] -->|POST /trips/:id/positions<br/>lot de points| API[API Express]
+    SIM[Simulateur GPS] -->|POST /trips/:id/positions<br/>un point par requête| API[API Express]
     API -->|INSERT en parallèle, sans lecture, consistency ONE| C[(Cassandra<br/>positions_by_trip)]
     API -->|script Lua EVAL : HSET + EXPIRE + GEOADD + ZADD + PUBLISH| R[(Redis<br/>état courant)]
     R -->|Pub/Sub| API
@@ -322,10 +323,13 @@ front.
   durable de l'historique.
 - **Tables lues plus qu'écrites** (`trips`, `users`) : compaction `LeveledCompactionStrategy` pour des lectures plus
   rapides.
-- **Réservation :** la transaction légère ne porte que sur la ligne du trajet (une partition par trajet, donc
-  contention uniquement entre passagers du même trajet). Ensuite, un `BATCH` logué écrit `bookings_by_trip` et
-  `bookings_by_user`. Une transaction légère ne pouvant pas être mélangée à un batch multi-partitions, une erreur du
-  batch déclenche la libération de la place.
+- **Réservation :** la prise des places est une transaction légère sur la ligne du trajet (une partition par trajet,
+  donc contention uniquement entre passagers du même trajet). Les autres étapes qui ne doivent compter qu'une fois sont
+  aussi des transactions légères : la ligne du passager dans `bookings_by_trip` est réclamée par `IF NOT EXISTS`, puis
+  `bookings` est écrite de même, et la ligne du passager passe à `confirmed` sous condition ; `bookings_by_user` est
+  une écriture simple. Aucun `BATCH` sur ces tables : une transaction légère ne se mélange pas à un batch
+  multi-partitions. Une étape qui échoue de façon certaine défait les précédentes (places rendues, ligne du passager
+  `cancelled`). Détail : Q13 dans [bases/requetes.md](../bases/requetes.md).
 - **Note moyenne sans lecture préalable :** table de compteurs `user_rating (somme, nombre)` incrémentée à chaque avis ;
   la moyenne se calcule à la lecture.
 - **Pagination** avec le `pageState` du driver, jamais d'`OFFSET`.
@@ -348,8 +352,10 @@ front.
 - **Index alignés sur les requêtes** (section 6) et vérifiés avec `explain("executionStats")` : `IXSCAN`, jamais
   `COLLSCAN`. Pas d'index « au cas où », chacun ralentit les écritures.
 - **Projection :** ne renvoyer que les champs affichés dans la liste de résultats.
-- **Écritures du consommateur** groupées avec `bulkWrite` (`ordered: false`) et en `w: 1` : la copie se reconstruit
-  depuis Cassandra, la durabilité maximale n'est pas nécessaire.
+- **Écritures du consommateur** une à une, dans l'ordre du Stream (choix expliqué dans
+  [bases/mongodb.md](../bases/mongodb.md)), et en `w: 1` : la copie se reconstruit depuis Cassandra, la durabilité
+  maximale n'est pas nécessaire. Seul le script de reconstruction groupe ses écritures avec `bulkWrite`
+  (`ordered: false`).
 - **Lectures** sur le primaire par défaut ; lecture sur les secondaires (`secondaryPreferred`) possible pour les
   statistiques, qui tolèrent un léger retard.
 
@@ -381,7 +387,7 @@ privilégie la **cohérence** (C).
 
 **Partitionnement Cassandra :**
 
-- `trips_by_route_date` : `(origin_city, destination_city, day)`. Un trajet très demandé (Paris → Lyon le vendredi)
+- `trips_by_route_date` : `(origin_key, destination_key, day)`. Un trajet très demandé (Paris → Lyon le vendredi)
   crée une partition chaude ; si la volumétrie le justifie, ajouter un découpage par tranche horaire.
 - `positions_by_trip` : `(trip_id, day)`, ce qui borne la taille des partitions ; pas de TTL, l'historique est conservé.
 - Geo-partitioning : un datacenter par grande région (`NetworkTopologyStrategy`, `LOCAL_QUORUM`), chaque DC servant
@@ -425,7 +431,10 @@ Pistes open data à vérifier (licence et format) pour le script d'import dans `
 1. Répartition des rôles : un responsable Redis et un responsable MongoDB (le sujet ne prévoit qu'un « responsable
    base secondaire »).
 2. Suivi en direct côté front : Server-Sent Events alimentés par Redis Pub/Sub (proposé en section 8), ou
-   interrogation régulière de l'API si le temps manque.
-3. Reconstruction de MongoDB : script manuel seulement, ou aussi au démarrage de l'API.
+   interrogation régulière de l'API si le temps manque. État du code au 09/12/2026 : le code livre un flux SSE
+   (`GET /trips/:id/positions/stream`) ; l'équipe doit encore trancher (AGENTS.md §7) et l'inscrire dans
+   [decisions.md](../decisions.md).
+3. Reconstruction de MongoDB : script manuel seulement, ou aussi au démarrage de l'API. État du code au 09/12/2026 :
+   script manuel seulement.
 4. Périmètre réel de la démonstration : cluster Docker à 2 DC simulés, ou un seul nœud avec la cible théorique
    documentée.

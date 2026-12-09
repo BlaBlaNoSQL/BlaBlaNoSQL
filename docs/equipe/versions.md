@@ -81,7 +81,7 @@ en une commande. **Les recettes de v0.1 à v0.3 passent toujours.**
 | Pôle                    | À livrer                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Bases de données        | Tables des évaluations ; positions dans Redis (temps réel) ; jeu de données de démo complet, avec sa source et sa licence |
-| API                     | Routes des évaluations ; simulateur de positions, transmis au front selon la méthode choisie (interrogation régulière ou WebSocket, [AGENTS.md](../../AGENTS.md) §7) |
+| API                     | Routes des évaluations ; simulateur de positions, transmis au front selon la méthode choisie ([AGENTS.md](../../AGENTS.md) §7 ; le code livre un flux Server-Sent Events) |
 | Sécurité JWT            | On ne note qu'un trajet auquel on a participé, une seule fois ; seuls les participants suivent la position d'un trajet  |
 | React                   | Notation, note moyenne sur le profil, suivi du trajet en direct                                                          |
 | Qualité & documentation | Recette complète (toutes les versions) ; liste des défauts à corriger avant le rendu                                    |
