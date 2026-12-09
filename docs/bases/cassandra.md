@@ -267,7 +267,15 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   nouvelle réservation.
 - **Q13, étape 3** : `bookings` est écrite par `INSERT … IF NOT EXISTS`, pas dans un `BATCH` avec `bookings_by_user`
   (une transaction légère ne peut pas entrer dans un `BATCH` sur plusieurs partitions) : un renvoi après un délai
-  dépassé ne peut pas remettre `confirmed` une réservation annulée entre-temps.
+  dépassé ne peut pas remettre `confirmed` une réservation annulée entre-temps. `bookings_by_user` est écrite ensuite,
+  avec le `created_at` et le `status` de `bookings` ; le nettoyage des lignes `pending` la réécrit si un arrêt l'a
+  sautée.
+
+> **Écart à signaler.** Comme pour `users` et `users_by_email`, `bookings` et `bookings_by_user` ne sont pas écrites
+> dans un `BATCH` logué, contrairement à [database/AGENTS.md](../../database/AGENTS.md) §1 : `bookings.status` est
+> modifié par transaction légère. Ne pas les remettre dans un `BATCH` : un renvoi pourrait annuler une annulation. La
+> règle de `database/AGENTS.md` reste à compléter par le responsable du pôle.
+
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
