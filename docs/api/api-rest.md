@@ -210,10 +210,22 @@ Contrat détaillé (à implémenter en v0.4 ; requêtes Q20 à Q25 de [bases/req
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
 | POST /trips/:id/positions | Paramètre d'URL `id` (UUID) ; corps `{ lat, lon, speed?, ts? }` (`lat` -90 à 90, `lon` -180 à 180, `speed` ≥ 0 en km/h, `ts` ISO 8601 UTC par défaut maintenant) | 201 : `{ lat, lon, speed, ts, progress }` (`progress` entre 0 et 1) | 400, 401, 403 (non propriétaire du trajet), 404 `TRIP_NOT_FOUND`, 503 |
-| GET /trips/:id/positions/current | Paramètre d'URL `id` (UUID) | 200 : `{ lat, lon, speed, ts, progress }` | 400, 401, 403 (non participant), 404 (trajet ou aucune position enregistrée), 503 |
-| GET /trips/:id/positions | Paramètre d'URL `id` (UUID) ; `query` optionnels `from`, `to` (ISO 8601 UTC) | 200 : `{ items: [{ lat, lon, speed, ts }] }` | 400 (`from` > `to` ou format invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
+| GET /trips/:id/positions/current | Paramètre d'URL `id` (UUID) | 200 : `{ lat, lon, speed, ts, progress }` | 400, 401, 403 (non participant), 404 `TRIP_NOT_FOUND` (trajet inconnu) ou `POSITION_NOT_FOUND` (aucune position en direct), 503 |
+| GET /trips/:id/positions | Paramètre d'URL `id` (UUID) ; `query` optionnels `from`, `to` (ISO 8601 UTC) | 200 : `{ items: [{ lat, lon, speed, ts }] }` | 400 (`from` > `to`, plage de plus de 7 jours UTC ou format invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /trips/:id/progress | Paramètre d'URL `id` (UUID) | 200 : `{ tripId, progress }` (`progress` entre 0 et 1, ou `0` avant la première position) | 400, 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /trips/live | `query` `lat`, `lon`, `radiusKm` (obligatoires, bornés) | 200 : `{ items: [{ tripId, lat, lon, speed, ts, progress }] }` | 400, 401, 403 (réservé `admin`), 503 |
+
+- **Implémentées** : `POST /trips/:id/positions`, `GET /trips/:id/positions/current`, `GET /trips/:id/positions` et
+  `GET /trips/:id/positions/stream`. `GET /trips/:id/progress` et `GET /trips/live` restent à faire (le front lit la
+  progression dans chaque position).
+- Participants : le conducteur du trajet et les passagers dont la réservation est `confirmed`. Pas d'accès admin.
+- `POST` : `speed` de 0 à 300 km/h, `null` quand il est absent (relu `null` partout, flux compris) ; `ts` avec un
+  fuseau (`Z` ou `+01:00`), au plus 1 minute dans le futur, enregistré en UTC.
+- Historique sans `to` : jusqu'à maintenant. Sans `from` : depuis la publication du trajet, sur 7 jours UTC au plus.
+- Progression calculée **en ligne droite** entre le départ et l'arrivée tant que l'itinéraire routier (`trip_routes`,
+  Q27) n'existe pas.
+- Position courante : 404 `POSITION_NOT_FOUND` dès que la clé Redis a expiré (10 min sans point), au lieu de relire la
+  dernière ligne de l'historique.
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 
@@ -228,8 +240,12 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 - Une ligne de commentaire (`: ping`) toutes les 25 s garde la connexion ouverte ; `retry: 5000` règle le délai de
   reconnexion. Le flux ne renvoie pas la position courante à l'ouverture : la lire avec `/positions/current`.
 - Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
-- **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. À trancher avec le pôle
-  Sécurité JWT : lire le flux avec `fetch` (en-tête possible), ou autre moyen d'authentifier la connexion.
+- Erreurs avant l'ouverture : 400 (UUID invalide), 401, 403 (non participant), 404 `TRIP_NOT_FOUND`, 429 (plus de 5 flux
+  ouverts par personne), 503. Le flux se ferme de lui-même à l'expiration du jeton (voir
+  [securite/jwt.md](../securite/jwt.md#flux-en-direct-sse)) : le client en rouvre un avec un jeton rafraîchi.
+- **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. Le front lit donc le flux avec
+  `fetch` et l'en-tête `Authorization: Bearer` habituel (choix du pôle React, 09/12/2026) : la route utilise
+  `authenticate` comme les autres, sans jeton dans l'URL.
 
 ## Statistiques
 
