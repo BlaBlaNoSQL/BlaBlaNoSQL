@@ -245,6 +245,8 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   affichent les coordonnées et la vitesse ;
 - `GET /positions` : le front lit la première page et trie par `ts` ; `progress` n'y figure pas, il vient de `current` et
   du flux.
+- Rien ne passe encore un trajet à `in_progress` (`PUT /trips/:id` absent) : à décider avec le pôle API. En attendant, le
+  front suit comme « en route » un trajet `planned` qui a au moins une position.
 
 Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu ([AGENTS.md](../../AGENTS.md) §7) :
 

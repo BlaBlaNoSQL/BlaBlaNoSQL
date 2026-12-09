@@ -29,3 +29,13 @@ export function describeTripStatus(trip) {
     if (isOver(trip)) return { label: "Terminé", tone: "neutral" };
     return { label: "Pas encore parti", tone: "neutral" };
 }
+
+/**
+ * The API never moves a trip to "in_progress" yet (no PUT /trips/:id): a "planned" trip that has recorded positions is
+ * on the road all the same. The status "in_progress" of the API, when it comes, stays the one that counts.
+ * @param {import("./services/trips.service.js").Trip} trip
+ * @param {unknown[]} positions Positions known for this trip
+ * @returns {import("./services/trips.service.js").Trip} The trip, as "in_progress" when only its positions say so
+ */
+export const withInferredStatus = (trip, positions) =>
+    trip.status === "planned" && positions.length > 0 ? { ...trip, status: "in_progress" } : trip;

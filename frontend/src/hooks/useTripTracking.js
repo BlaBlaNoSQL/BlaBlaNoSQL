@@ -3,6 +3,7 @@ import * as positionsService from "../services/positions.service.js";
 import * as tripsService from "../services/trips.service.js";
 import { useApiData } from "./useApiData.js";
 import { useAuth } from "./useAuth.js";
+import { withInferredStatus } from "../tripStatus.js";
 import { useLogoutOnExpiredSession } from "./useLogoutOnExpiredSession.js";
 
 /**
@@ -85,9 +86,10 @@ export function useTripTracking(tripId) {
 
     const positions = initial.data ? addPositions(initial.data.positions, live.positions) : [];
     const lastProgress = positions.findLast((position) => position.progress !== null)?.progress ?? 0;
+    const trip = initial.data ? withInferredStatus(initial.data.trip, positions) : null;
     const shouldFollow =
         initial.status === "success" &&
-        initial.data.trip.status === "in_progress" &&
+        trip.status === "in_progress" &&
         lastProgress < 1 &&
         !live.hasArrived &&
         !live.error;
@@ -156,7 +158,6 @@ export function useTripTracking(tripId) {
 
     useLogoutOnExpiredSession(live.error);
 
-    const trip = initial.data?.trip ?? null;
     const hasArrived = live.hasArrived || lastProgress >= 1;
     return {
         status: initial.status,

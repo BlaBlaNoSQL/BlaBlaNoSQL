@@ -155,6 +155,8 @@ Pour un appel à l'API :
   jusqu'à 60 s) et relit la position courante.
 - Limite connue : l'API ferme le flux à l'expiration du jeton (15 minutes), et le front ne le renouvelle pas encore.
   La reconnexion reçoit alors 401 et déconnecte la personne en plein suivi.
+- Tant que l'API ne passe pas un trajet à `in_progress`, le suivi se base sur la présence de positions : un trajet `planned`
+  qui en a est suivi comme un trajet en route (`withInferredStatus`, `src/tripStatus.js`).
 - Aucun texte venu de l'API n'est passé en chaîne à Leaflet (`bindTooltip`, `bindPopup`, `L.divIcon` l'écrivent avec
   `innerHTML`) : on lui donne un nœud dont le texte est posé par `textContent`.
 - La carte du suivi utilise [Leaflet](https://leafletjs.com) (seule dépendance ajoutée en v0.4 : légère, sans clé d'API,
