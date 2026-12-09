@@ -205,6 +205,8 @@ describe("tripSeeder", () => {
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 1,
                 bookings: 0,
+                reviews: 0,
+                ratings: 0,
             });
 
             const steps = log.filter((entry) => !entry.startsWith("SELECT"));
@@ -239,6 +241,8 @@ describe("tripSeeder", () => {
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 1,
                 bookings: 2,
+                reviews: 0,
+                ratings: 0,
             });
 
             // bookings by lightweight transaction, then bookings_by_user, one booking after the other
@@ -263,6 +267,8 @@ describe("tripSeeder", () => {
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 1,
                 bookings: 1,
+                reviews: 0,
+                ratings: 0,
             });
             const lone = client.execute.mock.calls.find((c) => c.arguments[0] === BOOKING_DELETE);
             assert.deepEqual(lone.arguments[1], [passenger.booking_id]);
@@ -276,6 +282,8 @@ describe("tripSeeder", () => {
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 1,
                 bookings: 0,
+                reviews: 0,
+                ratings: 0,
             });
         });
 
@@ -286,9 +294,127 @@ describe("tripSeeder", () => {
             assert.deepEqual(await createTripSeeder({ client, collection }).reset([first.trip_id]), {
                 removed: 0,
                 bookings: 0,
+                reviews: 0,
+                ratings: 0,
             });
             assert.ok(!queries(client).some((q) => q.startsWith("DELETE FROM trips ")));
             assert.equal(collection.deleteOne.mock.callCount(), 1);
+        });
+    });
+
+    describe("reset with reviews (issue #121)", () => {
+        const DRIVER = Uuid.fromString(first.driver_id);
+        const PASSENGER_A = Uuid.random();
+        const PASSENGER_B = Uuid.random();
+        const review = (author, target, minute) => ({
+            author_id: author,
+            target_id: target,
+            review_id: Uuid.random(),
+            created_at: new Date(`2026-12-12T10:0${minute}:00Z`),
+        });
+        // Two passengers rate the driver, the driver rates one of them
+        const REVIEWS = [review(PASSENGER_A, DRIVER, 1), review(PASSENGER_B, DRIVER, 2), review(DRIVER, PASSENGER_A, 3)];
+
+        function fakes(reviews, status = "fixed") {
+            const log = [];
+            const client = fakeClient([
+                [/^SELECT .* FROM trips /, () => result({ rows: [storedRow(first)] })],
+                [/^SELECT author_id, target_id, review_id, created_at FROM reviews_by_trip/, () => result({ rows: reviews })],
+            ]);
+            const execute = client.execute;
+            client.execute = mock.fn(async (query, params, options) => {
+                log.push(query.split(" WHERE")[0]);
+                return execute(query, params, options);
+            });
+            const ratingReconciler = {
+                reconcileUser: mock.fn(async (userId) => {
+                    log.push(`RECONCILE ${userId}`);
+                    return { userId: userId.toString(), status, reason: "review younger than 60 s", roles: [] };
+                }),
+            };
+            return { client, collection: fakeCollection(), ratingReconciler, log };
+        }
+
+        it("removes the reviews and recomputes once the rating of each person rated, then removes the bookings", async () => {
+            const { client, collection, ratingReconciler, log } = fakes(REVIEWS);
+
+            assert.deepEqual(await createTripSeeder({ client, collection, ratingReconciler }).reset([first.trip_id]), {
+                removed: 1,
+                bookings: 0,
+                reviews: 3,
+                ratings: 2,
+            });
+
+            const steps = log.filter((entry) => !entry.startsWith("SELECT"));
+            assert.deepEqual(steps.slice(0, 7), [
+                ...Array(3).fill("DELETE FROM reviews_by_user"),
+                `RECONCILE ${DRIVER}`,
+                `RECONCILE ${PASSENGER_A}`,
+                ...Array(2).fill("DELETE FROM reviews_by_trip"),
+            ]);
+            assert.equal(steps[7], "DELETE FROM reviews_by_trip");
+            assert.equal(steps[8], "DELETE FROM bookings_by_trip");
+            assert.deepEqual(
+                ratingReconciler.reconcileUser.mock.calls.map((c) => c.arguments[1]),
+                [{ apply: true }, { apply: true }],
+            );
+        });
+
+        it("reads the reviews in SERIAL and deletes reviews_by_trip by lightweight transaction, with the keys read", async () => {
+            const { client, collection, ratingReconciler } = fakes(REVIEWS);
+            await createTripSeeder({ client, collection, ratingReconciler }).reset([first.trip_id]);
+
+            const read = client.execute.mock.calls.find((c) => c.arguments[0].includes("FROM reviews_by_trip"));
+            assert.equal(read.arguments[2].consistency, consistencies.serial);
+            const byUser = client.execute.mock.calls.filter((c) => c.arguments[0].startsWith("DELETE FROM reviews_by_user"));
+            assert.deepEqual(byUser[0].arguments[1], [DRIVER, REVIEWS[0].created_at, REVIEWS[0].review_id]);
+            const byTrip = client.execute.mock.calls.filter((c) => c.arguments[0].startsWith("DELETE FROM reviews_by_trip"));
+            assert.match(byTrip[0].arguments[0], /IF EXISTS$/);
+            assert.deepEqual(byTrip[0].arguments[1].slice(1), [PASSENGER_A, DRIVER]);
+            assert.equal(byTrip[0].arguments[2].serialConsistency, consistencies.serial);
+        });
+
+        it("stops before removing reviews_by_trip when a rating could not be recomputed, so that it can run again", async () => {
+            const { client, collection, ratingReconciler, log } = fakes(REVIEWS, "skipped");
+
+            await assert.rejects(
+                createTripSeeder({ client, collection, ratingReconciler }).reset([first.trip_id]),
+                /not recomputed \(skipped: review younger than 60 s\): run the reset again/,
+            );
+            assert.ok(!log.includes("DELETE FROM reviews_by_trip"));
+            assert.ok(!log.includes("DELETE FROM bookings_by_trip"));
+            assert.ok(!log.includes("DELETE FROM trips"));
+        });
+
+        it("refuses to remove reviews without the rating reconciliation, before deleting anything", async () => {
+            const { client, collection, log } = fakes(REVIEWS);
+            await assert.rejects(
+                createTripSeeder({ client, collection }).reset([first.trip_id]),
+                /has reviews: reset needs the rating reconciliation/,
+            );
+            assert.ok(log.every((entry) => entry.startsWith("SELECT")));
+        });
+
+        it("does not call the reconciliation for a trip without reviews", async () => {
+            const { client, collection, ratingReconciler } = fakes([]);
+            const result = await createTripSeeder({ client, collection, ratingReconciler }).reset([first.trip_id]);
+            assert.equal(result.reviews, 0);
+            assert.equal(ratingReconciler.reconcileUser.mock.callCount(), 0);
+        });
+
+        it("counts only the reviews still there when it is run again after a stop", async () => {
+            const { client, collection, ratingReconciler } = fakes(REVIEWS);
+            const execute = client.execute;
+            let deletes = 0;
+            client.execute = mock.fn(async (query, params, options) => {
+                if (query.startsWith("DELETE FROM reviews_by_trip")) {
+                    deletes += 1;
+                    return result({ applied: deletes !== 2 }); // removed meanwhile by the run that stopped
+                }
+                return execute(query, params, options);
+            });
+            const { reviews } = await createTripSeeder({ client, collection, ratingReconciler }).reset([first.trip_id]);
+            assert.equal(reviews, 2);
         });
     });
 

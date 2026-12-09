@@ -2,7 +2,8 @@
 // into MongoDB (trips_search). Usage and behaviour: docs/bases/cassandra.md, "Données de démo".
 //
 //   npm run seed:trips              loads the trips that are not there yet (replayable, no duplicate)
-//   npm run seed:trips -- --reset   removes the demo trips and their bookings first, then loads them with fresh dates
+//   npm run seed:trips -- --reset   removes the demo trips, their bookings and their reviews first (the ratings of the
+//                                   people rated are recomputed), then loads the trips with fresh dates
 //
 // Connection: the API accounts of ../.env (CASSANDRA_*, MONGODB_URI, MONGODB_DB), never the administration accounts.
 // Requires database/schema.cql, database/seed-users.cql and database/mongodb/trips-search.js to be loaded first.
@@ -10,6 +11,7 @@
 import cassandra from "cassandra-driver";
 import { MongoClient } from "mongodb";
 import { buildDemoTrips, DEMO_TRIP_IDS } from "./lib/demoTrips.js";
+import { createRatingReconciler } from "./lib/ratingReconciler.js";
 import { createTripSeeder } from "./lib/tripSeeder.js";
 
 function requireEnv(name) {
@@ -33,11 +35,21 @@ async function main(argv) {
     try {
         await client.connect();
         await mongo.connect();
-        const seeder = createTripSeeder({ client, collection: mongo.db(requireEnv("MONGODB_DB")).collection("trips_search") });
+        const seeder = createTripSeeder({
+            client,
+            collection: mongo.db(requireEnv("MONGODB_DB")).collection("trips_search"),
+            // quietMs 0: the reviews were removed just before; a reset runs on a dev base, without reviews being written
+            ratingReconciler: createRatingReconciler({ client, quietMs: 0 }),
+        });
 
         if (argv.includes("--reset")) {
-            const { removed, bookings } = await seeder.reset(DEMO_TRIP_IDS);
-            console.info(`Demo trips removed: ${removed}, with ${bookings} booking(s).`);
+            const { removed, bookings, reviews, ratings } = await seeder.reset(DEMO_TRIP_IDS);
+            console.info(`Demo trips removed: ${removed}, with ${bookings} booking(s) and ${reviews} review(s).`);
+            if (ratings > 0) {
+                console.info(
+                    `Ratings recomputed: ${ratings}. Copy the drivers' rating to MongoDB: npm run reindex:mongo -- --yes`,
+                );
+            }
         }
         const { created, existing } = await seeder.seed(buildDemoTrips(new Date()));
         console.info(`Demo trips: ${created} created, ${existing} already there (kept as they are).`);
