@@ -125,7 +125,7 @@ Points où ce document s'appuie sur des décisions à reporter dans d'autres fic
 
 | Fichier                                                            | À faire                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `backend/app.js` (CORS) et `frontend/src/services/apiClient.js`    | `credentials: true` côté CORS avec origine explicite (prévu, pas encore branché dans `app.js`) ; `credentials: "include"` côté front (fait pour la connexion et la déconnexion)                                                              |
+| `backend/app.js` (CORS) et `frontend/src/services/apiClient.js`    | `credentials: true` côté CORS avec origine explicite (fait dans `app.js`) ; `credentials: "include"` côté front (fait pour la connexion et la déconnexion)                                                              |
 | `docs/bases/cassandra.md` | Préciser qu'un changement de rôle n'est pas prévu en v0.x (le statut du compte est ajouté, dans `users_by_email`) |
 | `decisions.md` | Ajouter les décisions du 2 décembre : refresh de 7 jours avec rotation, cookie `httpOnly`, `GET /trips/live` en admin, `GET /stats/routes` en connecté |
 
