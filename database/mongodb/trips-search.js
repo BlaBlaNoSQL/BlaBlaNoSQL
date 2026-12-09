@@ -71,7 +71,11 @@ const tripSchema = {
         price: { bsonType: "number", minimum: 0 },
         seatsTotal: wholeNumber(1),
         seatsLeft: wholeNumber(0),
+        // "deleted" for a deleted trip: its copy is kept so that a late event cannot bring it back.
         status: { bsonType: "string", minLength: 1, maxLength: 30 },
+        // Version of the trip in Cassandra (trips.version): the consumer ignores an event with a smaller one.
+        // Optional: a copy without it, written before the field existed, counts as 0.
+        version: wholeNumber(0),
         driver: {
             bsonType: "object",
             required: ["id", "name", "rating", "ratingCount"],

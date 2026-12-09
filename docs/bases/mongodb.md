@@ -11,8 +11,9 @@ Pourquoi MongoDB et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 ## Règles
 
 - **Copie, jamais référence.** Un document de `trips_search` n'est écrit que par le consommateur des événements
-  `events:trips` ([redis.md](redis.md)), par *upsert* sur `_id` = `trip_id`, ou par `scripts/reindex-mongo.js`
-  ([Reconstruire la copie](#reconstruire-la-copie)). Tout se reconstruit depuis Cassandra.
+  `events:trips` ([redis.md](redis.md) ; [ci-dessous](#le-consommateur-trip-indexer)), par *upsert* sur
+  `_id` = `trip_id`, ou par `scripts/reindex-mongo.js` ([Reconstruire la copie](#reconstruire-la-copie)). Tout se
+  reconstruit depuis Cassandra.
 - **La collection, sa validation et ses index viennent du script** `database/mongodb/trips-search.js`, lancé avec le
   compte root : modifier une validation demande des droits que le compte de l'API n'a pas.
 - **Replica set `rs0` d'un nœud**, initialisé par le contrôle de santé du service `mongodb`
@@ -37,6 +38,7 @@ décider ([AGENTS.md](../../AGENTS.md), §7).
   "seatsTotal": 3,
   "seatsLeft": 2,
   "status": "planned",
+  "version": 3,
   "driver": { "id": "0b8e4f6a-3c2d-4e1f-8a7b-9c5d6e2f1a3b", "name": "Camille", "rating": 4.8, "ratingCount": 37 },
   "options": { "pets": false, "smoking": false, "luggage": "medium" },
   "updatedAt": { "$date": "2026-11-27T10:12:00Z" }
@@ -52,11 +54,12 @@ Validation `$jsonSchema` en mode `strict` / `error` : un document invalide est *
 |---|:-:|---|
 | `_id` | oui | `trip_id` de Cassandra, en texte au format UUID |
 | `origin`, `destination` | oui | `city` (texte, 1 à 100 caractères) et `location`, point GeoJSON `[longitude, latitude]`, longitude entre -180 et 180, latitude entre -90 et 90 |
-| `departureTime`, `updatedAt` | oui | Type `date` : le consommateur convertit les dates ISO des événements, sinon les plages de dates et les index ne marchent pas |
+| `departureTime`, `updatedAt` | oui | Type `date` : le consommateur convertit les dates ISO des événements, sinon les plages de dates et les index ne marchent pas. `updatedAt` reprend `occurredAt` de l'événement (instant de l'écriture Cassandra) |
 | `price` | oui | Nombre ≥ 0 |
 | `seatsTotal` | oui | Entier ≥ 1 |
 | `seatsLeft` | oui | Entier ≥ 0, et `seatsLeft` ≤ `seatsTotal` (règle `$expr`) |
-| `status` | oui | Texte de 1 à 30 caractères ; liste des valeurs à fixer avec le pôle API |
+| `status` | oui | Texte de 1 à 30 caractères ; liste des valeurs à fixer avec le pôle API. `deleted` : trajet supprimé ([plus bas](#le-consommateur-trip-indexer)) |
+| `version` | non | Entier ≥ 0 : `trips.version` du trajet ([cassandra.md](cassandra.md)). Absent sur une copie écrite avant ce champ (trajets de démo, reconstruction) : compté comme 0 |
 | `driver` | oui | `id` (UUID), `name`, `rating` (0 à 5, ou `null` sans avis), `ratingCount` (entier ≥ 0) |
 | `options` | non | `pets`, `smoking` (booléens), `luggage` (texte) |
 
@@ -97,6 +100,77 @@ docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNA
   modification. Après un changement de validation, reconstruire la copie ([ci-dessous](#reconstruire-la-copie)).
 - Changer les clés d'un index existant : le script échoue (même nom, clés différentes). Supprimer d'abord l'ancien
   (`db.trips_search.dropIndex("<nom>")` en root), puis relancer le script.
+
+## Le consommateur trip-indexer
+
+Processus à part de l'API (issue #18) : il lit `events:trips` dans le groupe `trip-indexer` ([redis.md](redis.md),
+« Lecture ») et tient `trips_search` à jour. Code : `backend/workers/tripIndexer.js` (lancement),
+`backend/services/tripIndexer.service.js` (règles), `backend/models/tripSearch.model.js` (écritures MongoDB) et
+`createTripEventReader` dans `backend/models/tripEvent.model.js` (lecture du Stream).
+
+```bash
+# Depuis backend/, bases démarrées, collection créée (trips-search.js ci-dessus) ; Ctrl+C pour l'arrêter
+npm run indexer
+```
+
+- **Prérequis** : `trips-search.js` lancé en root **après** la dernière modification de la validation (elle doit
+  connaître `version`, ajouté par l'issue #18) : sur une base déjà créée, le relancer. Sinon chaque écriture d'un
+  trajet serait refusée (121) puis acquittée, donc perdue. Le consommateur le vérifie au démarrage (`listCollections`)
+  et **refuse de démarrer**, code de sortie 1, si `trips_search` manque ou si sa validation ne connaît pas `version`.
+- **Comptes** : ceux de l'API (`REDIS_URL`, `MONGODB_URI`, `MONGODB_DB`). Le rôle `readWrite` suffit. Il crée le groupe
+  au premier lancement (`XGROUP CREATE … $ MKSTREAM`) : les événements publiés avant ne sont pas lus, la reconstruction
+  ([plus bas](#reconstruire-la-copie)) les rattrape.
+- **Nom dans le groupe** : `trip-indexer-<nom de la machine>`, le même à chaque redémarrage, pour retrouver ses
+  entrées en attente.
+- **Ce que fait chaque événement** :
+
+| Événement | Écriture dans `trips_search` |
+|---|---|
+| `trip.created`, `trip.updated` | Document entier, par `updateOne` en *upsert* avec un pipeline (`$replaceWith`, valeurs en `$literal`) : le `payload` porte l'état après l'écriture. Seule exception, la note du conducteur (`driver.rating`, `driver.ratingCount`) : celle de la copie est gardée si elle compte plus d'avis du même conducteur, car un `trip.updated` peut porter une note relue avant un `review.created` déjà appliqué ; le prénom vient toujours de l'événement. `origin` et `destination` arrivent sous la forme du contrat d'API (`city`, `lat`, `lon`) et deviennent des points GeoJSON ; `departureTime` devient une date ; seuls les champs de la validation sont recopiés, une option `null` est omise |
+| `booking.created`, `booking.cancelled` | `updateOne` de `seatsLeft`, `version` et `updatedAt`, **sans** *upsert* |
+| `trip.deleted` | `updateOne` : `status: "deleted"`, `version` et `updatedAt`. Le document est **gardé** |
+| `review.created` | `updateMany` sur `driver.id` (index `driver_id`) de `driver.rating` et `driver.ratingCount`, seulement là où `driver.ratingCount` est plus petit |
+
+- **Ordre et rejeu** : chaque écriture d'un trajet porte le filtre `{ _id, version: { $not: { $gt: v } } }` (plus
+  `status: { $ne: "deleted" }`, sauf pour `trip.deleted`). Un événement
+  dont la `version` est **strictement plus petite** que celle de la copie ne change rien (en retard, arrivé dans le
+  désordre). Une version **égale** est appliquée : tout événement de version `v` décrit l'état après l'écriture `v`, et
+  deux événements peuvent porter la même ([redis.md](redis.md)). Rejouer un événement réécrit donc le même état, sans
+  doublon : l'*upsert* se fait sur `_id`, et une copie plus récente fait refuser l'insertion (clé en double), comptée
+  comme un événement en retard. `$not` prend aussi une copie sans `version`, comptée comme 0. Les identifiants
+  (`_id`, `driver.id`) sont écrits en minuscules, comme Cassandra les renvoie : le même UUID en majuscules ne crée pas
+  de seconde copie.
+- **Un événement à la fois**, dans l'ordre du Stream, plutôt qu'un `bulkWrite` par lot (écart voulu avec l'issue #18) :
+  chaque écriture dépend de la copie laissée par la précédente (version, statut, note), et une écriture refusée doit
+  être isolée des autres pour décider de l'acquittement entrée par entrée. Débit suffisant aux volumes du projet.
+- **Trajet supprimé** : sa copie reste, avec `status: "deleted"` et la version de la suppression, et n'est **plus
+  jamais réécrite** par un `trip.*` ou un `booking.*`, quelle que soit leur version : un `trip_id` n'est jamais
+  réutilisé, et un `trip.updated` encore en route (publié par une autre instance de l'API) ne recrée pas le trajet.
+  `trip.deleted` porte la version lue plus 1 ([cassandra.md](cassandra.md), Q8) ; le filtre sur le statut protège la
+  copie même si cette règle est oubliée à la publication. **Les recherches et statistiques
+  (Q11, Q12, Q26) excluent ce statut** (pôle API). Ces documents ne sont pas purgés au fil de l'eau : la
+  reconstruction (issue #19) les retire, le trajet n'étant plus dans `trips`.
+- **Acquittement** (`XACK`) : une entrée est acquittée une fois la copie écrite, ou ignorée parce qu'elle est en retard.
+  Une entrée qui ne pourra **jamais** s'appliquer est journalisée (`entry <id> skipped: <raison>`) puis acquittée, pour
+  ne pas être relue sans fin : JSON illisible, événement hors du contrat de [redis.md](redis.md) (même contrôle
+  `checkEvent` qu'à la publication), document refusé par la validation (erreur 121), entrée retirée du Stream par
+  `MAXLEN` avant d'être lue. La reconstruction répare ensuite la copie.
+- **Panne** (MongoDB injoignable, par exemple) : rien de plus n'est acquitté. Le consommateur attend 5 s, puis relit
+  d'abord ses entrées en attente (`XREADGROUP … 0`) avant les nouvelles. Au démarrage, même chose : il affiche le
+  nombre d'entrées en attente du groupe (`XPENDING`) et les retraite avant toute nouvelle.
+- **Limites connues** :
+  - un `booking.*` ou un `trip.deleted` qui arrive avant le `trip.created` de son trajet ne trouve pas de copie et
+    ne change rien ; la copie garde l'état du `trip.created` jusqu'au prochain événement du trajet, ou jusqu'à la
+    reconstruction. En particulier, un `trip.created` arrivé **après** le `trip.deleted` du même trajet crée la copie
+    d'un trajet supprimé, cherchable jusqu'à la reconstruction (deux instances de l'API qui publient dans le
+    désordre : rare) ;
+  - une entrée qui échoue **toujours** sur une autre erreur que celles ci-dessus (document trop gros, par exemple) est
+    relue sans fin, et rien n'est traité derrière elle : le journal répète `… pending entries read again`, et
+    `XPENDING` montre l'entrée. Pas de plafond de livraisons : une panne de MongoDB ferait monter le même compteur, et
+    des événements valides seraient jetés. À retirer à la main (`XACK events:trips trip-indexer <id>`), puis lancer la
+    reconstruction ;
+  - un consommateur qui change de nom (autre machine) laisse ses entrées en attente à l'ancien nom : elles se
+    voient dans `XPENDING` et se reprennent avec `XAUTOCLAIM`, que le consommateur ne fait pas encore.
 
 ## Reconstruire la copie
 
@@ -139,11 +213,13 @@ npm run reindex:mongo -- --yes
   `created_at` du trajet, faute de date de dernière modification dans `trips`. Sans effet tant que les avis n'existent
   pas ; avec l'issue #34, la reconstruction devra relire la note du conducteur avec son prénom, sinon elle efface les
   notes de tous les documents jusqu'au `review.created` suivant.
-- **`version` et trajets supprimés** : `trips.version` existe ([cassandra.md](cassandra.md)), mais la validation de
-  `trips_search` ne connaît le champ `version` qu'avec l'issue #18 ; d'ici là, les documents reconstruits n'en ont pas
-  (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un trajet absent de `trips` sont supprimées.
-  Au redémarrage du consommateur, un événement en attente plus ancien que la copie reconstruite peut donc encore
-  s'appliquer, jusqu'au prochain événement du trajet. **Après #18** : `toSearchDocument` recopie `version`, et
+- **`version` et trajets supprimés** : `trips.version` existe ([cassandra.md](cassandra.md)) et la validation de
+  `trips_search` accepte le champ `version` (issue #18), mais `toSearchDocument` ne le recopie pas encore : les
+  documents reconstruits n'en ont pas (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un
+  trajet absent de `trips` sont supprimées. Au redémarrage du consommateur, un événement en attente plus ancien que la
+  copie reconstruite peut donc encore s'appliquer, jusqu'au prochain événement du trajet ; et un `trip.updated` en
+  retard d'un trajet supprimé recrée sa copie, puisque la copie `deleted` qui le bloquait a été retirée. **Reste à
+  faire** (issue #19) : `toSearchDocument` recopie `version`, et
   l'écriture devient conditionnelle (seulement sur une copie absente ou de version plus petite), comme celle du
   consommateur ([redis.md](redis.md), « Ordre »).
 - **Trajet refusé** : conducteur sans prénom dans `users` (compte supprimé par exemple : tous ses trajets sont alors
@@ -165,7 +241,4 @@ Documents removed (trip absent from Cassandra or refused): <n>.
 À trancher entre le Responsable base secondaire et le pôle API, puis à reporter ici et dans le script :
 
 - **Valeurs de `status`** : aucune liste n'est documentée. La validation exige seulement un texte de 1 à 30 caractères ;
-  une fois la liste fixée, elle peut devenir un `enum`.
-- **Source de `updatedAt`** : la validation l'exige, mais le `payload` de `trip.created` et `trip.updated`
-  ([redis.md](redis.md)) ne le contient pas. Deux options : le consommateur reprend `occurredAt` de l'événement, ou
-  l'API ajoute `updatedAt` au `payload`. Sans l'un ou l'autre, l'*upsert* d'un trajet est refusé.
+  une fois la liste fixée, elle peut devenir un `enum`. `deleted` est déjà pris par le consommateur (trajet supprimé).

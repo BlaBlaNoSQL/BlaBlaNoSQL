@@ -75,6 +75,9 @@ l'écriture `v` : le consommateur **ignore une version strictement plus petite**
 version égale** (sans effet si la copie a déjà cet état, [redis.md](redis.md)). Deux événements peuvent en effet porter
 la même version : celui de l'écriture `v` et celui d'une étape qui relit `v` (paragraphe suivant) ; ignorer l'égalité
 perdrait le second arrivé, par exemple le nouveau prix d'un `trip.updated` doublé par une annulation rejouée.
+La suppression (Q8, `DELETE … IF version = ?`) n'écrit pas de version : l'événement `trip.deleted` porte la **version
+lue plus 1**, que rien d'autre ne porte ([cassandra.md](cassandra.md)). La copie d'un trajet supprimé n'est de toute
+façon plus jamais réécrite ([mongodb.md](mongodb.md), « Le consommateur trip-indexer »).
 Un trajet écrit avant cette colonne a `version` à `null`. Le 0 ne sert qu'à calculer la nouvelle version (`null` + 1 =
 1) : la condition reçoit la valeur lue, `IF version = null`. Mettre 0 dans la condition la ferait refuser à chaque
 nouvel essai, sans fin. Une version vide ne veut pas dire que la ligne est absente : l'absence se lit sur `origin_key`
@@ -97,9 +100,9 @@ réindexation. Elles sont écrites juste après l'étape 2 (et l'étape 4 de Q14
 **Événements quand aucune version n'est écrite.** L'événement qui suit une transaction légère sur `trips` porte la
 version qu'elle a écrite. Quand une étape n'écrit pas `trips` (annulation rejouée, trajet supprimé entre-temps), l'API
 relit `trips` en `SERIAL` : ligne présente, l'événement porte la version et `seats_left` lus (le consommateur l'ignore
-s'il les a déjà) ; ligne absente, **pas d'événement** (`trip.deleted` a déjà retiré la copie). Ligne présente mais
-`version` vide (trajet écrit avant la colonne) : pas d'événement non plus, la version d'un événement est un entier ≥ 1 ;
-la copie de ce trajet se rattrape avec le script de reconstruction (issue #19).
+s'il les a déjà) ; ligne absente, **pas d'événement** (`trip.deleted` a déjà marqué la copie supprimée). Ligne
+présente mais `version` vide (trajet écrit avant la colonne) : pas d'événement non plus, la version d'un événement est
+un entier ≥ 1 ; la copie de ce trajet se rattrape avec le script de reconstruction (issue #19).
 
 **Q13, réserver** :
 

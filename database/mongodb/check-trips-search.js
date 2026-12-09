@@ -1,6 +1,7 @@
 // BlaBlaNoSQL: checks the trips_search collection set up by trips-search.js.
 //   1. the four indexes exist, with the expected keys;
-//   2. a valid trip is accepted and each kind of invalid trip is refused by the validation.
+//   2. a valid trip (with or without version, deleted or not) is accepted and each kind of invalid trip is refused by
+//      the validation.
 // Writes nothing: every insert runs inside a transaction that is always aborted.
 // Exit code 0 when every check passes, 1 otherwise. How to run it: docs/bases/mongodb.md.
 
@@ -61,6 +62,7 @@ function validTrip() {
         seatsTotal: 3,
         seatsLeft: 2,
         status: "planned",
+        version: 3,
         driver: { id: "0b8e4f6a-3c2d-4e1f-8a7b-9c5d6e2f1a3b", name: "Camille", rating: 4.8, ratingCount: 37 },
         options: { pets: false, smoking: false, luggage: "medium" },
         updatedAt: new Date("2026-11-27T10:12:00Z"),
@@ -85,6 +87,12 @@ const newDriver = insertAndRollBack(
 );
 report(newDriver === null, `trip of a driver without review, no options, accepted${newDriver ? `: ${newDriver.message}` : ""}`);
 
+const withoutVersion = insertAndRollBack(withChange((trip) => delete trip.version));
+report(withoutVersion === null, `trip without version accepted${withoutVersion ? `: ${withoutVersion.message}` : ""}`);
+
+const deletedTrip = insertAndRollBack(withChange((trip) => (trip.status = "deleted")));
+report(deletedTrip === null, `deleted trip accepted${deletedTrip ? `: ${deletedTrip.message}` : ""}`);
+
 const invalidTrips = {
     "missing departureTime": (trip) => delete trip.departureTime,
     "departureTime as a string": (trip) => (trip.departureTime = "2026-12-18T17:30:00Z"),
@@ -98,6 +106,9 @@ const invalidTrips = {
     "location not a GeoJSON point": (trip) => (trip.origin.location = { lat: 45.8336, lon: 1.2611 }),
     "rating above 5": (trip) => (trip.driver.rating = 6),
     "missing driver id": (trip) => delete trip.driver.id,
+    "negative version": (trip) => (trip.version = -1),
+    "version not a whole number": (trip) => (trip.version = 1.5),
+    "version as a string": (trip) => (trip.version = "3"),
 };
 for (const [label, change] of Object.entries(invalidTrips)) {
     const error = insertAndRollBack(withChange(change));
