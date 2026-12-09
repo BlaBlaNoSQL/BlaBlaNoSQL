@@ -162,7 +162,7 @@ Une route inconnue renvoie 404, `NOT_FOUND`, `Route not found`.
 
 Les dossiers `routes/`, `controllers/` et `services/` contiennent les ressources `health`, `auth`, `trip`, `booking` et
 `position` (`*.routes.js`, `*.controller.js`, `*.service.js`), plus `positionStream` (controller et service du flux en
-direct) et des services sans route : `token`, `session`, `tripIndexer`, `tripSearch` et `tripStats`. Une ressource
+direct) et des services sans route : `token`, `session`, `review`, `tripIndexer`, `tripSearch` et `tripStats`. Une ressource
 s'ajoute en suivant ce modèle et les couches de [backend/AGENTS.md](../../backend/AGENTS.md), puis son routeur se monte dans
 `app.js`, **avant** le 404 :
 
