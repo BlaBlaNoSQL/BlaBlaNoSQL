@@ -13,16 +13,19 @@ const NOW = new Date("2026-12-18T17:30:00.000Z");
 const timeout = () => new cassandra.errors.OperationTimedOutError("Client timeout");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+/** Key of the counters of one user in one role, as in user_rating. */
+const as = (userId, role) => `${userId}/${role}`;
+
 /**
- * In-memory stand-in for reviewModel. insertTripReview is atomic, like a lightweight transaction, and yields once
+ * In-memory stand-in for reviewModel, tripModel and tripParticipantModel. insertTripReview is atomic, like a lightweight transaction, and yields once
  * before running so that concurrent requests interleave as they would against a real cluster.
  */
 function fakeCassandra({ status = "done", bookings = { [ALICE]: "confirmed" } } = {}) {
     const db = { trip: { driverId: DRIVER, status }, bookings, byTrip: new Map(), byUser: [], ratings: new Map() };
     const key = (tripId, authorId, targetUserId) => `${tripId}/${authorId}/${targetUserId}`;
+    const trips = { findById: mock.fn(async () => db.trip && { ...db.trip }) };
+    const participants = { findBookingStatus: mock.fn(async (tripId, userId) => db.bookings[userId] ?? null) };
     const model = {
-        findTrip: mock.fn(async () => db.trip && { ...db.trip }),
-        findBookingStatus: mock.fn(async (tripId, userId) => db.bookings[userId] ?? null),
         insertTripReview: mock.fn(async (review) => {
             await tick();
             const k = key(review.tripId, review.authorId, review.targetUserId);
@@ -35,27 +38,28 @@ function fakeCassandra({ status = "done", bookings = { [ALICE]: "confirmed" } } 
             const review = db.byTrip.get(key(tripId, authorId, targetUserId));
             return review ? { ...review } : null;
         }),
+        // Same key, same values: a copy written again replaces itself, as in Cassandra
         writeUserReview: mock.fn(async (review) => {
-            db.byUser.push({ ...review });
+            db.byUser = [...db.byUser.filter((r) => r.reviewId !== review.reviewId), { ...review }];
         }),
-        addRating: mock.fn(async (userId, rating) => {
-            const { sum, count } = db.ratings.get(userId) ?? { sum: 0, count: 0 };
-            db.ratings.set(userId, { sum: sum + rating, count: count + 1 });
+        addRating: mock.fn(async (userId, role, rating) => {
+            const { sum, count } = db.ratings.get(as(userId, role)) ?? { sum: 0, count: 0 };
+            db.ratings.set(as(userId, role), { sum: sum + rating, count: count + 1 });
         }),
-        findRating: mock.fn(async (userId) => ({ ...(db.ratings.get(userId) ?? { sum: 0, count: 0 }) })),
+        findRating: mock.fn(async (userId, role) => ({ ...(db.ratings.get(as(userId, role)) ?? { sum: 0, count: 0 }) })),
         findByUser: mock.fn(async () => ({ items: [], nextCursor: null })),
     };
-    return { db, model };
+    return { db, model, trips, participants };
 }
 
 function setup(state) {
-    const { db, model } = fakeCassandra(state);
+    const { db, model, trips, participants } = fakeCassandra(state);
     const events = { publish: mock.fn(async () => "1-0") };
     let n = 0;
     const newId = () => `e0000000-0000-4000-8000-00000000000${++n}`;
     const users = { findById: mock.fn(async (id) => (id === GHOST ? null : { firstName: "Alice", lastName: "Martin" })) };
-    const service = createReviewService({ reviews: model, users, events, newId, now: () => NOW });
-    return { db, model, users, events, service };
+    const service = createReviewService({ reviews: model, trips, participants, users, events, newId, now: () => NOW });
+    return { db, model, trips, participants, users, events, service };
 }
 
 const ask = (authorId, targetUserId, rating = 4, comment = "Très bon trajet") => ({
@@ -68,8 +72,8 @@ const ask = (authorId, targetUserId, rating = 4, comment = "Très bon trajet") =
 const published = (events) => events.publish.mock.calls.map((call) => call.arguments[0]);
 
 describe("reviewService.create (Q17)", () => {
-    it("lets the driver review a passenger, counts the rating and publishes review.created", async () => {
-        const { db, events, service } = setup();
+    it("lets the driver review a passenger and counts it as a passenger rating, without event", async () => {
+        const { db, model, events, service } = setup();
 
         const review = await service.create(ask(DRIVER, ALICE, 5));
 
@@ -84,20 +88,32 @@ describe("reviewService.create (Q17)", () => {
             createdAt: NOW,
         });
         assert.equal(db.byUser.length, 1);
-        assert.deepEqual(db.ratings.get(ALICE), { sum: 5, count: 1 });
+        assert.deepEqual(db.ratings.get(as(ALICE, "passenger")), { sum: 5, count: 1 });
+        assert.equal(db.ratings.has(as(ALICE, "driver")), false);
+        // trips_search and drivers:rating only use the driver rating
+        assert.equal(events.publish.mock.callCount(), 0);
+        assert.equal(model.findRating.mock.callCount(), 0);
+    });
+
+    it("counts a review of the driver as a driver rating and publishes review.created", async () => {
+        const { db, events, service } = setup();
+
+        const review = await service.create(ask(ALICE, DRIVER, 5));
+
+        assert.deepEqual(db.ratings.get(as(DRIVER, "driver")), { sum: 5, count: 1 });
         assert.deepEqual(published(events), [
             {
                 type: "review.created",
                 id: review.id,
                 occurredAt: "2026-12-18T17:30:00.000Z",
-                payload: { targetUserId: ALICE, rating: 5, ratingCount: 1 },
+                payload: { targetUserId: DRIVER, rating: 5, ratingCount: 1 },
             },
         ]);
     });
 
     it("lets a passenger review the driver, with a null comment when none is given", async () => {
-        const { db, model, service } = setup();
-        db.ratings.set(DRIVER, { sum: 9, count: 2 });
+        const { db, model, participants, service } = setup();
+        db.ratings.set(as(DRIVER, "driver"), { sum: 9, count: 2 });
 
         // A default parameter would replace an explicit undefined: drop the field instead
         const { comment, ...noComment } = ask(ALICE, DRIVER, 5);
@@ -108,14 +124,14 @@ describe("reviewService.create (Q17)", () => {
         assert.equal(review.authorRole, "passenger");
         assert.equal(review.comment, null);
         assert.equal(model.insertTripReview.mock.calls[0].arguments[0].comment, null);
-        assert.deepEqual(db.ratings.get(DRIVER), { sum: 14, count: 3 });
+        assert.deepEqual(db.ratings.get(as(DRIVER, "driver")), { sum: 14, count: 3 });
         // Only the author is not the driver: one booking status read
-        assert.equal(model.findBookingStatus.mock.callCount(), 1);
+        assert.equal(participants.findBookingStatus.mock.callCount(), 1);
     });
 
     it("publishes the average rounded to 2 decimals", async () => {
         const { db, events, service } = setup();
-        db.ratings.set(DRIVER, { sum: 9, count: 2 });
+        db.ratings.set(as(DRIVER, "driver"), { sum: 9, count: 2 });
 
         await service.create(ask(ALICE, DRIVER, 5));
 
@@ -133,27 +149,46 @@ describe("reviewService.create (Q17)", () => {
         assert.equal(refused.length, 1);
         assert.equal(refused[0].reason.status, 409);
         assert.equal(refused[0].reason.code, "ALREADY_REVIEWED");
-        assert.deepEqual(db.ratings.get(ALICE), { sum: 4, count: 1 });
+        assert.deepEqual(db.ratings.get(as(ALICE, "passenger")), { sum: 4, count: 1 });
         assert.equal(db.byUser.length, 1);
-        assert.equal(events.publish.mock.callCount(), 1);
+        assert.equal(events.publish.mock.callCount(), 0);
     });
 
-    it("refuses a second review afterwards with 409 ALREADY_REVIEWED", async () => {
-        const { service } = setup();
-        await service.create(ask(DRIVER, ALICE));
+    it("refuses a second review afterwards with 409 ALREADY_REVIEWED, rewriting the copy of the first one", async () => {
+        const { db, model, service } = setup();
+        const first = await service.create(ask(DRIVER, ALICE));
+
+        await assert.rejects(service.create(ask(DRIVER, ALICE, 1)), { status: 409, code: "ALREADY_REVIEWED" });
+        assert.equal(model.writeUserReview.mock.callCount(), 2);
+        assert.equal(model.writeUserReview.mock.calls[1].arguments[0].reviewId, first.id);
+        assert.equal(model.writeUserReview.mock.calls[1].arguments[0].rating, 4);
+        assert.deepEqual(db.ratings.get(as(ALICE, "passenger")), { sum: 4, count: 1 });
+    });
+
+    it("repairs a copy lost by a former request when the client tries again", async (t) => {
+        t.mock.method(console, "error", () => {});
+        const { db, model, service } = setup();
+        model.writeUserReview.mock.mockImplementationOnce(async () => {
+            throw new cassandra.errors.NoHostAvailableError({});
+        });
+        await assert.rejects(service.create(ask(DRIVER, ALICE)), { status: 503 });
+        assert.equal(db.byUser.length, 0);
 
         await assert.rejects(service.create(ask(DRIVER, ALICE)), { status: 409, code: "ALREADY_REVIEWED" });
+        assert.equal(db.byUser.length, 1);
+        assert.equal(db.byUser[0].reviewId, "e0000000-0000-4000-8000-000000000001");
+        assert.equal(db.byUser[0].createdAt, NOW);
     });
 
     it("refuses a review of oneself with 400 before any read", async () => {
-        const { model, service } = setup();
+        const { trips, service } = setup();
 
         await assert.rejects(service.create(ask(ALICE, ALICE.toUpperCase())), {
             status: 400,
             code: "VALIDATION_ERROR",
             message: "You cannot review yourself",
         });
-        assert.equal(model.findTrip.mock.callCount(), 0);
+        assert.equal(trips.findById.mock.callCount(), 0);
     });
 
     it("answers 404 TRIP_NOT_FOUND for an unknown trip", async () => {
@@ -188,35 +223,35 @@ describe("reviewService.create (Q17)", () => {
             assert.equal(model.insertTripReview.mock.callCount(), 0);
         });
 
-        it(`answers 403 for a target whose booking is ${booking ?? "absent"}`, async () => {
+        it(`answers 403 to the driver for a target whose booking is ${booking ?? "absent"}`, async () => {
             const { model, service } = setup({ bookings: { [BOB]: booking } });
 
             await assert.rejects(service.create(ask(DRIVER, BOB)), {
                 status: 403,
-                message: "This user did not take part in this trip",
+                message: "You can only review the driver of this trip, or one of its passengers if you drove it",
             });
             assert.equal(model.insertTripReview.mock.callCount(), 0);
         });
     }
 
-    it("reads the two booking statuses when neither user is the driver", async () => {
+    it("answers 403 to a passenger who reviews another passenger", async () => {
         const { model, service } = setup({ bookings: { [ALICE]: "confirmed", [BOB]: "confirmed" } });
 
-        const review = await service.create(ask(ALICE, BOB));
-
-        assert.equal(review.authorRole, "passenger");
-        assert.equal(model.findBookingStatus.mock.callCount(), 2);
+        await assert.rejects(service.create(ask(ALICE, BOB)), {
+            status: 403,
+            message: "You can only review the driver of this trip, or one of its passengers if you drove it",
+        });
+        assert.equal(model.insertTripReview.mock.callCount(), 0);
     });
 
     it("lowercases the ids", async () => {
-        const { model, events, service } = setup();
+        const { model, participants, service } = setup();
 
         const review = await service.create({ ...ask(DRIVER.toUpperCase(), ALICE.toUpperCase()), tripId: TRIP.toUpperCase() });
 
         assert.deepEqual([review.tripId, review.authorId, review.targetUserId], [TRIP, DRIVER, ALICE]);
-        assert.deepEqual(model.findBookingStatus.mock.calls[0].arguments, [TRIP, ALICE]);
-        assert.deepEqual(model.addRating.mock.calls[0].arguments, [ALICE, 4]);
-        assert.equal(published(events)[0].payload.targetUserId, ALICE);
+        assert.deepEqual(participants.findBookingStatus.mock.calls[0].arguments, [TRIP, ALICE]);
+        assert.deepEqual(model.addRating.mock.calls[0].arguments, [ALICE, "passenger", 4]);
     });
 
     it("goes on once when a timed-out insert was applied after all", async () => {
@@ -231,7 +266,7 @@ describe("reviewService.create (Q17)", () => {
         assert.equal(review.authorRole, "driver");
         assert.equal(model.insertTripReview.mock.callCount(), 1);
         assert.equal(model.findTripReview.mock.callCount(), 1);
-        assert.deepEqual(db.ratings.get(ALICE), { sum: 4, count: 1 });
+        assert.deepEqual(db.ratings.get(as(ALICE, "passenger")), { sum: 4, count: 1 });
     });
 
     it("sends the insert again when a timed-out one was not applied", async () => {
@@ -255,7 +290,10 @@ describe("reviewService.create (Q17)", () => {
         });
 
         await assert.rejects(service.create(ask(DRIVER, ALICE)), { status: 409, code: "ALREADY_REVIEWED" });
-        assert.equal(model.writeUserReview.mock.callCount(), 0);
+        // The copy written is that of the review found, not of the refused one
+        assert.equal(model.writeUserReview.mock.callCount(), 1);
+        assert.equal(model.writeUserReview.mock.calls[0].arguments[0].reviewId, "e0000000-0000-4000-8000-0000000000aa");
+        assert.equal(model.addRating.mock.callCount(), 0);
     });
 
     it(`answers 503 after ${MAX_SENDS} inserts in doubt, and writes nothing else`, async () => {
@@ -303,14 +341,16 @@ describe("reviewService.create (Q17)", () => {
                 throw failure();
             });
 
-            const review = await service.create(ask(DRIVER, ALICE, 3));
+            const review = await service.create(ask(ALICE, DRIVER, 3));
 
             assert.equal(review.id, "e0000000-0000-4000-8000-000000000001");
             assert.equal(model.addRating.mock.callCount(), 1);
             assert.equal(model.findRating.mock.callCount(), 0);
             assert.equal(events.publish.mock.callCount(), 0);
             const message = log.mock.calls[0].arguments[0];
-            for (const part of [review.id, ALICE, "rating 3", "reviews_by_user"]) assert.ok(message.includes(part), message);
+            for (const part of [review.id, DRIVER, "as driver", "rating 3", "reviews_by_user"]) {
+                assert.ok(message.includes(part), message);
+            }
         });
     }
 
@@ -321,9 +361,9 @@ describe("reviewService.create (Q17)", () => {
             throw timeout();
         });
 
-        const review = await service.create(ask(DRIVER, ALICE));
+        const review = await service.create(ask(ALICE, DRIVER));
 
-        assert.equal(review.authorRole, "driver");
+        assert.equal(review.authorRole, "passenger");
         assert.equal(events.publish.mock.callCount(), 0);
         assert.equal(log.mock.callCount(), 1);
     });
@@ -335,15 +375,16 @@ describe("reviewService.create (Q17)", () => {
             throw new Error("Redis down");
         });
 
-        const review = await service.create(ask(DRIVER, ALICE));
+        const review = await service.create(ask(ALICE, DRIVER));
 
-        assert.equal(review.authorRole, "driver");
+        assert.equal(review.authorRole, "passenger");
+        assert.equal(events.publish.mock.callCount(), 1);
     });
 
     it("answers 503 when Cassandra is down", async (t) => {
         t.mock.method(console, "error", () => {});
-        const { model, service } = setup();
-        model.findTrip.mock.mockImplementationOnce(async () => {
+        const { trips, service } = setup();
+        trips.findById.mock.mockImplementationOnce(async () => {
             throw new cassandra.errors.NoHostAvailableError({});
         });
 
@@ -355,17 +396,36 @@ describe("reviewService.getRating (Q19)", () => {
     it("returns a null average for a user without rating", async () => {
         const { service } = setup();
 
-        assert.deepEqual(await service.getRating({ userId: ALICE }), { userId: ALICE, average: null, count: 0 });
+        assert.deepEqual(await service.getRating({ userId: ALICE }), {
+            userId: ALICE,
+            role: "driver",
+            average: null,
+            count: 0,
+        });
     });
 
     it("rounds the average to 2 decimals and lowercases the id", async () => {
         const { db, service } = setup();
-        db.ratings.set(ALICE, { sum: 14, count: 3 });
+        db.ratings.set(as(ALICE, "driver"), { sum: 14, count: 3 });
 
         assert.deepEqual(await service.getRating({ userId: ALICE.toUpperCase() }), {
             userId: ALICE,
+            role: "driver",
             average: 4.67,
             count: 3,
+        });
+    });
+
+    it("reads the passenger rating on request, apart from the driver rating", async () => {
+        const { db, service } = setup();
+        db.ratings.set(as(ALICE, "driver"), { sum: 14, count: 3 });
+        db.ratings.set(as(ALICE, "passenger"), { sum: 2, count: 1 });
+
+        assert.deepEqual(await service.getRating({ userId: ALICE, role: "passenger" }), {
+            userId: ALICE,
+            role: "passenger",
+            average: 2,
+            count: 1,
         });
     });
 
@@ -443,8 +503,8 @@ describe("reviewService: read consistency", () => {
         await service.getRating({ userId: DRIVER });
 
         assert.deepEqual(
-            model.findRating.mock.calls.map((c) => c.arguments[1]),
-            [{ quorum: true }, undefined],
+            model.findRating.mock.calls.map((c) => c.arguments.slice(1)),
+            [["driver", { quorum: true }], ["driver"]],
         );
     });
 });

@@ -177,12 +177,16 @@ CREATE TABLE IF NOT EXISTS blablanosql.reviews_by_user (
   PRIMARY KEY (target_user_id, created_at, review_id)
 ) WITH CLUSTERING ORDER BY (created_at DESC, review_id ASC);
 
--- Q19: average rating of a user (rating_sum / rating_count). Counters, incremented without a
--- prior read. An increment is not idempotent: it is never sent twice (it would count twice).
+-- Q19: average rating of a user in one role (driver or passenger: a rating received as a passenger
+-- must not lower the driver rating shown in search). Counters, incremented without a prior read.
+-- An increment is not idempotent: it is never sent twice (it would count twice). A counter cannot be set
+-- to a value: a drift is fixed by adding the gap (docs/bases/cassandra.md, issue #122).
 CREATE TABLE IF NOT EXISTS blablanosql.user_rating (
-  user_id uuid PRIMARY KEY,
+  user_id uuid,
+  role text,
   rating_sum counter,
-  rating_count counter
+  rating_count counter,
+  PRIMARY KEY (user_id, role)
 );
 
 -- Columns added after the first version of a table: CREATE TABLE IF NOT EXISTS leaves an

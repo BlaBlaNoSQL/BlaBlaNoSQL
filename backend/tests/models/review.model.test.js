@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { reviewModel, createReviewModel } from "../../models/review.model.js";
 
-const { consistencies, Long, Uuid } = cassandra.types;
+const { consistencies, Long, unset, Uuid } = cassandra.types;
 
 const TRIP = "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c";
 const DRIVER = "d0000000-0000-4000-8000-000000000001";
@@ -58,31 +58,6 @@ const TRIP_ROW = {
 };
 
 describe("reviewModel", () => {
-    describe("right to rate", () => {
-        it("reads the driver and status of the trip at LOCAL_QUORUM", async () => {
-            const { execute, model } = setup(result([{ driver_id: Uuid.fromString(DRIVER), status: "completed" }]), result([]));
-
-            assert.deepEqual(await model.findTrip(TRIP), { driverId: DRIVER, status: "completed" });
-            assert.equal(await model.findTrip(TRIP), null);
-            const { query, params, options } = call(execute);
-            assert.equal(query, "SELECT driver_id, status FROM trips WHERE trip_id = ?");
-            assert.deepEqual(params, [TRIP]);
-            assert.deepEqual(options, QUORUM);
-        });
-
-        it("reads the status of the booking of a user on the trip, null when there is none", async () => {
-            const { execute, model } = setup(result([{ status: "confirmed" }]), result([]), result([{ status: null }]));
-
-            assert.equal(await model.findBookingStatus(TRIP, ALICE), "confirmed");
-            assert.equal(await model.findBookingStatus(TRIP, ALICE), null);
-            assert.equal(await model.findBookingStatus(TRIP, ALICE), null);
-            const { query, params, options } = call(execute);
-            assert.equal(query, "SELECT status FROM bookings_by_trip WHERE trip_id = ? AND user_id = ?");
-            assert.deepEqual(params, [TRIP, ALICE]);
-            assert.deepEqual(options, QUORUM);
-        });
-    });
-
     describe("reviews_by_trip (Q17)", () => {
         it("claims the review once, as a lightweight transaction", async () => {
             const { execute, model } = setup(result([{ "[applied]": true }]));
@@ -98,11 +73,13 @@ describe("reviewModel", () => {
             assert.deepEqual(options, LWT);
         });
 
-        it("sends a missing comment as null", async () => {
-            const { execute, model } = setup(result([{ "[applied]": true }]));
+        it("leaves a missing comment unset, so that no tombstone is written", async () => {
+            const { execute, model } = setup(result([{ "[applied]": true }]), result());
 
             await model.insertTripReview({ ...REVIEW_IN, comment: undefined });
-            assert.equal(call(execute).params[6], null);
+            await model.writeUserReview({ ...REVIEW_IN, comment: null });
+            assert.equal(call(execute).params[6], unset);
+            assert.equal(call(execute, 1).params[7], unset);
         });
 
         it("returns the review already there when the claim is refused", async () => {
@@ -134,7 +111,7 @@ describe("reviewModel", () => {
     });
 
     describe("reviews_by_user (Q18)", () => {
-        it("writes the review in the list of its target with a plain write", async () => {
+        it("writes the review in the list of its target with a plain write the driver may retry", async () => {
             const { execute, model } = setup();
 
             await model.writeUserReview(REVIEW_IN);
@@ -146,7 +123,7 @@ describe("reviewModel", () => {
             );
             assert.doesNotMatch(query, /IF/);
             assert.deepEqual(params, [DRIVER, NOW, REVIEW, TRIP, ALICE, "passenger", 4, "Ponctuel"]);
-            assert.deepEqual(options, QUORUM);
+            assert.deepEqual(options, { ...QUORUM, isIdempotent: true });
         });
 
         it("lists the reviews received by a user one page at a time", async () => {
@@ -185,18 +162,19 @@ describe("reviewModel", () => {
     });
 
     describe("user_rating (Q19)", () => {
-        it("increments the counters with a Long, never marked idempotent", async () => {
+        it("increments the counters of one role with a Long, never marked idempotent", async () => {
             const { execute, model } = setup();
 
-            await model.addRating(DRIVER, 4);
+            await model.addRating(DRIVER, "driver", 4);
             const { query, params, options } = call(execute);
             assert.equal(
                 query,
-                "UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 WHERE user_id = ?",
+                "UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 " +
+                    "WHERE user_id = ? AND role = ?",
             );
             assert.ok(params[0] instanceof Long);
             assert.equal(params[0].toNumber(), 4);
-            assert.equal(params[1], DRIVER);
+            assert.deepEqual(params.slice(1), [DRIVER, "driver"]);
             assert.notEqual(options.isIdempotent, true);
             assert.deepEqual({ ...options, isIdempotent: undefined }, { ...QUORUM, isIdempotent: undefined });
         });
@@ -208,12 +186,12 @@ describe("reviewModel", () => {
                 result([{ rating_sum: null, rating_count: null }]),
             );
 
-            assert.deepEqual(await model.findRating(DRIVER), { sum: 13, count: 3 });
-            assert.deepEqual(await model.findRating(DRIVER, { quorum: true }), { sum: 0, count: 0 });
-            assert.deepEqual(await model.findRating(DRIVER), { sum: 0, count: 0 });
+            assert.deepEqual(await model.findRating(DRIVER, "driver"), { sum: 13, count: 3 });
+            assert.deepEqual(await model.findRating(DRIVER, "driver", { quorum: true }), { sum: 0, count: 0 });
+            assert.deepEqual(await model.findRating(DRIVER, "passenger"), { sum: 0, count: 0 });
             const { query, params, options } = call(execute);
-            assert.equal(query, "SELECT rating_sum, rating_count FROM user_rating WHERE user_id = ?");
-            assert.deepEqual(params, [DRIVER]);
+            assert.equal(query, "SELECT rating_sum, rating_count FROM user_rating WHERE user_id = ? AND role = ?");
+            assert.deepEqual(params, [DRIVER, "driver"]);
             assert.deepEqual(options, ONE); // public read (Q19)
             assert.deepEqual(call(execute, 1).options, QUORUM); // read back after one's own increment
         });
@@ -222,14 +200,13 @@ describe("reviewModel", () => {
     it("refuses an id that is not a uuid before sending anything", async () => {
         const { execute, model } = setup();
 
-        await assert.rejects(model.findTrip("42"), /reviewModel expects tripId to be a uuid/);
-        await assert.rejects(model.findBookingStatus(TRIP, undefined), /userId to be a uuid/);
+        await assert.rejects(model.insertTripReview({ ...REVIEW_IN, tripId: "42" }), /reviewModel expects tripId to be a uuid/);
         await assert.rejects(model.insertTripReview({ ...REVIEW_IN, authorId: "x" }), /authorId to be a uuid/);
         await assert.rejects(model.insertTripReview({ ...REVIEW_IN, reviewId: "x" }), /reviewId to be a uuid/);
         await assert.rejects(model.findTripReview(TRIP, ALICE, "x"), /targetUserId to be a uuid/);
         await assert.rejects(model.writeUserReview({ ...REVIEW_IN, targetUserId: "x" }), /targetUserId/);
-        await assert.rejects(model.addRating("x", 4), /userId to be a uuid/);
-        await assert.rejects(model.findRating("x"), /userId to be a uuid/);
+        await assert.rejects(model.addRating("x", "driver", 4), /userId to be a uuid/);
+        await assert.rejects(model.findRating("x", "driver"), /userId to be a uuid/);
         await assert.rejects(model.findByUser("nope"), /userId to be a uuid/);
         assert.equal(execute.mock.callCount(), 0);
     });
@@ -241,7 +218,7 @@ describe("reviewModel", () => {
             const message = /reviewModel expects rating to be an integer from 1 to 5/;
             await assert.rejects(model.insertTripReview({ ...REVIEW_IN, rating }), message);
             await assert.rejects(model.writeUserReview({ ...REVIEW_IN, rating }), message);
-            await assert.rejects(model.addRating(DRIVER, rating), message);
+            await assert.rejects(model.addRating(DRIVER, "driver", rating), message);
         }
         assert.equal(execute.mock.callCount(), 0);
     });
@@ -252,6 +229,8 @@ describe("reviewModel", () => {
         for (const authorRole of ["admin", "Driver", "", undefined]) {
             await assert.rejects(model.insertTripReview({ ...REVIEW_IN, authorRole }), /authorRole to be 'driver' or/);
             await assert.rejects(model.writeUserReview({ ...REVIEW_IN, authorRole }), /authorRole/);
+            await assert.rejects(model.addRating(DRIVER, authorRole, 4), /role to be 'driver' or/);
+            await assert.rejects(model.findRating(DRIVER, authorRole), /role to be 'driver' or/);
         }
         assert.equal(execute.mock.callCount(), 0);
     });
@@ -260,7 +239,7 @@ describe("reviewModel", () => {
         const down = new cassandra.errors.NoHostAvailableError({});
         const execute = mock.fn(async () => Promise.reject(down));
 
-        await assert.rejects(createReviewModel(() => ({ execute })).addRating(DRIVER, 5), (err) => err === down);
+        await assert.rejects(createReviewModel(() => ({ execute })).addRating(DRIVER, "driver", 5), (err) => err === down);
     });
 
     it("exports a model bound to the shared client", () => {

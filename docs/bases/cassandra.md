@@ -39,7 +39,7 @@ Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md
 | Q15 | Réservations d'un passager | bookings_by_user |
 | Q16 | Passagers d'un trajet | bookings_by_trip |
 | Q18 | Avis reçus par un utilisateur | reviews_by_user |
-| Q19 | Note moyenne d'un utilisateur | user_rating (compteurs) |
+| Q19 | Note moyenne d'un utilisateur, par rôle | user_rating (compteurs) |
 | Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
 | Q22 | Historique des positions pour le rejeu | positions_by_trip |
 | Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | trip_routes |
@@ -58,7 +58,7 @@ Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md
 | bookings_by_user | user_id | created_at DESC, booking_id | trip_id, seats, status |
 | reviews_by_trip | trip_id | author_id, target_id | review_id, author_role, rating, comment, created_at |
 | reviews_by_user | target_user_id | created_at DESC, review_id | author_id, trip_id, rating, comment, author_role |
-| user_rating | user_id | | rating_sum, rating_count (compteurs) |
+| user_rating | user_id | role (rôle de la personne notée) | rating_sum, rating_count (compteurs) |
 | positions_by_trip | (trip_id, day), day en UTC | ts ASC | lat, lon, speed |
 
 ## Tables créées
@@ -452,7 +452,7 @@ Tables de la v0.4 (issue #34), prêtes pour l'API. Code : `backend/models/review
 |---|---|---|---|
 | `reviews_by_trip` | Q17 un seul avis par auteur, cible et trajet | `trip_id` | `author_id, target_id` |
 | `reviews_by_user` | Q18 avis reçus par un utilisateur | `target_user_id` | `created_at DESC, review_id` |
-| `user_rating` | Q19 note moyenne | `user_id` | |
+| `user_rating` | Q19 note moyenne, par rôle | `user_id` | `role` |
 
 #### Colonnes
 
@@ -463,14 +463,15 @@ Tables de la v0.4 (issue #34), prêtes pour l'API. Code : `backend/models/review
 | reviews_by_trip | review_id | uuid | Identifiant de l'avis, le même dans `reviews_by_user` |
 | reviews_by_trip | author_role | text | `driver` ou `passenger` : rôle de l'auteur **dans ce trajet** |
 | reviews_by_trip | rating | int | Note, de 1 à 5 |
-| reviews_by_trip | comment | text | Vide si l'auteur n'en a pas écrit |
+| reviews_by_trip | comment | text | Absent (lu `null`) si l'auteur n'en a pas écrit : colonne non écrite, sans tombstone |
 | reviews_by_trip | created_at | timestamp | |
 | reviews_by_user | target_user_id | uuid | Partition : la personne notée |
 | reviews_by_user | created_at, review_id | timestamp, uuid | Du plus récent au plus ancien |
 | reviews_by_user | trip_id, author_id, author_role, rating, comment | | Copie de l'avis |
 | user_rating | user_id | uuid | Clé de partition |
-| user_rating | rating_sum | counter | Somme des notes reçues |
-| user_rating | rating_count | counter | Nombre d'avis reçus |
+| user_rating | role | text | Clustering : `driver` ou `passenger`, rôle de la **personne notée** dans le trajet |
+| user_rating | rating_sum | counter | Somme des notes reçues dans ce rôle |
+| user_rating | rating_count | counter | Nombre d'avis reçus dans ce rôle |
 
 #### Choix du modèle
 
@@ -480,13 +481,20 @@ Tables de la v0.4 (issue #34), prêtes pour l'API. Code : `backend/models/review
   `rating_count + 1`, sans lecture préalable. La moyenne est calculée à la lecture (somme / nombre, 2 décimales), `null`
   sans avis. Écarté : calculer la moyenne depuis `reviews_by_user` à chaque lecture, mise en cache (l'issue demande des
   compteurs).
+- **Une note par rôle** (décision du 09/12/2026) : clé `(user_id, role)`, `role` étant le rôle de la personne notée
+  dans le trajet. Une note reçue comme passager ne fait donc plus baisser la note de conducteur, la seule affichée dans
+  la recherche.
 - **Compteurs envoyés une seule fois, jamais réessayés** : un incrément rejoué compte deux fois, et Cassandra ne permet
   pas de le détecter. Si l'incrément échoue (erreur ou délai dépassé), l'avis reste (201), l'échec est journalisé et
-  l'événement `review.created` n'est pas publié. Si la note s'écarte des avis, on la recalcule depuis `reviews_by_user`
-  (une partition par utilisateur).
+  l'événement `review.created` n'est pas publié : `trips_search.driver.rating` ([mongodb.md](mongodb.md)) reste alors
+  en retard jusqu'au prochain avis sur ce conducteur, ou jusqu'à la reconstruction une fois l'issue #122 faite. La note
+  se corrige par le recalcul décrit plus bas (« Recalculer une note »).
 - **Avis seulement sur un trajet `done`** (décision du 09/12/2026) : sinon 409 `TRIP_NOT_DONE`.
-- **Participants** : l'auteur et la cible sont chacun soit le conducteur du trajet (`trips.driver_id`, Q7), soit un
-  passager avec une ligne `confirmed` dans `bookings_by_trip` (Q16). Sinon 403 ; se noter soi-même : 400.
+- **Qui note qui** (décision du 09/12/2026, la même que la PR #113 et le front, #104) : seulement le conducteur et un
+  passager, l'un sur l'autre. Le conducteur (`trips.driver_id`, Q7) note un passager `confirmed` du trajet
+  (`bookings_by_trip`, Q16) ; un passager `confirmed` note le conducteur. Un passager ne note pas un autre passager.
+  Auteur qui n'a pas participé : 403 ; cible qui n'est pas sa contrepartie (passager vers passager, conducteur vers
+  non-passager) : 403 ; se noter soi-même : 400.
 - **`user_rating` est une table à part** : une table de compteurs ne peut contenir que des compteurs (en plus de la
   clé), d'où une table distincte de `users`.
 - **Partitions bornées** : `reviews_by_trip` grandit avec le nombre de participants d'un trajet ; `reviews_by_user`
@@ -495,21 +503,46 @@ Tables de la v0.4 (issue #34), prêtes pour l'API. Code : `backend/models/review
 #### Écritures (Q17, à appliquer par le pôle API)
 
 1. Lire `trips` (Q7) : absent, 404 `TRIP_NOT_FOUND` ; pas `done`, 409 `TRIP_NOT_DONE`. Vérifier la participation de
-   l'auteur et de la cible (403).
+   l'auteur et que la cible est sa contrepartie (403, voir « Qui note qui »).
 2. `INSERT INTO reviews_by_trip … IF NOT EXISTS`. Issue inconnue (délai dépassé) : relire la ligne en `SERIAL` ; si
    elle porte notre `review_id`, continuer ; si elle est absente, renvoyer l'`INSERT` ; 3 envois au plus, puis 503.
-   Une ligne portant un autre `review_id` : 409 `ALREADY_REVIEWED`.
+   Une ligne portant un autre `review_id` : 409 `ALREADY_REVIEWED`, après avoir réécrit `reviews_by_user` depuis cette
+   ligne (voir l'étape 3).
 3. `INSERT INTO reviews_by_user …`, avec le même `review_id` et le même `created_at`. Pas dans un `BATCH` avec l'étape
-   2 : une transaction légère ne peut pas entrer dans un `BATCH` sur plusieurs partitions.
-4. `UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 WHERE user_id = ?`, **une
-   seule fois** (voir « Choix du modèle »). Les compteurs ne peuvent pas non plus entrer dans un `BATCH` avec les
-   autres tables.
-5. Relire `user_rating`, puis publier `review.created` avec `{ targetUserId, rating, ratingCount }` (`rating` = moyenne
-   après l'avis, [redis.md](redis.md)).
+   2 : une transaction légère ne peut pas entrer dans un `BATCH` sur plusieurs partitions. Écriture idempotente (même
+   clé, mêmes valeurs), envoyée avec `isIdempotent: true` : le driver la réessaie. Si elle échoue encore : 503, **sans
+   compensation** (l'avis n'est pas supprimé). Au nouvel essai du client, l'avis existe déjà (même auteur, cible et
+   trajet : c'est la clé) ; le service réécrit `reviews_by_user` depuis la ligne lue (même `review_id`, même
+   `created_at` : la liste est réparée sans doublon) et répond 409 `ALREADY_REVIEWED`.
+4. `UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 WHERE user_id = ? AND role = ?`
+   (`role` de la personne notée), **une seule fois** (voir « Choix du modèle »). Les compteurs ne peuvent pas non plus
+   entrer dans un `BATCH` avec les autres tables.
+5. Seulement si la personne notée est le conducteur (la seule note lue par `trips_search` et `drivers:rating`) : relire
+   `user_rating` du rôle `driver` en `LOCAL_QUORUM`, puis publier `review.created` avec
+   `{ targetUserId, rating, ratingCount }` (note de conducteur après l'avis, [redis.md](redis.md)). Un avis sur un
+   passager ne publie rien.
+
+- **Limite connue** : après un 503 de l'étape 3, l'étape 4 n'a pas eu lieu. Le nouvel essai répond 409 sans
+  incrémenter (un incrément ne se rejoue pas), donc le compteur peut manquer cet avis. Corrigé par le recalcul
+  ci-dessous.
 
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures, la lecture du trajet et des réservations, et la relecture de
   `user_rating` qui suit l'incrément (l'événement doit compter ce nouvel avis) ; `SERIAL` pour la transaction légère
   et sa relecture ; `LOCAL_ONE` pour les lectures publiques Q18 et Q19, comme le prévoit [requetes.md](requetes.md).
+
+#### Recalculer une note
+
+Aucun script ne le fait encore : issue #122. Procédure, pour une personne et un rôle :
+
+1. Lire la partition `reviews_by_user` de la personne et garder les lignes dont `author_role` est le rôle opposé (un
+   auteur `passenger` a noté un `driver`, et inversement).
+2. Calculer la somme et le nombre de ces notes.
+3. Lire `user_rating` pour `(user_id, role)`.
+4. `UPDATE user_rating SET rating_sum = rating_sum + <écart somme>, rating_count = rating_count + <écart nombre>
+   WHERE user_id = ? AND role = ?` : un compteur ne peut pas recevoir une valeur, seulement être incrémenté.
+
+À faire quand aucun avis n'arrive pour cette personne, sinon l'écart change entre la lecture et l'incrément. Rien ne le
+fait automatiquement pour l'instant (#122).
 
 ## Données de démo
 
@@ -624,9 +657,10 @@ réserver aux bases de développement et de recette. Pour chaque trajet, dans ce
 - La ligne `trips` part en dernier parce qu'elle porte les clés des copies : un `--reset` interrompu peut être relancé
   et retrouve encore les copies.
 - **Tables pas encore nettoyées** : les tables des avis (`reviews_by_trip`, `reviews_by_user`, `user_rating`) existent
-  mais `--reset` ne les nettoie pas encore (issue de suivi, hors de la #34). Les positions (Q20 à Q22, clés Redis
-  `{trip:<id>}:pos`) devront aussi y être ajoutées, sinon un trajet rechargé garderait les avis et les positions de
-  l'essai précédent (une nouvelle note sur le même trajet serait refusée en 409).
+  mais `--reset` ne les nettoie pas encore (issue #121, hors de la #34 ; un compteur ne se remet pas non plus à zéro
+  par une simple écriture). Les positions (Q20 à Q22, clés Redis `{trip:<id>}:pos`) devront aussi y être ajoutées,
+  sinon un trajet rechargé garderait les avis et les positions de l'essai précédent (une nouvelle note sur le même
+  trajet serait refusée en 409).
 
 ## Choix à documenter
 

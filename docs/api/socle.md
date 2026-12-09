@@ -217,10 +217,13 @@ exposent : `POST /trips/:id/bookings`, `DELETE /bookings/:id` et `GET /users/me/
 
 `services/review.service.js` enchaîne les étapes de Q17 (« Avis et note moyenne » dans
 [cassandra.md](../bases/cassandra.md)) : participation de l'auteur et de la personne notée, avis réclamé par transaction
-légère, compteurs de `user_rating` envoyés une seule fois, puis `review.created`. Erreurs du contrat :
+légère, compteurs de `user_rating` envoyés une seule fois, puis `review.created`. Il lit le trajet par `tripModel` et le
+statut des réservations par `tripParticipantModel`, au lieu de lectures dans `review.model.js`, qui ne couvre plus que
+`reviews_by_trip`, `reviews_by_user` et `user_rating`. Erreurs du contrat :
 `TRIP_NOT_FOUND`, `TRIP_NOT_DONE`, `ALREADY_REVIEWED`, `USER_NOT_FOUND`, 400 (se noter soi-même), 403 (non
-participant) et 503. Il expose `create`, `getRating` et `listByUser`, et attend des entrées déjà validées : la route, le
-middleware de validation et le controller restent à écrire par le pôle API.
+participant, ou cible qui n'est pas sa contrepartie) et 503. Il expose `create`, `getRating({ userId, role })` et
+`listByUser`, et attend des entrées déjà validées : la route, le middleware de validation et le controller restent à
+écrire par le pôle API.
 
 Deux utilitaires partagés : `utils/writeThenPublish.js` fait l'écriture Cassandra puis publie
 l'événement qui la décrit (à utiliser pour toute écriture de trajet, de réservation ou d'avis), et `utils/isUuid.js`

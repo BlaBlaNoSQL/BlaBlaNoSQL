@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { reviewModel } from "../models/review.model.js";
 import { tripEventModel } from "../models/tripEvent.model.js";
+import { tripModel } from "../models/trip.model.js";
+import { tripParticipantModel } from "../models/tripParticipant.model.js";
 import { userModel } from "../models/user.model.js";
 import { AppError } from "../utils/AppError.js";
 import { isUnknownOutcome, withCassandra } from "../utils/withCassandra.js";
@@ -20,42 +22,44 @@ export function average(sum, count) {
 }
 
 /**
- * Reviews between the driver and the passengers of a trip (docs/api/api-rest.md "Évaluations", docs/bases/requetes.md
+ * Reviews between the driver and the passengers of a trip, one about the other (docs/api/api-rest.md "Évaluations", docs/bases/requetes.md
  * Q17 to Q19). The review row of a trip is a lightweight transaction: one review per author, target and trip. The copy
  * per user and the rating counter follow; the counter is never sent twice (a replay of a counter update counts twice).
- * @param {{ reviews?: typeof reviewModel, users?: typeof userModel, events?: typeof tripEventModel,
- *   newId?: () => string, now?: () => Date }} [deps] Replaced in tests
+ * @param {{ reviews?: typeof reviewModel, trips?: typeof tripModel, participants?: typeof tripParticipantModel,
+ *   users?: typeof userModel, events?: typeof tripEventModel, newId?: () => string, now?: () => Date }} [deps]
+ *   Replaced in tests
  */
 export function createReviewService({
     reviews = reviewModel,
+    trips = tripModel,
+    participants = tripParticipantModel,
     users = userModel,
     events = tripEventModel,
     newId = randomUUID,
     now = () => new Date(),
 } = {}) {
     /**
-     * Checks that the trip is done and that both users took part in it.
-     * @returns {Promise<"driver" | "passenger">} the role of the author
+     * Checks that the trip is done and that author and target are its driver and one of its passengers, one about the
+     * other (a passenger never rates another passenger: decision of 09/12/2026, docs/decisions.md).
+     * @returns {Promise<{ authorRole: "driver" | "passenger", targetRole: "driver" | "passenger" }>}
      */
-    async function roleOfAuthor({ tripId, authorId, targetUserId }) {
-        const trip = await reviews.findTrip(tripId);
+    async function rolesOnTrip({ tripId, authorId, targetUserId }) {
+        const trip = await trips.findById(tripId);
         if (!trip) throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
         if (trip.status !== "done") throw AppError.conflict("You can review only once the trip is done", "TRIP_NOT_DONE");
 
-        // Booking statuses read only for the users who are not the driver, in parallel
-        const passengers = [authorId, targetUserId].filter((id) => id !== trip.driverId);
-        const statuses = new Map(
-            await Promise.all(passengers.map(async (id) => [id, await reviews.findBookingStatus(tripId, id)])),
-        );
-        const roleOf = (id) => {
-            if (id === trip.driverId) return "driver";
-            return statuses.get(id) === "confirmed" ? "passenger" : null;
-        };
-        const authorRole = roleOf(authorId);
-        if (!authorRole) throw AppError.forbidden("You did not take part in this trip");
-        if (!roleOf(targetUserId)) throw AppError.forbidden("This user did not take part in this trip");
-        return authorRole;
+        const isPassenger = async (id) => (await participants.findBookingStatus(tripId, id)) === "confirmed";
+        if (authorId === trip.driverId) {
+            if (!(await isPassenger(targetUserId))) throw notCounterpart();
+            return { authorRole: "driver", targetRole: "passenger" };
+        }
+        if (!(await isPassenger(authorId))) throw AppError.forbidden("You did not take part in this trip");
+        if (targetUserId !== trip.driverId) throw notCounterpart();
+        return { authorRole: "passenger", targetRole: "driver" };
     }
+
+    const notCounterpart = () =>
+        AppError.forbidden("You can only review the driver of this trip, or one of its passengers if you drove it");
 
     /**
      * Q17 step 1: the review row, IF NOT EXISTS. A send in doubt is settled by a SERIAL read: ours, go on; another
@@ -72,7 +76,12 @@ export function createReviewService({
                 stored = await reviews.findTripReview(review.tripId, review.authorId, review.targetUserId);
             }
             if (stored?.reviewId === review.reviewId) return;
-            if (stored) throw AppError.conflict("You already reviewed this user for this trip", "ALREADY_REVIEWED");
+            if (stored) {
+                // Same author, target and trip: a former request whose copy may have failed. Rewriting the copy (same
+                // review_id and created_at) repairs the list of the target without a duplicate
+                await reviews.writeUserReview(stored);
+                throw AppError.conflict("You already reviewed this user for this trip", "ALREADY_REVIEWED");
+            }
         }
         throw AppError.serviceUnavailable();
     }
@@ -82,12 +91,12 @@ export function createReviewService({
      * is written, and the counter is recomputed from reviews_by_user. No event then: the rating it would carry is wrong.
      * @returns {Promise<boolean>} true when the counter is updated
      */
-    async function countRating({ reviewId, targetUserId, rating }) {
+    async function countRating({ reviewId, targetUserId, rating }, targetRole) {
         try {
-            await reviews.addRating(targetUserId, rating);
+            await reviews.addRating(targetUserId, targetRole, rating);
             return true;
         } catch (err) {
-            const what = `review ${reviewId}, user ${targetUserId}, rating ${rating}`;
+            const what = `review ${reviewId}, user ${targetUserId} as ${targetRole}, rating ${rating}`;
             console.error(
                 isUnknownOutcome(err)
                     ? `Rating counter in doubt: ${what}; to recompute from reviews_by_user:`
@@ -98,12 +107,15 @@ export function createReviewService({
         }
     }
 
-    /** Publishes review.created with the new rating of the target; a failure of the read only skips the event. */
+    /**
+     * Publishes review.created with the new driver rating of the target (the only rating trips_search and
+     * drivers:rating use); a failure of the read only skips the event.
+     */
     async function publishRating({ reviewId, targetUserId }) {
         let rating;
         try {
             // LOCAL_QUORUM: the count must include this review, the consumer ignores a count it already has
-            rating = await reviews.findRating(targetUserId, { quorum: true });
+            rating = await reviews.findRating(targetUserId, "driver", { quorum: true });
         } catch (err) {
             console.error(`Review ${reviewId}: rating of user ${targetUserId} not read, review.created not published:`, err);
             return;
@@ -132,7 +144,7 @@ export function createReviewService({
          * @param {{ tripId: string, authorId: string, targetUserId: string, rating: number, comment?: string }} request
          *   Already validated: ids are uuids (any case), rating an integer from 1 to 5
          * @throws {AppError} 400 on oneself, 404 TRIP_NOT_FOUND, 409 TRIP_NOT_DONE or ALREADY_REVIEWED, 403 when the
-         *   author or the target did not take part in the trip, 503 when Cassandra is down
+         *   author did not take part in the trip or the target is not his counterpart (driver ↔ passenger), 503
          */
         async create({ tripId, authorId, targetUserId, rating, comment }) {
             // Lowercase, as the driver writes ids: the key of the review and the events depend on it
@@ -143,30 +155,30 @@ export function createReviewService({
             };
             if (ids.authorId === ids.targetUserId) throw AppError.validation("You cannot review yourself");
             return withCassandra(async () => {
-                const authorRole = await roleOfAuthor(ids);
+                const { authorRole, targetRole } = await rolesOnTrip(ids);
                 const review = { reviewId: newId(), ...ids, authorRole, rating, comment: comment ?? null, createdAt: now() };
                 await insertOnce(review);
-                // Known limit: if this copy fails, the request ends in 503 and a retry by the client gets 409
-                // ALREADY_REVIEWED, while reviews_by_user lacks the review (to be rewritten from reviews_by_trip)
+                // Idempotent copy, retried by the driver. If it still fails: 503, and the next try of the client repairs
+                // it before its 409 (insertOnce). The counter then lacks this review: known limit, issue #122
                 await reviews.writeUserReview(review);
-                if (await countRating(review)) await publishRating(review);
+                if ((await countRating(review, targetRole)) && targetRole === "driver") await publishRating(review);
                 const { reviewId, createdAt } = review;
                 return { id: reviewId, ...ids, authorRole, rating, comment: review.comment, createdAt };
             });
         },
 
         /**
-         * GET /users/:id/rating (Q19).
-         * @param {{ userId: string }} request Already validated
-         * @returns {Promise<{ userId: string, average: number | null, count: number }>}
+         * GET /users/:id/rating (Q19): the rating of a user as a driver (default) or as a passenger.
+         * @param {{ userId: string, role?: "driver" | "passenger" }} request Already validated
+         * @returns {Promise<{ userId: string, role: string, average: number | null, count: number }>}
          * @throws {AppError} 404 USER_NOT_FOUND, 503
          */
-        async getRating({ userId }) {
+        async getRating({ userId, role = "driver" }) {
             const id = userId.toLowerCase();
             return withCassandra(async () => {
                 await checkUser(id);
-                const { sum, count } = await reviews.findRating(id);
-                return { userId: id, average: average(sum, count), count };
+                const { sum, count } = await reviews.findRating(id, role);
+                return { userId: id, role, average: average(sum, count), count };
             });
         },
 

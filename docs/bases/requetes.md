@@ -24,7 +24,8 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 - **Une colonne modifiée par une transaction légère (`IF …`) l'est toujours par une transaction légère.** Cassandra ne
   garantit rien quand une écriture simple et une transaction légère touchent la même ligne en même temps.
 - **Transaction légère puis `BATCH` ne forment pas une seule opération.** Si le `BATCH` échoue, l'API défait la première
-  étape (compensation) avant de répondre une erreur ; Q13, Q14 et Q17 le précisent.
+  étape (compensation) avant de répondre une erreur ; Q13 et Q14 le précisent. Q17 ne défait rien : sa seconde
+  écriture est idempotente et réparée au nouvel essai ([cassandra.md](cassandra.md), « Avis et note moyenne »).
 
 ## Socle (v0.1)
 
@@ -208,9 +209,9 @@ arrêt, ne les rendent qu'une fois.
 
 | #   | Besoin                                       | Route                              | Base et structure                                         | Accès                                                         | Cohérence      |
 | --- | -------------------------------------------- | ---------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
-| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` et `trips` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Trajet `done` seulement (sinon 409 `TRIP_NOT_DONE`) ; participation, pour l'auteur comme pour la cible : passager `confirmed` (Q16) ou conducteur du trajet (`trips.driver_id`, Q7), sinon 403 ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` (déjà là : 409 `ALREADY_REVIEWED` ; délai dépassé : relecture `SERIAL`, trois envois au plus puis 503) ; puis `reviews_by_user` (`BATCH` à part : un compteur ne peut pas entrer dans le même `BATCH`) ; puis compteurs de Q19, **une seule fois, sans nouvel essai automatique** (un échec est journalisé, l'avis reste et la réponse est 201, sans événement) ; puis relecture des compteurs en `LOCAL_QUORUM` et événement `review.created` | `SERIAL` + `LOCAL_QUORUM` |
+| Q17 | Noter un participant, une seule fois         | `POST /trips/:id/reviews`          | Cassandra `bookings_by_trip` et `trips` (participation), `reviews_by_trip`, `reviews_by_user`, `user_rating` | Trajet `done` seulement (sinon 409 `TRIP_NOT_DONE`) ; seulement le conducteur et un passager, l'un sur l'autre : le conducteur (`trips.driver_id`, Q7) note un passager `confirmed` (Q16), un passager `confirmed` note le conducteur ; auteur non participant ou cible qui n'est pas sa contrepartie (passager vers passager, conducteur vers non-passager) : 403 ; `INSERT … IF NOT EXISTS` sur `(trip_id, author_id, target_id)` (déjà là : `reviews_by_user` réécrit depuis la ligne lue, puis 409 `ALREADY_REVIEWED` ; délai dépassé : relecture `SERIAL`, trois envois au plus puis 503) ; puis `reviews_by_user`, écriture idempotente envoyée avec `isIdempotent: true` (réessayée par le driver ; échec : 503 sans compensation, réparée au nouvel essai du client) ; puis compteurs de Q19 pour le rôle de la personne notée, **une seule fois, sans nouvel essai automatique** (un échec est journalisé, l'avis reste et la réponse est 201, sans événement : `trips_search.driver.rating` reste en retard jusqu'au prochain avis sur ce conducteur ou la reconstruction, issue #122) ; puis, seulement si la personne notée est le conducteur, relecture de sa note de conducteur en `LOCAL_QUORUM` et événement `review.created` ([cassandra.md](cassandra.md), « Avis et note moyenne ») | `SERIAL` + `LOCAL_QUORUM` |
 | Q18 | Avis reçus par un utilisateur                | `GET /users/:id/reviews`           | Cassandra `reviews_by_user`                               | Partition `target_user_id`, tri `created_at DESC`, paginé     | `LOCAL_ONE`    |
-| Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id` ; moyenne = somme / nombre, à la lecture   | `LOCAL_ONE`    |
+| Q19 | Note moyenne                                 | `GET /users/:id/rating`            | Cassandra `user_rating` (compteurs)                       | Partition `user_id`, ligne `role` (`driver` par défaut, ou `passenger` : rôle de la personne notée) ; moyenne = somme / nombre, à la lecture | `LOCAL_ONE`    |
 | Q20 | Enregistrer une position                     | `POST /trips/:id/positions`        | Cassandra `positions_by_trip`, puis Redis                 | `INSERT` par lot, sans lecture ; progression calculée le long de l'itinéraire (Q27) ; puis un script Redis en un aller-retour, ignoré si une position plus récente est déjà enregistrée ([redis.md](redis.md)) | `ONE`          |
 | Q21 | Position actuelle                            | `GET /trips/:id/positions/current` | Redis `{trip:<id>}:pos`                                   | `HGETALL` ; si la clé a expiré : dernière ligne de Q22        | —              |
 | Q22 | Historique des positions (rejeu)             | `GET /trips/:id/positions`         | Cassandra `positions_by_trip`                             | Partition `(trip_id, day)` (`day` en UTC), plage sur `ts` (`from`, `to` inclus) ; une requête par jour couvert, 7 jours au plus ([cassandra.md](cassandra.md)) | `ONE`          |
@@ -230,14 +231,16 @@ arrêt, ne les rendent qu'une fois.
 | Table proposée     | Clé de partition | Clustering                 | Pourquoi                                                                                              |
 | ------------------ | ---------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `reviews_by_trip`  | `trip_id`        | `author_id`, `target_id`   | Q17 : garantir un seul avis par auteur, cible et trajet avec `IF NOT EXISTS`                          |
-| `user_rating`      | `user_id`        |                            | Q19 : compteurs `rating_sum` et `rating_count`, incrémentés sans lecture préalable                    |
+| `user_rating`      | `user_id`        | `role`                     | Q19 : compteurs `rating_sum` et `rating_count` par rôle de la personne notée, incrémentés sans lecture préalable |
 | `trip_routes`      | `trip_id`        |                            | Q27 : itinéraire routier du trajet, `points` (`frozen<list<frozen<tuple<double, double>>>>`, latitude puis longitude : écrit une fois, lu d'un bloc), `distance_m`, `source` (service qui l'a calculé), `created_at`. Une seule ligne par trajet : écrite à la publication (Q6), réécrite si Q8 change le départ ou l'arrivée ; écrite avec `IF NOT EXISTS` quand elle est demandée à la première position, pour qu'un seul appel l'emporte |
 
 Limite des compteurs de `user_rating` : un incrément rejoué (nouvel essai après un délai dépassé) compte deux fois, et
-Cassandra ne permet pas de le détecter. D'où la règle de Q17 : pas de nouvel essai automatique. Si la note s'écarte des
-avis, on la recalcule depuis `reviews_by_user` (une partition par utilisateur). Option écartée le 09/12/2026 (issue
-#34) : ne pas avoir de compteurs et calculer la moyenne depuis `reviews_by_user` à la lecture, mise en cache ; l'issue
-demande des compteurs, lus sans calcul.
+Cassandra ne permet pas de le détecter. D'où la règle de Q17 : pas de nouvel essai automatique. Le compteur peut aussi
+manquer un avis (incrément en échec, ou 503 sur `reviews_by_user` puis 409 au nouvel essai). Si la note s'écarte des
+avis, on la recalcule depuis `reviews_by_user` (une partition par utilisateur) : procédure dans
+[cassandra.md](cassandra.md), « Recalculer une note », sans script pour l'instant (issue #122). Option écartée le
+09/12/2026 (issue #34) : ne pas avoir de compteurs et calculer la moyenne depuis `reviews_by_user` à la lecture, mise en
+cache ; l'issue demande des compteurs, lus sans calcul.
 
 À noter aussi pour [cassandra.md](cassandra.md) : le keyspace donné en exemple (`'dc1': 3`) ne fonctionne pas en local. Le
 datacenter s'appelle `datacenter1` et n'a qu'un nœud. Le keyspace est donc créé par le service `cassandra-init` de

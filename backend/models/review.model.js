@@ -2,25 +2,24 @@ import cassandra from "cassandra-driver";
 import { cassandraClient } from "../config/cassandra.js";
 import { isUuid } from "../utils/isUuid.js";
 
-const { consistencies, Long, Uuid } = cassandra.types;
+const { consistencies, Long, unset, Uuid } = cassandra.types;
 
 /** Plain reads and writes (docs/bases/cassandra.md, "Cohérence"). */
 const READ = { prepare: true, consistency: consistencies.localQuorum };
 const WRITE = READ;
 /** Lightweight transactions (Q17: SERIAL + LOCAL_QUORUM). */
 const LWT = { prepare: true, consistency: consistencies.localQuorum, serialConsistency: consistencies.serial };
-/** Read that settles a lightweight transaction left in doubt by a timeout. */
 /** Public reads of Q18 and Q19: a rating or a list a few seconds late misleads nobody (docs/bases/requetes.md). */
 const PUBLIC_READ = { prepare: true, consistency: consistencies.localOne };
+/** Read that settles a lightweight transaction left in doubt by a timeout. */
 const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
+/** The copy in reviews_by_user: same key, same values when sent again, so the driver may retry it. */
+const IDEMPOTENT_WRITE = { ...WRITE, isIdempotent: true };
 /**
  * Counter increments are not idempotent: a replayed increment counts twice. The driver must never retry it or send it
  * again speculatively, so it is never marked isIdempotent (false is the driver default, written here on purpose).
  */
 const COUNTER_WRITE = { ...WRITE, isIdempotent: false };
-
-const SELECT_TRIP = "SELECT driver_id, status FROM trips WHERE trip_id = ?";
-const SELECT_BOOKING_STATUS = "SELECT status FROM bookings_by_trip WHERE trip_id = ? AND user_id = ?";
 
 const INSERT_TRIP_REVIEW =
     "INSERT INTO reviews_by_trip (trip_id, author_id, target_id, review_id, author_role, rating, comment, created_at) " +
@@ -34,10 +33,11 @@ const WRITE_USER_REVIEW =
 const SELECT_REVIEWS_BY_USER =
     "SELECT review_id, trip_id, author_id, author_role, rating, comment, created_at FROM reviews_by_user WHERE target_user_id = ?";
 
-const ADD_RATING = "UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 WHERE user_id = ?";
-const SELECT_RATING = "SELECT rating_sum, rating_count FROM user_rating WHERE user_id = ?";
+const ADD_RATING =
+    "UPDATE user_rating SET rating_sum = rating_sum + ?, rating_count = rating_count + 1 WHERE user_id = ? AND role = ?";
+const SELECT_RATING = "SELECT rating_sum, rating_count FROM user_rating WHERE user_id = ? AND role = ?";
 
-const AUTHOR_ROLES = new Set(["driver", "passenger"]);
+const ROLES = new Set(["driver", "passenger"]);
 
 /**
  * @typedef {{ reviewId: string, tripId: string, authorId: string, targetUserId: string, authorRole: "driver" | "passenger",
@@ -61,8 +61,8 @@ function ratingValue(value) {
     return value;
 }
 
-function authorRoleValue(value) {
-    if (!AUTHOR_ROLES.has(value)) throw new Error("reviewModel expects authorRole to be 'driver' or 'passenger'");
+function roleValue(value, name) {
+    if (!ROLES.has(value)) throw new Error(`reviewModel expects ${name} to be 'driver' or 'passenger'`);
     return value;
 }
 
@@ -73,9 +73,10 @@ function reviewParams({ reviewId, tripId, authorId, targetUserId, authorRole, ra
         author: uuid(authorId, "authorId"),
         target: uuid(targetUserId, "targetUserId"),
         review: uuid(reviewId, "reviewId"),
-        role: authorRoleValue(authorRole),
+        role: roleValue(authorRole, "authorRole"),
         rating: ratingValue(rating),
-        comment: comment ?? null,
+        // No comment: the column is left unset, so no tombstone is written; it reads back as null
+        comment: comment ?? unset,
         createdAt,
     };
 }
@@ -106,7 +107,8 @@ const counter = (value) => (value == null ? 0 : value.toNumber());
 
 /**
  * Reviews in Cassandra: one method per statement of Q17 (rate), Q18 (reviews received) and Q19 (average rating),
- * docs/bases/requetes.md. The right to rate and the order of the steps belong to review.service.js.
+ * docs/bases/requetes.md. The right to rate and the order of the steps belong to review.service.js, which reads the
+ * trip and the bookings with tripModel and tripParticipantModel.
  * Cassandra errors propagate unchanged (the service turns an outage into 503 with withCassandra).
  * @param {() => import("cassandra-driver").Client | undefined} getClient Read at call time
  */
@@ -114,28 +116,6 @@ export function createReviewModel(getClient) {
     const execute = (query, params, options) => getClient().execute(query, params, options);
 
     return {
-        /**
-         * Q17: the driver and status of the trip, to check the right to rate.
-         * @param {string} tripId
-         * @returns {Promise<{ driverId: string, status: string } | null>}
-         */
-        async findTrip(tripId) {
-            const row = (await execute(SELECT_TRIP, [uuid(tripId, "tripId")], READ)).first();
-            return row ? { driverId: row.driver_id.toString(), status: row.status } : null;
-        },
-
-        /**
-         * Q17: the status of the booking of a user on a trip, to check that he took part in it.
-         * @param {string} tripId
-         * @param {string} userId
-         * @returns {Promise<string | null>} null when the user never booked this trip
-         */
-        async findBookingStatus(tripId, userId) {
-            const params = [uuid(tripId, "tripId"), uuid(userId, "userId")];
-            const row = (await execute(SELECT_BOOKING_STATUS, params, READ)).first();
-            return row?.status ?? null;
-        },
-
         /**
          * Q17: claims the review of an author for a target on a trip, once (IF NOT EXISTS).
          * @param {Review} review
@@ -175,29 +155,33 @@ export function createReviewModel(getClient) {
             await execute(
                 WRITE_USER_REVIEW,
                 [p.target, p.createdAt, p.review, p.trip, p.author, p.role, p.rating, p.comment],
-                WRITE,
+                IDEMPOTENT_WRITE,
             );
         },
 
         /**
-         * Q19: adds a rating to the counters of a user, without a prior read. Never sent twice: it would count twice.
+         * Q19: adds a rating to the counters of a user in one role, without a prior read. Never sent twice: it would
+         * count twice.
          * @param {string} userId
+         * @param {"driver" | "passenger"} role Role of the rated user on the trip
          * @param {number} rating
          */
-        async addRating(userId, rating) {
-            const params = [Long.fromNumber(ratingValue(rating)), uuid(userId, "userId")];
+        async addRating(userId, role, rating) {
+            const params = [Long.fromNumber(ratingValue(rating)), uuid(userId, "userId"), roleValue(role, "role")];
             await execute(ADD_RATING, params, COUNTER_WRITE);
         },
 
         /**
-         * Q19: the sum and number of the ratings of a user (0 and 0 when he has none).
+         * Q19: the sum and number of the ratings of a user in one role (0 and 0 when there are none).
          * @param {string} userId
+         * @param {"driver" | "passenger"} role
          * @param {{ quorum?: boolean }} [options] quorum: LOCAL_QUORUM, to read back one's own increment (the event)
          * @returns {Promise<{ sum: number, count: number }>}
          */
-        async findRating(userId, { quorum = false } = {}) {
+        async findRating(userId, role, { quorum = false } = {}) {
             const options = quorum ? READ : PUBLIC_READ;
-            const row = (await execute(SELECT_RATING, [uuid(userId, "userId")], options)).first();
+            const params = [uuid(userId, "userId"), roleValue(role, "role")];
+            const row = (await execute(SELECT_RATING, params, options)).first();
             return { sum: counter(row?.rating_sum), count: counter(row?.rating_count) };
         },
 
