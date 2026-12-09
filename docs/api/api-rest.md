@@ -71,7 +71,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 | DELETE | /trips/:id | conducteur (propriétaire), admin | Supprimer un trajet |
 | GET | /users/me/trips | conducteur | Mes trajets publiés |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
@@ -88,8 +88,9 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/reque
 - Valeurs proposées pour `status` : `planned`, `in_progress`, `done`, `cancelled` (voir
   [bases/cassandra.md](../bases/cassandra.md) et [bases/mongodb.md](../bases/mongodb.md), liste définitive à confirmer
   entre le pôle API et le pôle BDD).
-- Écart connu avec le model factice `backend/models/trip.model.js` (v0.1) : celui-ci utilise `from`, `to` et
-  `departureAt` ; il sera aligné sur ce contrat lors du passage à Cassandra en v0.3.
+- Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
+  Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
+  `GET /users/me/trips` restent à faire.
 
 ## Réservations
 
@@ -120,7 +121,7 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/req
 | GET | /trips/search | public | Recherche multicritère : `from`, `to`, `date`, `priceMax`, `seatsMin`, `minRating`, `sort` |
 | GET | /trips/nearby | public | Trajets au départ d'un point (points de départ seulement) : `lat`, `lon`, `radiusKm` (borné), `date`, filtres de `/trips/search` |
 
-Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
+Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Paramètres de requête (`query`) | Réponse | Erreurs |
 |---|---|---|---|
@@ -130,6 +131,12 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q10 à Q12 de [bases/req
 - Service nominal sur MongoDB `trips_search` (cache Redis 60 s pour `/trips/search`). Si MongoDB est indisponible,
   `/trips/search` peut basculer en mode dégradé sur Cassandra `trips_by_route_date` (Q10, sur `from` + `to` + `date`
   uniquement, sans note conducteur). `/trips/nearby` renvoie 503 si MongoDB est indisponible.
+- **État actuel (v0.3, en attendant MongoDB)** : `/trips/search` est servie seulement par la recherche de repli
+  Cassandra (Q10). Paramètres acceptés : `from`, `to`, `date` (obligatoires), `priceMax`, `seatsMin`, `sort`
+  (`departureTime` par défaut, ou `price`). `minRating`, `pets`, `smoking`, `luggage` et `sort=rating` répondent 400
+  (« Not supported yet ») au lieu d'être ignorés en silence. Réponse : `{ items: [{ id, origin: { city },
+  destination: { city }, departureTime, price, seatsLeft, driver: { id } }] }`, sans `pagination` (pagination à
+  décider, AGENTS.md §7) : au plus 50 trajets. `/trips/nearby` n'est pas implémentée.
 
 ## Avis
 
