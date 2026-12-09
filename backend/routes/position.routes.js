@@ -5,6 +5,7 @@ import { authenticate } from "../middlewares/authenticate.js";
 import { authorize } from "../middlewares/authorize.js";
 import { isOwner } from "../middlewares/isOwner.js";
 import { isTripParticipant } from "../middlewares/isTripParticipant.js";
+import { closeAtTokenExpiry, limitStreams } from "../middlewares/streamGuard.js";
 import { validatePositionRange, validateRecordPosition } from "../middlewares/validatePosition.js";
 import { validateTripId } from "../middlewares/validateTrip.js";
 import { positionService } from "../services/position.service.js";
@@ -25,7 +26,15 @@ positionRoutes.post(
     positionController.record,
 );
 positionRoutes.get("/:id/positions/current", authenticate, validateTripId, isTripParticipant, positionController.current);
-positionRoutes.get("/:id/positions/stream", authenticate, validateTripId, isTripParticipant, positionStreamController.stream);
+positionRoutes.get(
+    "/:id/positions/stream",
+    authenticate,
+    validateTripId,
+    isTripParticipant,
+    limitStreams(),
+    closeAtTokenExpiry(),
+    positionStreamController.stream,
+);
 positionRoutes.get(
     "/:id/positions",
     authenticate,
