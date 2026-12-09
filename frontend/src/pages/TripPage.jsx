@@ -141,8 +141,8 @@ function Passengers({ trip }) {
     /** @returns {"pending" | "done" | "unknown"} */
     const reviewStateOf = (passenger) => {
         const key = reviewKey(trip.id, passenger.userId);
-        if (sentKeys.has(key) || written.data?.has(key)) return "done";
-        return written.status === "success" ? "pending" : "unknown";
+        if (sentKeys.has(key) || written.data?.reviewed.has(key)) return "done";
+        return written.status === "success" && !written.data.unread.has(passenger.userId) ? "pending" : "unknown";
     };
 
     return (

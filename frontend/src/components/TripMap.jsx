@@ -107,8 +107,11 @@ export function TripMap({ label, origin, destination, travelled, marker }) {
             [destination, styles.arrival],
         ]) {
             if (!place.point) continue;
+            // A text node, never a string: Leaflet writes a string with innerHTML, and the city is typed by a driver
+            const name = document.createElement("span");
+            name.textContent = place.city;
             L.circleMarker(toLatLng(place.point), { ...still, radius: 8, className })
-                .bindTooltip(place.city, {
+                .bindTooltip(name, {
                     permanent: true,
                     direction: "bottom",
                     offset: [0, 8],

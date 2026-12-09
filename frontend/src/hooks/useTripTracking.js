@@ -13,6 +13,22 @@ import { useLogoutOnExpiredSession } from "./useLogoutOnExpiredSession.js";
 
 /** Errors after which reconnecting would not help: the session, the rights or the trip itself. */
 const FINAL_STATUSES = new Set([401, 403, 404]);
+/** An answer that is not a stream: reconnecting would get the same one. */
+const FINAL_CODES = new Set(["INVALID_RESPONSE"]);
+
+/** Bounds of the delay before reconnecting, whatever `retry:` the stream sends. */
+const MIN_RETRY_MS = 1000;
+const MAX_RETRY_MS = 60_000;
+/** A stream that stayed open this long, or brought a position, worked: the next cut waits the normal delay again. */
+const STEADY_MS = 30_000;
+
+/**
+ * @param {number} retryMs Delay asked by the stream
+ * @param {number} failures Connections in a row that failed or closed at once (1 for the first)
+ * @returns {number} The delay, doubled at each failure in a row, between MIN_RETRY_MS and MAX_RETRY_MS
+ */
+export const reconnectDelay = (retryMs, failures) =>
+    Math.min(MAX_RETRY_MS, Math.max(MIN_RETRY_MS, retryMs) * 2 ** Math.max(0, failures - 1));
 
 /**
  * @param {string} token
@@ -80,15 +96,21 @@ export function useTripTracking(tripId) {
         const update = (changes) => {
             if (!signal.aborted) setLive((state) => ({ ...state, ...changes(state) }));
         };
-        const receive = (position) =>
+        let hasReceived = false;
+        const receive = (position) => {
+            hasReceived = true;
             update((state) => ({
                 positions: addPositions(state.positions, [position]),
                 hasArrived: state.hasArrived || position.progress === 1,
             }));
+        };
 
         // As EventSource: the last delay the stream asked for holds for every reconnection, after a cut too
         let retryMs = positionsService.DEFAULT_RETRY_MS;
+        let failures = 0;
         while (!signal.aborted) {
+            const openedAt = Date.now();
+            hasReceived = false;
             try {
                 await positionsService.followPositions(getToken(), tripId, {
                     signal,
@@ -110,7 +132,7 @@ export function useTripTracking(tripId) {
                 });
             } catch (error) {
                 if (signal.aborted) return;
-                if (FINAL_STATUSES.has(error?.status)) {
+                if (FINAL_STATUSES.has(error?.status) || FINAL_CODES.has(error?.code)) {
                     update(() => ({ connection: "failed", error }));
                     return;
                 }
@@ -118,8 +140,10 @@ export function useTripTracking(tripId) {
                 console.warn("The live positions stopped, reconnecting", error);
             }
             if (signal.aborted) return;
+            // A stream that keeps failing, or closing at once, is asked again less and less often
+            failures = hasReceived || Date.now() - openedAt >= STEADY_MS ? 1 : failures + 1;
             update(() => ({ connection: "reconnecting" }));
-            await pause(retryMs, signal);
+            await pause(reconnectDelay(retryMs, failures), signal);
         }
     });
 

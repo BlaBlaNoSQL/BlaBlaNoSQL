@@ -170,7 +170,9 @@ inventé côté front en attendant) :
 - un avis donne `authorId` et `authorRole` sans le nom de l'auteur : les écrans écrivent « un passager » ou
   « un conducteur » ;
 - la longueur maximale de `comment` n'est pas donnée : le formulaire s'arrête à 500 caractères ;
-- à partir de quand un trajet peut être noté n'est pas dit : le front l'offre quand le trajet est terminé et non annulé.
+- à partir de quand un trajet peut être noté n'est pas dit : le front ne l'offre que pour un trajet au statut `done`
+  (un trajet resté `planned` après son heure de départ n'a peut-être jamais eu lieu). Il faut donc que l'API passe les
+  trajets à `done`.
 
 ## Positions (géolocalisation simulée)
 
@@ -217,10 +219,16 @@ Suivi en direct (`/trips/:id/positions/stream`), si le suivi par flux est retenu
 - Redis injoignable : 503 avant l'ouverture du flux. À la fermeture côté client, l'API se désabonne.
 - **Jeton** : `EventSource` du navigateur ne peut pas envoyer l'en-tête `Authorization`. À trancher avec le pôle
   Sécurité JWT : lire le flux avec `fetch` (en-tête possible), ou autre moyen d'authentifier la connexion.
-  Le front (`frontend/src/services/sse.js`) lit déjà le flux avec `fetch` et l'en-tête `Authorization: Bearer` : l'API
-  n'a qu'à accepter le jeton habituel sur cette route. Si l'équipe retient un autre moyen, le front est à adapter.
-- **Ce que fait le front** : si le flux se coupe (réseau, 503), il se reconnecte après le délai `retry`, puis relit la
-  position courante. Il s'arrête sur 401, 403 et 404 sans se reconnecter. Il ignore un événement `position` illisible
+  **Proposition du pôle React, à valider par les pôles Sécurité JWT et API** (non inscrite dans
+  [decisions.md](../decisions.md)) : lire le flux avec `fetch` et l'en-tête `Authorization: Bearer` habituel. Le front
+  (`frontend/src/services/sse.js`) le fait déjà ; si l'équipe retient un autre moyen, il est à adapter.
+- **Jeton de 15 minutes** : le flux est ouvert avec le jeton du moment, et chaque reconnexion relit le jeton courant.
+  Tant que le front ne renouvelle pas le jeton (`POST /auth/refresh`), une reconnexion après 15 minutes reçoit 401 et
+  la personne est déconnectée en plein suivi. À dire par le pôle API : le flux est-il fermé à l'expiration du jeton
+  ouvert, ou laissé ouvert jusqu'à la coupure ?
+- **Ce que fait le front** : si le flux se coupe (réseau, 503), il se reconnecte après le délai `retry` (1 s au moins),
+  doublé à chaque échec de suite jusqu'à 60 s, puis relit la position courante. Il s'arrête sans se reconnecter sur 401,
+  403 et 404, et sur une réponse qui n'est pas `text/event-stream`. Il ignore un événement `position` illisible
   et les événements d'un autre nom.
 
 ## Statistiques

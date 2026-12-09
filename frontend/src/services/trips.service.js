@@ -5,7 +5,7 @@ import { USE_MOCK_TRIPS as USE_MOCK, bearer, invalid, isCount, isDate, isText, r
  * Calls of the trip, search and booking routes, as described in docs/api/api-rest.md (detailed contract of v0.3):
  * `GET /trips/search`, `GET /trips/:id`, `POST /trips`, `GET /users/me/trips`, `POST /trips/:id/bookings`,
  * `DELETE /bookings/:id`, `GET /users/me/bookings` and `GET /trips/:id/bookings` (v0.4: with the coordinates of the
-cities and the driver's average rating when the contract gives them). This file is the only one that
+ * cities and the driver's average rating when the contract gives them). This file is the only one that
  * knows the shape of their bodies: the screens get the Trip, Booking and Passenger objects described below.
  *
  * Gaps of the contract, to settle with the API team (until then, nothing is invented here):

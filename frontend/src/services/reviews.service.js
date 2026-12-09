@@ -92,18 +92,30 @@ export async function getUserReviews(userId, { signal } = {}) {
  * @param {string} authorId The person logged in
  * @param {string[]} targetUserIds
  * @param {{ signal?: AbortSignal }} [options]
- * @returns {Promise<Set<string>>} Keys made by reviewKey()
+ * @returns {Promise<{ reviewed: Set<string>, unread: Set<string> }>} `reviewed`: keys made by reviewKey(); `unread`: the
+ *   people whose reviews could not be read, for whom nothing is known
+ * @throws {ApiError} when none could be read, or the session has expired (401)
  */
 export async function getReviewsWrittenBy(authorId, targetUserIds, { signal } = {}) {
     const targets = [...new Set(targetUserIds)];
-    const received = await Promise.all(targets.map((userId) => getUserReviews(userId, { signal })));
-    const keys = new Set();
-    received.forEach((reviews, index) => {
-        for (const review of reviews) {
-            if (review.authorId === authorId) keys.add(reviewKey(review.tripId, targets[index]));
+    const results = await Promise.allSettled(targets.map((userId) => getUserReviews(userId, { signal })));
+    const failures = results.filter((result) => result.status === "rejected").map((result) => result.reason);
+    const expired = failures.find((error) => error?.status === 401);
+    if (expired) throw expired;
+    if (failures.length > 0 && failures.length === results.length) throw failures[0];
+
+    const reviewed = new Set();
+    const unread = new Set();
+    results.forEach((result, index) => {
+        if (result.status === "rejected") {
+            unread.add(targets[index]);
+            return;
+        }
+        for (const review of result.value) {
+            if (review.authorId === authorId) reviewed.add(reviewKey(review.tripId, targets[index]));
         }
     });
-    return keys;
+    return { reviewed, unread };
 }
 
 /** @param {string} tripId @param {string} targetUserId @returns {string} Who was reviewed for which trip */

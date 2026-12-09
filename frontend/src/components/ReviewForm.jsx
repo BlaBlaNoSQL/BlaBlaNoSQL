@@ -85,11 +85,7 @@ export function ReviewForm({ tripId, targetUserId, question, targetLabel, onSent
                 </div>
             </div>
 
-            <fieldset
-                className={styles.stars}
-                aria-invalid={ratingError ? "true" : undefined}
-                aria-describedby={ratingError ? `${id}-rating-error` : undefined}
-            >
+            <fieldset className={styles.stars} aria-describedby={ratingError ? `${id}-rating-error` : undefined}>
                 <legend className={styles.label}>Votre note</legend>
                 <div className={styles.starRow}>
                     {STARS.map((value) => (

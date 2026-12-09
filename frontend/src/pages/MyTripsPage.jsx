@@ -135,9 +135,10 @@ function usePendingReviews(bookings) {
     /** @param {import("../services/trips.service.js").Booking} booking */
     const keyOf = (booking) => reviewKey(booking.tripId, booking.trip.driver.id);
     const finishedIds = new Set(finished.map((booking) => booking.id));
-    const isKnown = written.status === "success";
-    const isReviewed = (booking) => sentKeys.has(keyOf(booking)) || Boolean(written.data?.has(keyOf(booking)));
-    const pending = isKnown ? finished.filter((booking) => !isReviewed(booking)) : [];
+    // Known when the reviews of its driver could be read: one person unread leaves the others known
+    const isKnown = (booking) => written.status === "success" && !written.data.unread.has(booking.trip.driver.id);
+    const isReviewed = (booking) => sentKeys.has(keyOf(booking)) || Boolean(written.data?.reviewed.has(keyOf(booking)));
+    const pending = finished.filter((booking) => isKnown(booking) && !isReviewed(booking));
 
     return {
         keyOf,
@@ -147,7 +148,7 @@ function usePendingReviews(bookings) {
         stateOf: (booking) => {
             if (!finishedIds.has(booking.id)) return null;
             if (isReviewed(booking)) return "done";
-            return isKnown ? "pending" : "unknown";
+            return isKnown(booking) ? "pending" : "unknown";
         },
         select: setSelectedKey,
         markSent: (booking) => {
@@ -328,7 +329,7 @@ function PastBookingRow({ booking, reviewState, onReview }) {
     const { trip } = booking;
     const route = `${trip.originCity} → ${trip.destinationCity}`;
     // The booking, or the whole trip by its driver
-    const isCancelled = booking.status === "cancelled" || !hasTakenPlace(trip);
+    const isCancelled = booking.status === "cancelled" || trip.status === "cancelled";
     const badge = isCancelled ? BOOKING_STATUS.cancelled : (REVIEW_BADGES[reviewState] ?? REVIEW_BADGES.unknown);
 
     return (

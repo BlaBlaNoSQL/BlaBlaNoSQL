@@ -12,10 +12,11 @@ export const isUnderway = (trip) => trip.status === "in_progress";
 export const isOver = (trip) => trip.status === "done" || (!isUnderway(trip) && isPast(trip.departureTime));
 
 /**
+ * Only the status says it: a trip still "planned" after its departure time may never have left.
  * @param {import("./services/trips.service.js").Trip} trip
- * @returns {boolean} The trip is over and was not cancelled: its participants can rate each other and replay its road
+ * @returns {boolean} The trip has arrived: its participants can rate each other and replay its road
  */
-export const hasTakenPlace = (trip) => trip.status !== "cancelled" && isOver(trip);
+export const hasTakenPlace = (trip) => trip.status === "done";
 
 /**
  * Status of a trip in words, with the tone of its badge. The words carry the meaning: the colour only repeats it.

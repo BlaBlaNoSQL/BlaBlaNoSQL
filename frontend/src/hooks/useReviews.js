@@ -19,8 +19,8 @@ export function useUserReviews(userId) {
 }
 
 /**
- * Which of these people the person logged in has already reviewed, and for which trip: a set of keys made by
- * reviewKey(). Nothing is read while the list is empty.
+ * Which of these people the person logged in has already reviewed, and for which trip (see getReviewsWrittenBy()).
+ * Nothing is read while the list is empty.
  * @param {string[]} targetUserIds
  */
 export function useReviewsWrittenByMe(targetUserIds) {
@@ -29,7 +29,7 @@ export function useReviewsWrittenByMe(targetUserIds) {
     return useApiData(
         (signal) =>
             targets.length === 0 || !user
-                ? Promise.resolve(new Set())
+                ? Promise.resolve({ reviewed: new Set(), unread: new Set() })
                 : reviewsService.getReviewsWrittenBy(user.id, targets, { signal }),
         `written|${user?.id}|${targets.join(",")}`,
     );
