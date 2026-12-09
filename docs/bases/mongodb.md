@@ -278,7 +278,10 @@ npm run reindex:mongo -- --yes
   `created_at` du trajet, faute de date de dernière modification dans `trips`. Comme pour le consommateur, la note de la
   copie est **gardée** quand elle compte plus d'avis du même conducteur : la reconstruction n'efface pas les notes
   appliquées par `review.created`. Une copie perdue ou un conducteur changé repart sans note jusqu'au `review.created`
-  suivant ; avec l'issue #34, relire la note du conducteur avec son prénom.
+  suivant. Relire la note de conducteur (`user_rating`, rôle `driver`) avec le prénom n'est pas fait dans la #34 : issue
+  #122 ; d'ici là, la reconstruction écrit toujours `rating: null` et `ratingCount: 0`. Après un incrément en échec,
+  aucun `review.created` n'est publié ([cassandra.md](cassandra.md)) : la note de la copie reste en retard jusqu'au
+  prochain avis sur ce conducteur, ou jusqu'à la reconstruction une fois la #122 faite.
 - **Trajets supprimés** : la copie `status: "deleted"` d'un trajet absent de `trips` est supprimée (le trajet n'existe
   plus). Un `trip.updated` en retard de ce trajet, encore dans le Stream, recréerait alors sa copie, puisque la copie
   `deleted` qui le bloquait a été retirée : cas rare (deux instances de l'API qui publient dans le désordre), réparé

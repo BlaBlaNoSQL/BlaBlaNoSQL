@@ -186,13 +186,22 @@ Contrat détaillé (v0.3 ; requêtes Q10 à Q12 de [bases/requetes.md](../bases/
 | GET | /users/:id/reviews | public | Avis reçus par un utilisateur |
 | GET | /users/:id/rating | public | Note moyenne |
 
+Routes encore à implémenter (pôle API) ; le model (`models/review.model.js`) et le service
+(`services/review.service.js`) existent ([socle.md](socle.md)). Le middleware de validation du pôle API vérifie `role`,
+la longueur de `comment` et le curseur de pagination. Aucun code ne fait encore passer un trajet en `done` : d'ici là,
+seuls les trajets importés peuvent recevoir des avis.
+
+Qui note qui (décision du 09/12/2026, comme la PR #113 et le front, #104) : seulement le conducteur et un passager,
+l'un sur l'autre. Le conducteur note un passager `confirmed` du trajet, un passager `confirmed` note le conducteur ; un
+passager ne note pas un autre passager.
+
 Contrat détaillé (à implémenter en v0.4 ; requêtes Q17 à Q19 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
 |---|---|---|---|
-| POST /trips/:id/reviews | Paramètre d'URL `id` (UUID du trajet) ; corps `{ targetUserId, rating, comment? }` (`rating` entier 1 à 5, `comment` texte borné) | 201 : `{ id, tripId, authorId, targetUserId, authorRole, rating, comment, createdAt }` | 400 (auto-notation ou champ invalide), 401, 403 (non participant au trajet), 404 `TRIP_NOT_FOUND`, 409 `ALREADY_REVIEWED`, 503 |
+| POST /trips/:id/reviews | Paramètre d'URL `id` (UUID du trajet) ; corps `{ targetUserId, rating, comment? }` (`rating` entier 1 à 5, `comment` texte borné) | 201 : `{ id, tripId, authorId, targetUserId, authorRole, rating, comment, createdAt }` | 400 (auto-notation ou champ invalide), 401, 403 (auteur non participant au trajet, ou personne notée qui n'est pas sa contrepartie : passager vers passager, conducteur vers non-passager), 404 `TRIP_NOT_FOUND`, 409 `ALREADY_REVIEWED` ou `TRIP_NOT_DONE` (trajet pas encore terminé), 503 |
 | GET /users/:id/reviews | Paramètre d'URL `id` (UUID) ; pagination | 200 : `{ items: [{ id, tripId, authorId, authorRole, rating, comment, createdAt }], pagination }` triés par `createdAt DESC` | 400, 404 `USER_NOT_FOUND`, 503 |
-| GET /users/:id/rating | Paramètre d'URL `id` (UUID) | 200 : `{ userId, average, count }` (`average: null` si `count === 0`) | 400, 404 `USER_NOT_FOUND`, 503 |
+| GET /users/:id/rating | Paramètre d'URL `id` (UUID) ; paramètre de requête facultatif `role` (`driver` par défaut, ou `passenger` : note reçue dans ce rôle) | 200 : `{ userId, role, average, count }` (`average: null` si `count === 0` ; `average` et `count`, lus par le front, ne changent pas) | 400 (dont un autre `role`), 404 `USER_NOT_FOUND`, 503 |
 
 Demandes du front au pôle API pour les avis (listées en tête de `frontend/src/services/reviews.service.js`, rien n'est
 inventé côté front en attendant) :
