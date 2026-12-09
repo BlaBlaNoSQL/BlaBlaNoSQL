@@ -30,7 +30,11 @@ dans Redis.
   carte partagée (`trips:live`) : **Redis de développement uniquement**, jamais celui d'une API utilisée. Un second
   Ctrl+C quitte sans nettoyer et laisse ces trajets sur la carte jusqu'au prochain `purgeStale`. Avec `--cassandra`,
   les partitions `positions_by_trip` des trajets simulés (un par jour UTC couvert) sont supprimées à la fin ; un
-  second Ctrl+C les laisse en place.
+  second Ctrl+C les laisse en place. **Cassandra de développement uniquement** aussi : le script écrit environ 300 000
+  lignes dans `positions_by_trip` de la base indiquée dans `.env` (jusqu'à 10 000 positions/s), et les suppressions
+  laissent des *tombstones* pendant `gc_grace_seconds` (10 jours par défaut). Aucune donnée réelle n'est touchée,
+  mais la base est chargée. Si Cassandra (ou une variable `CASSANDRA_*`) manque, le script le dit, ferme ce qu'il a
+  ouvert et sort avec le code 1.
 
 ## Lancer le test
 
@@ -89,15 +93,16 @@ supprimées à la fin : la table est vide après le test.
 
 - **Cassandra tient aussi la cible avec une marge de 25 fois** : jusqu'à 10 000 positions/s, aucune erreur en `ONE`,
   l'écriture Cassandra reste à 2 ms au p95, et l'écriture complète (Cassandra puis Redis) à 4 ms au p95. Ajouter
-  Cassandra devant Redis ne change presque rien au délai de diffusion (4 ms au p95 au lieu de 2 ms à 10 000/s).
+  Cassandra devant Redis garde le délai de diffusion à quelques millisecondes (4 ms au p95 à 10 000/s, contre 2 ms
+  pour Redis seul).
 - **Les maximums viennent de Cassandra** (jusqu'à 229 ms à 5 000/s, contre 66 ms au plus pour Redis seul), en même
   temps que les pics de processeur. Cause non mesurée ; probablement l'écriture sur disque des données en mémoire
   (*flush*) ou la compaction, qui arrivent par à-coups. Le p95 ne bouge pas : ce sont des cas isolés.
 
-- **La cible est tenue avec une marge de 25 fois** : 10 000 positions/s, soit 25 fois les 400/s estimés, passent sans
-  erreur, avec une diffusion en 2 ms au p95 jusqu'aux 8 000 suiveurs. Redis envoie un message par position à la
-  connexion abonnée de l'API, Node le recopie pour les 4 suiveurs : avec N instances de l'API, Redis en enverrait N. La
-  limite de Redis n'est pas atteinte : son processeur reste sous 15 %.
+- **Redis seul : la cible est tenue avec une marge de 25 fois** : 10 000 positions/s, soit 25 fois les 400/s estimés,
+  passent sans erreur, avec une diffusion en 2 ms au p95 jusqu'aux 8 000 suiveurs. Redis envoie un message par position
+  à la connexion abonnée de l'API, Node le recopie pour les 4 suiveurs : avec N instances de l'API, Redis en enverrait
+  N. La limite de Redis n'est pas atteinte : son processeur reste sous 15 %.
 - **Un seul aller-retour par position** (script Lua) garde la latence d'écriture à 1 ms au p95. Les maximums (jusqu'à
   103 ms) restent isolés : le p95 ne dépasse jamais 2 ms. Le script ne note pas à quel moment ils arrivent.
 - **Mémoire** : les positions expirent comme prévu et la carte des trajets (`trips:live`) reste petite ; 256 Mo laissent

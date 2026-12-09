@@ -27,6 +27,7 @@ import {
     createApiWritePath,
     createDeliveryCollector,
     describeMemory,
+    formatMs,
     parseArgs,
     renderStepTable,
     runStep,
@@ -36,7 +37,6 @@ import {
 
 const DELETE_HISTORY_DAY = "DELETE FROM positions_by_trip WHERE trip_id = ? AND day = ?";
 const DAY_MS = 24 * 60 * 60 * 1000;
-const formatMs = (value) => (value === null ? "n/a" : `${value.toFixed(1)} ms`);
 
 const CHUNK = 100;
 
@@ -71,7 +71,6 @@ async function main(argv) {
         );
     });
 
-    await connectRedis();
     const model = createPositionModel(
         () => redisClient,
         () => Date.now(),
@@ -81,18 +80,23 @@ async function main(argv) {
     let historyLatencies = [];
     let writer = model;
     const startedAt = Date.now();
-    if (options.cassandra) {
-        await connectCassandra();
-        const history = createPositionHistoryModel(() => cassandraClient);
-        writer = createApiWritePath(
-            model,
-            history,
-            () => Date.now(),
-            (ms) => historyLatencies.push(ms),
-        );
-    }
+    // What is open, so that a failed connection leaves nothing running and the clean-up only touches what exists
+    const connected = { redis: false, cassandra: false };
 
     try {
+        await connectRedis();
+        connected.redis = true;
+        if (options.cassandra) {
+            await connectCassandra();
+            connected.cassandra = true;
+            const history = createPositionHistoryModel(() => cassandraClient);
+            writer = createApiWritePath(
+                model,
+                history,
+                () => Date.now(),
+                (ms) => historyLatencies.push(ms),
+            );
+        }
         process.stderr.write(`Subscribing ${options.followers} follower(s) to each of ${options.trips} trip(s).\n`);
         // One distinct listener per follower: Redis would keep a single copy of a shared function
         const subscribeFailures = await inChunks(
@@ -141,8 +145,10 @@ async function main(argv) {
         process.stderr.write(`load-positions: ${err.message}\n`);
         failed = true;
     } finally {
-        if (options.cassandra) failed = (await cleanUpHistory(tripIds, startedAt)) || failed;
-        failed = (await cleanUp(tripIds, model, unsubscribers)) || failed;
+        if (connected.cassandra) failed = (await cleanUpHistory(tripIds, startedAt)) || failed;
+        // A connect that failed may leave the driver half open
+        else if (options.cassandra) await cassandraClient?.shutdown().catch(() => {});
+        if (connected.redis) failed = (await cleanUp(tripIds, model, unsubscribers)) || failed;
     }
     if (failed) process.exitCode = 1;
     else if (interrupted) process.exitCode = 130;

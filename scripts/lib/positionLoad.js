@@ -353,7 +353,8 @@ export async function checkTtl(readTtl, maxSeconds = MAX_POSITION_TTL_SECONDS) {
     }
 }
 
-const formatMs = (value) => (value === null ? "n/a" : `${value.toFixed(1)} ms`);
+/** One duration in ms with one decimal, "n/a" when there is none. */
+export const formatMs = (value) => (value === null ? "n/a" : `${value.toFixed(1)} ms`);
 
 function formatErrors(result) {
     if (result.errors === 0) return "0";
