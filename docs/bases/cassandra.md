@@ -44,15 +44,20 @@ La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les r
 | Q16 | Passagers d'un trajet | bookings_by_trip |
 | Q18 | Avis reçus par un utilisateur | reviews_by_user |
 | Q19 | Note moyenne d'un utilisateur, par rôle | user_rating (compteurs) |
-| Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
+| Q21 | Position actuelle d'un trajet | Redis seul ; **repli sur `positions_by_trip` non livré** : une fois la clé Redis expirée, l'API répond 404 `POSITION_NOT_FOUND` (`position.service.js`, raccourci assumé) |
 | Q22 | Historique des positions pour le rejeu | positions_by_trip |
 | Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | **non livrée** : pas de table `trip_routes` ; la progression est calculée en ligne droite départ-arrivée (`position.service.js`, raccourci assumé) |
 
 ### Écritures
 
-Décrites pas à pas avec leurs tables, plus bas, et dans [requetes.md](requetes.md). Chaque écriture se termine par la
-publication d'un événement dans le Stream Redis `events:trips` ([redis.md](redis.md)), qui met à jour les copies
-MongoDB et Redis.
+Décrites pas à pas avec leurs tables, plus bas, et dans [requetes.md](requetes.md). **Q13, Q14 et Q17** se terminent par
+la publication d'un événement dans le Stream Redis `events:trips` (`writeThenPublish`, [redis.md](redis.md)), qui
+met à jour la copie MongoDB. Les autres :
+
+- **Q1** ne publie rien : les comptes n'ont pas de copie ;
+- **Q20** publie la position sur un canal Redis (diffusion en direct), pas dans le Stream ;
+- **Q6** ne publie pas encore `trip.created` (`tripService.publish` n'appelle pas `writeThenPublish`, pôle API) :
+  un trajet publié par l'API n'arrive dans `trips_search` qu'au prochain `npm run reindex:mongo`.
 
 | # | Écriture | Tables | Mécanisme |
 |---|---|---|---|
@@ -393,7 +398,7 @@ position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)).
 
 | Table | Requête servie | Clé de partition | Clustering |
 |---|---|---|---|
-| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré | `(trip_id, day)` | `ts ASC` |
+| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré (prévu, non livré) | `(trip_id, day)` | `ts ASC` |
 
 | Colonne | Type | Rôle |
 |---|---|---|
@@ -764,7 +769,8 @@ par le niveau de cohérence : on paie la cohérence (une majorité de réplicas)
 - **Règle `R + W > N`** : une lecture en `LOCAL_QUORUM` après une écriture en `LOCAL_QUORUM` (2 réplicas sur 3, dans le
   même datacenter) voit toujours cette écriture. C'est le niveau par défaut de l'API.
 - **Copies dans les autres bases** : MongoDB (`trips_search`) et Redis ne reçoivent que des copies reconstructibles,
-  mises à jour après l'écriture dans Cassandra par les événements du Stream `events:trips`. Elles sont **cohérentes à
+  mises à jour après l'écriture dans Cassandra, par les événements du Stream `events:trips` (Q13, Q14, Q17) ou, pour
+  un trajet publié (Q6, qui ne publie pas encore d'événement), par la reconstruction. Elles sont **cohérentes à
   terme** : quelques millisecondes de retard en temps normal, et une reconstruction (`npm run reindex:mongo`) si un
   événement est perdu ([architecture/analyse-bdd.md](../architecture/analyse-bdd.md)).
 - **Un seul nœud en local** : facteur de réplication 1, donc tous les niveaux sont équivalents sur la machine de
@@ -788,7 +794,7 @@ Niveaux réellement passés au driver par les models (`backend/models/`) et les 
 | Noter | Q17 | `LOCAL_QUORUM` + `SERIAL` (`IF NOT EXISTS`) ; compteurs en `LOCAL_QUORUM`, jamais renvoyés | Un avis par auteur, cible et trajet ; un incrément rejoué compterait deux fois |
 | Avis reçus, note moyenne | Q18, Q19 | `LOCAL_ONE` (relecture de sa propre note en `LOCAL_QUORUM` pour l'événement) | Lecture publique : quelques secondes de retard sans conséquence |
 | Positions : écriture et historique | Q20, Q22 | `ONE` | Une position toutes les 5 s par trajet : la suivante remplace une position perdue ; le débit prime |
-| Position actuelle | Q21 | Redis, repli `ONE` sur la dernière ligne | Donnée de temps réel, périmée en quelques secondes |
+| Position actuelle | Q21 | Redis seul (repli `ONE` sur la dernière ligne prévu, non livré) | Donnée de temps réel, périmée en quelques secondes |
 | Santé de l'API | `/api/health` | `ONE` | Dire si au moins un nœud répond |
 
 ## Volumétrie
