@@ -232,10 +232,12 @@ refusé sans `ALLOW FILTERING`).
 - **`bookings`, partition `booking_id`** : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il
   faudrait parcourir les partitions.
 - **Villes normalisées dans la clé** : `origin_key` et `destination_key` sont calculées par l'API, sur le nom affiché :
-  suppression des espaces au début et à la fin, minuscules, accents retirés, puis chaque suite de caractères autres que
-  lettres et chiffres remplacée par un tiret (« Saint-Étienne » et « saint etienne » donnent `saint-etienne`). Sans
+  suppression des espaces au début et à la fin, minuscules, accents retirés, ligatures écrites en deux lettres
+  (« Œ » donne `oe`), puis chaque suite de caractères autres que lettres et chiffres remplacée par un tiret
+  (« Saint-Étienne » et « saint etienne » donnent `saint-etienne`). Sans
   cela, une recherche qui n'a pas la même casse ou les mêmes accents que la publication tomberait sur une autre partition.
-  La même fonction sert à la publication et à la recherche.
+  La même fonction sert à la publication et à la recherche : `cityKey` de
+  [backend/utils/tripKeys.js](../../backend/utils/tripKeys.js), avec `parisDay` pour le jour ci-dessous.
 - **`day` à l'heure de Paris** : un départ le 18/12 à 0 h 30 (heure de Paris) est le 17/12 à 23 h 30 en UTC ; il doit
   sortir dans la recherche du 18/12.
 - **Partitions bornées** : `trips_by_route_date` ne garde qu'un axe et un jour. Un axe très demandé (Paris → Lyon un
@@ -296,7 +298,9 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 
 ## Données de démo
 
-Comptes de démonstration, un par rôle, plus un compte banni, chargés par
+### Comptes
+
+Comptes de démonstration, un par rôle, plus un compte banni et deux conducteurs pour les trajets de démo, chargés par
 [database/seed-users.cql](../../database/seed-users.cql). Ce sont des données générées : aucune personne réelle, des
 adresses du domaine réservé `example.test`. Les mots de passe sont des valeurs de démo publiques, hachées en `bcrypt`
 (coût 12) comme en production : **ne jamais les réutiliser ailleurs**.
@@ -307,6 +311,8 @@ adresses du domaine réservé `example.test`. Les mots de passe sont des valeurs
 | `conducteur` | `conducteur@example.test` | `Demo-Conducteur-2026` | `active` | `d0000000-0000-4000-8000-000000000002` |
 | `admin` | `admin@example.test` | `Demo-Admin-2026` | `active` | `d0000000-0000-4000-8000-000000000003` |
 | `passager` | `banni@example.test` | `Demo-Banni-2026` | `banned` | `d0000000-0000-4000-8000-000000000004` |
+| `conducteur` | `charlie@example.test` | `Demo-Charlie-2026` | `active` | `d0000000-0000-4000-8000-000000000005` |
+| `conducteur` | `morgan@example.test` | `Demo-Morgan-2026` | `active` | `d0000000-0000-4000-8000-000000000006` |
 
 Le compte banni sert à la recette : le bon mot de passe doit donner 403 à la connexion. Le compte `admin` n'existe que
 par ce script, l'inscription ne permet pas de le créer ([securite/jwt.md](../securite/jwt.md)).
@@ -319,6 +325,43 @@ docker compose exec cassandra sh -c 'cqlsh -u "$CASSANDRA_ADMIN_USER" -p "$CASSA
 
 Le script n'écrase rien : un compte de démo modifié pendant les essais (mot de passe, rôle) le reste. Pour revenir à
 l'état de départ, supprimer ce compte (voir « Écritures ») puis relancer le script.
+
+### Trajets
+
+16 trajets de démonstration (issue #33), chargés par [scripts/seed-trips.js](../../scripts/seed-trips.js) dans `trips`,
+`trips_by_route_date`, `trips_by_driver` et la copie MongoDB `trips_search`. Données générées, conducteurs pris parmi les
+comptes de démo ; coordonnées des centres-villes (WGS 84, arrondies). Ils servent la recette de v0.3 :
+
+- **Recherche par départ, arrivée et date** : 8 axes (Limoges, Bordeaux, Paris, Lyon, Marseille, Saint-Étienne,
+  Toulouse, Nantes). Paris → Lyon a 3 trajets le lendemain du chargement, à des prix (22,50 à 29 €) et des places
+  (2 à 4) différents, pour essayer les filtres « prix maximum » et « places libres ».
+- **Dates calculées au chargement** : du lendemain à J + 6, à l'heure de Paris, pour que les trajets soient à venir le
+  jour de la recette. Un départ à 0 h 30 (Saint-Étienne → Lyon) vérifie que `day` est bien le jour de Paris.
+- **Aucune réservation** : toutes les places sont libres ; la recette réserve elle-même.
+
+Chargement, après `schema.cql`, `seed-users.cql` et `database/mongodb/trips-search.js` :
+
+```bash
+cd scripts && npm ci && npm run seed:trips
+```
+
+Le script lit la connexion dans `.env` (comptes de l'API : `CASSANDRA_*`, `MONGODB_URI`, `MONGODB_DB`). Pour chaque
+trajet :
+
+1. `INSERT INTO trips … IF NOT EXISTS`, avec un identifiant fixe (`d1000000-0000-4000-8000-0000000000NN`) ;
+2. relecture de la ligne en `SERIAL` ;
+3. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6) ;
+4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fera
+   `scripts/reindex-mongo` (issue #19).
+
+**Rejouable sans doublon** : un trajet déjà présent garde ses dates et ses places restantes (réservations faites pendant
+un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `trips`, ce qui termine aussi un chargement
+interrompu. Rejouer le script un autre jour ne déplace donc pas les dates.
+
+**Repartir de dates fraîches** (trajets passés après la recette) : `npm run seed:trips -- --reset` supprime d'abord les
+16 trajets de démo, leurs copies, leur document MongoDB **et leurs réservations** (dans `bookings`, `bookings_by_trip`,
+`bookings_by_user`), puis les recharge datés du jour. Il ne touche qu'aux identifiants fixes des trajets de démo : à
+réserver aux bases de développement et de recette.
 
 ## Choix à documenter
 

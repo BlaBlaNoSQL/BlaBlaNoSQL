@@ -1,0 +1,241 @@
+import cassandra from "cassandra-driver";
+import { parisDay } from "../../backend/utils/tripKeys.js";
+
+const { BigDecimal, consistencies, LocalDate, Uuid } = cassandra.types;
+
+/** Plain writes and reads (docs/bases/cassandra.md, "Cohérence"). */
+const QUORUM = { prepare: true, consistency: consistencies.localQuorum };
+/** Lightweight transactions on trips, SERIAL like every other one of the project. */
+const LWT = { ...QUORUM, serialConsistency: consistencies.serial };
+/** Read that settles a lightweight transaction on trips before the copies are written from it. */
+const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
+
+const TRIP_COLUMNS = [
+    "trip_id",
+    "driver_id",
+    "origin_city",
+    "origin_key",
+    "origin_lat",
+    "origin_lon",
+    "destination_city",
+    "destination_key",
+    "destination_lat",
+    "destination_lon",
+    "departure_time",
+    "price",
+    "seats_total",
+    "seats_left",
+    "status",
+    "pets",
+    "smoking",
+    "luggage",
+    "created_at",
+];
+const INSERT_TRIP = `INSERT INTO trips (${TRIP_COLUMNS.join(", ")}) VALUES (${TRIP_COLUMNS.map(() => "?").join(", ")}) IF NOT EXISTS`;
+const SELECT_TRIP = `SELECT ${TRIP_COLUMNS.join(", ")} FROM trips WHERE trip_id = ?`;
+const INSERT_BY_ROUTE =
+    "INSERT INTO trips_by_route_date (origin_key, destination_key, day, departure_time, trip_id, origin_city, " +
+    "destination_city, driver_id, price, seats_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const INSERT_BY_DRIVER =
+    "INSERT INTO trips_by_driver (driver_id, departure_time, trip_id, origin_city, destination_city, price, seats_total, " +
+    "seats_left, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const SELECT_DRIVER = "SELECT first_name FROM users WHERE user_id = ?";
+
+const DELETE_TRIP = "DELETE FROM trips WHERE trip_id = ? IF EXISTS";
+const DELETE_BY_ROUTE =
+    "DELETE FROM trips_by_route_date WHERE origin_key = ? AND destination_key = ? AND day = ? AND departure_time = ? " +
+    "AND trip_id = ?";
+const DELETE_BY_DRIVER = "DELETE FROM trips_by_driver WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
+const SELECT_BOOKINGS = "SELECT user_id, booking_id, created_at FROM bookings_by_trip WHERE trip_id = ?";
+const DELETE_BOOKING = "DELETE FROM bookings WHERE booking_id = ?";
+const DELETE_BOOKING_BY_USER = "DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?";
+const DELETE_BOOKINGS_OF_TRIP = "DELETE FROM bookings_by_trip WHERE trip_id = ?";
+
+/** Values of a demo trip for INSERT_TRIP, in TRIP_COLUMNS order, with the driver types. */
+function tripParams(trip) {
+    return TRIP_COLUMNS.map((column) => {
+        if (column === "trip_id" || column === "driver_id") return Uuid.fromString(trip[column]);
+        if (column === "price") return BigDecimal.fromString(trip.price);
+        return trip[column];
+    });
+}
+
+/** Day of the trips_by_route_date partition: the departure day in Paris time. */
+const dayOf = (row) => LocalDate.fromString(parisDay(row.departure_time));
+
+/**
+ * Search copy of a trip in MongoDB (docs/bases/mongodb.md, "Un document"), built from the Cassandra row, as
+ * scripts/reindex-mongo (issue #19) will build it. updatedAt is the creation date: loading again writes the same document.
+ * @param {object} row Row of the trips table, as the driver returns it
+ * @param {string} driverName First name of the driver
+ */
+export function toSearchDocument(row, driverName) {
+    return {
+        _id: row.trip_id.toString(),
+        origin: { city: row.origin_city, location: { type: "Point", coordinates: [row.origin_lon, row.origin_lat] } },
+        destination: {
+            city: row.destination_city,
+            location: { type: "Point", coordinates: [row.destination_lon, row.destination_lat] },
+        },
+        departureTime: row.departure_time,
+        // decimal comes back as a BigDecimal: MongoDB and the JSON answers need a number
+        price: Number(row.price.toString()),
+        seatsTotal: row.seats_total,
+        seatsLeft: row.seats_left,
+        status: row.status,
+        // No review yet on demo trips: rating null, as the validation allows
+        driver: { id: row.driver_id.toString(), name: driverName, rating: null, ratingCount: 0 },
+        options: { pets: row.pets, smoking: row.smoking, luggage: row.luggage },
+        updatedAt: row.created_at,
+    };
+}
+
+/**
+ * Loads and removes the demo trips.
+ * @param {{ client: { execute: Function, batch: Function }, collection: { replaceOne: Function, deleteOne: Function } }} deps
+ *   Cassandra client and MongoDB trips_search collection; replaced in tests
+ */
+export function createTripSeeder({ client, collection }) {
+    const driverNames = new Map();
+
+    async function driverName(driverId) {
+        const key = driverId.toString();
+        if (!driverNames.has(key)) {
+            const row = (await client.execute(SELECT_DRIVER, [driverId], QUORUM)).first();
+            if (!row?.first_name) {
+                throw new Error(`driver ${key} not found in users: load database/seed-users.cql first`);
+            }
+            driverNames.set(key, row.first_name);
+        }
+        return driverNames.get(key);
+    }
+
+    async function readTrip(id) {
+        return (await client.execute(SELECT_TRIP, [Uuid.fromString(id)], SERIAL_READ)).first();
+    }
+
+    /** Copies of trips_by_route_date and trips_by_driver, written from the trips row: one logged BATCH (Q6). */
+    async function writeCopies(row) {
+        await client.batch(
+            [
+                {
+                    query: INSERT_BY_ROUTE,
+                    params: [
+                        row.origin_key,
+                        row.destination_key,
+                        dayOf(row),
+                        row.departure_time,
+                        row.trip_id,
+                        row.origin_city,
+                        row.destination_city,
+                        row.driver_id,
+                        row.price,
+                        row.seats_left,
+                    ],
+                },
+                {
+                    query: INSERT_BY_DRIVER,
+                    params: [
+                        row.driver_id,
+                        row.departure_time,
+                        row.trip_id,
+                        row.origin_city,
+                        row.destination_city,
+                        row.price,
+                        row.seats_total,
+                        row.seats_left,
+                        row.status,
+                    ],
+                },
+            ],
+            { ...QUORUM, logged: true },
+        );
+    }
+
+    /**
+     * Loads one trip. trips is written only if absent (IF NOT EXISTS): a trip already there keeps its dates and its
+     * remaining seats (bookings made during a test). The copies and the MongoDB document are then rewritten from the
+     * trips row as it is: loading again finishes a load that stopped half way, and never creates a duplicate.
+     * @returns {Promise<boolean>} true when the trip was created, false when it was already there
+     */
+    async function seedTrip(trip) {
+        const created = (await client.execute(INSERT_TRIP, tripParams(trip), LWT)).wasApplied();
+        const row = await readTrip(trip.trip_id);
+        if (!row) throw new Error(`trip ${trip.trip_id} not found right after its insertion`);
+        const name = await driverName(row.driver_id);
+        await writeCopies(row);
+        await collection.replaceOne({ _id: trip.trip_id }, toSearchDocument(row, name), { upsert: true });
+        return created;
+    }
+
+    /** Removes the bookings of a trip from the three bookings tables. */
+    async function removeBookings(id) {
+        const bookings = (await client.execute(SELECT_BOOKINGS, [id], QUORUM)).rows;
+        for (const booking of bookings) {
+            await client.batch(
+                [
+                    { query: DELETE_BOOKING, params: [booking.booking_id] },
+                    { query: DELETE_BOOKING_BY_USER, params: [booking.user_id, booking.created_at, booking.booking_id] },
+                ],
+                { ...QUORUM, logged: true },
+            );
+        }
+        await client.execute(DELETE_BOOKINGS_OF_TRIP, [id], QUORUM);
+        return bookings.length;
+    }
+
+    /**
+     * Removes one demo trip, its copies, its bookings and its MongoDB document, so that it can be loaded again with
+     * fresh dates. Only ever called with the fixed ids of the demo trips.
+     * @returns {Promise<{ removed: boolean, bookings: number }>}
+     */
+    async function removeTrip(tripIdText) {
+        const id = Uuid.fromString(tripIdText);
+        const row = await readTrip(tripIdText);
+        const bookings = await removeBookings(id);
+        if (row) {
+            await client.execute(DELETE_TRIP, [id], LWT);
+            await client.batch(
+                [
+                    {
+                        query: DELETE_BY_ROUTE,
+                        params: [row.origin_key, row.destination_key, dayOf(row), row.departure_time, id],
+                    },
+                    { query: DELETE_BY_DRIVER, params: [row.driver_id, row.departure_time, id] },
+                ],
+                { ...QUORUM, logged: true },
+            );
+        }
+        await collection.deleteOne({ _id: tripIdText });
+        return { removed: Boolean(row), bookings };
+    }
+
+    return {
+        /**
+         * @param {object[]} trips From buildDemoTrips
+         * @returns {Promise<{ created: number, existing: number }>}
+         */
+        async seed(trips) {
+            let created = 0;
+            for (const trip of trips) {
+                if (await seedTrip(trip)) created += 1;
+            }
+            return { created, existing: trips.length - created };
+        },
+
+        /**
+         * @param {string[]} ids Fixed ids of the demo trips
+         * @returns {Promise<{ removed: number, bookings: number }>}
+         */
+        async reset(ids) {
+            let removed = 0;
+            let bookings = 0;
+            for (const id of ids) {
+                const result = await removeTrip(id);
+                if (result.removed) removed += 1;
+                bookings += result.bookings;
+            }
+            return { removed, bookings };
+        },
+    };
+}
