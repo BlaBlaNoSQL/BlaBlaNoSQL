@@ -265,6 +265,9 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   supprimé, voir Q8).
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
   écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`.
+- **Lecture complète de `trips`** : seul `scripts/reindex-mongo.js` lit toute la table (pages de 500, `LOCAL_QUORUM`, sans
+  `WHERE` donc sans `ALLOW FILTERING`) pour reconstruire MongoDB ([mongodb.md](mongodb.md#reconstruire-la-copie)). Réservée
+  à la maintenance : aucune route de l'API ne la fait.
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
@@ -351,8 +354,8 @@ trajet :
 1. `INSERT INTO trips … IF NOT EXISTS`, avec un identifiant fixe (`d1000000-0000-4000-8000-0000000000NN`) ;
 2. relecture de la ligne en `SERIAL` ;
 3. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6) ;
-4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fera
-   `scripts/reindex-mongo` (issue #19).
+4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fait
+   `scripts/reindex-mongo.js` ([mongodb.md](mongodb.md#reconstruire-la-copie), issue #19).
 
 **Rejouable sans doublon** : un trajet déjà présent garde ses dates et ses places restantes (réservations faites pendant
 un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `trips`, ce qui termine aussi un chargement

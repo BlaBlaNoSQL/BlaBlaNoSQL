@@ -107,7 +107,7 @@ panne), après un changement de validation, ou sur une base MongoDB repartie de 
 ```bash
 # Depuis scripts/, bases démarrées, collection créée (trips-search.js ci-dessus)
 npm ci
-node --env-file-if-exists=../.env reindex-mongo.js
+npm run reindex:mongo
 ```
 
 - **Comptes** : les comptes applicatifs de `.env` (`CASSANDRA_*`, `MONGODB_URI`, `MONGODB_DB`), comme l'API. Le rôle
