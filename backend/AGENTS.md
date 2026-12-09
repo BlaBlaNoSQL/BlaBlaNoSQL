@@ -13,13 +13,13 @@ backend/
   app.js          point d'entrée : middlewares globaux, montage des routes, gestionnaire d'erreurs
   config/         lecture de l'environnement, clients Cassandra et seconde base
   routes/         déclaration des endpoints et chaînage des middlewares
-  middlewares/    errorHandler, authenticate, validateAuth (livrés) ; authorize, isOwner (prévus)
+  middlewares/    errorHandler, authenticate, authorize, isOwner, isTripParticipant, streamGuard, validate*
   controllers/    lit la requête, appelle le service, met en forme la réponse HTTP
   services/       logique métier
   models/         requêtes CQL / seconde base pour une table ou une collection
   utils/          helpers techniques
   workers/        processus lancés à part de l'API (consommateur trip-indexer) : point d'entrée comme app.js
-  tests/          en miroir de controllers/, services/, models/, middlewares/
+  tests/          en miroir de config/, controllers/, services/, models/, middlewares/, utils/
 ```
 
 | Couche        | Responsabilité                                                    | Ce qu'elle ne fait jamais             |
@@ -66,7 +66,8 @@ backend/
 ## 5. Tests
 
 - Runner natif `node:test` avec `node:assert/strict`, dans `backend/tests/`, en miroir des dossiers testés (pour
-  l'instant, `errorHandler.js` est testé par `tests/errorHandler.test.js`, à la racine de `tests/`).
+  l'instant, `errorHandler.js` est testé par `tests/errorHandler.test.js`, à la racine de `tests/`, comme `app.test.js`
+  et `routes.auth.test.js`).
 - À tester : services, middlewares (JWT, rôles, propriété, validation) et models (requête et paramètres envoyés au driver).
 - **La couche du dessous est toujours remplacée par un double** : aucun test ne touche une vraie base.
 - Couvrir le cas nominal, au moins un cas d'erreur et les cas limites (liste vide, valeur absente, 0 place restante).
