@@ -4,9 +4,11 @@ import {
     checkEvent,
     checkType,
     createTripEventModel,
+    createTripEventReader,
     EVENT_TYPES,
     EVENTS_KEY,
     EVENTS_MAX_LENGTH,
+    INDEXER_GROUP,
     REQUIRED_FIELDS,
     tripEventModel,
 } from "../../models/tripEvent.model.js";
@@ -168,5 +170,106 @@ describe("tripEventModel", () => {
                 assert.throws(() => checkEvent(event), message);
             });
         }
+    });
+});
+
+describe("createTripEventReader", () => {
+    const reply = (...messages) => [{ name: "events:trips", messages }];
+
+    function setupReader(overrides = {}) {
+        const client = {
+            xGroupCreate: mock.fn(async () => "OK"),
+            xPending: mock.fn(async () => ({ pending: 3, firstId: "1-0", lastId: "3-0", consumers: [] })),
+            xReadGroup: mock.fn(async () => null),
+            xAck: mock.fn(async (_key, _group, ids) => ids.length),
+            ...overrides,
+        };
+        return { client, reader: createTripEventReader(() => client, "trip-indexer-host") };
+    }
+
+    it("creates the group from the end of the stream, and the stream when missing", async () => {
+        const { client, reader } = setupReader();
+
+        assert.equal(await reader.ensureGroup(), true);
+
+        assert.equal(INDEXER_GROUP, "trip-indexer");
+        assert.deepEqual(client.xGroupCreate.mock.calls[0].arguments, [
+            "events:trips",
+            "trip-indexer",
+            "$",
+            { MKSTREAM: true },
+        ]);
+    });
+
+    it("keeps an existing group (BUSYGROUP)", async () => {
+        const { reader } = setupReader({
+            xGroupCreate: mock.fn(async () => {
+                throw new Error("BUSYGROUP Consumer Group name already exists");
+            }),
+        });
+
+        assert.equal(await reader.ensureGroup(), false);
+    });
+
+    it("passes on any other error of the group creation", async () => {
+        const { reader } = setupReader({
+            xGroupCreate: mock.fn(async () => {
+                throw new Error("NOPERM this user has no permissions");
+            }),
+        });
+
+        await assert.rejects(reader.ensureGroup(), /NOPERM/);
+    });
+
+    it("counts the pending entries of the group", async () => {
+        const { client, reader } = setupReader();
+
+        assert.equal(await reader.countPending(), 3);
+        assert.deepEqual(client.xPending.mock.calls[0].arguments, ["events:trips", "trip-indexer"]);
+    });
+
+    it("reads the pending entries of this consumer from the start (id 0)", async () => {
+        const { client, reader } = setupReader({
+            xReadGroup: mock.fn(async () => reply({ id: "1-0", message: { data: "{}" } }, { id: "2-0", message: null })),
+        });
+
+        assert.deepEqual(await reader.readPending(100), [
+            { id: "1-0", data: "{}" },
+            { id: "2-0", data: null },
+        ]);
+        assert.deepEqual(client.xReadGroup.mock.calls[0].arguments, [
+            "trip-indexer",
+            "trip-indexer-host",
+            { key: "events:trips", id: "0" },
+            { COUNT: 100 },
+        ]);
+    });
+
+    it("reads new entries (>), blocking at most blockMs, and returns none on timeout", async () => {
+        const { client, reader } = setupReader();
+
+        assert.deepEqual(await reader.readNew(100, 5000), []);
+        assert.deepEqual(client.xReadGroup.mock.calls[0].arguments, [
+            "trip-indexer",
+            "trip-indexer-host",
+            { key: "events:trips", id: ">" },
+            { COUNT: 100, BLOCK: 5000 },
+        ]);
+    });
+
+    it("acknowledges entries, and sends nothing for an empty list", async () => {
+        const { client, reader } = setupReader();
+
+        assert.equal(await reader.ack(["1-0", "2-0"]), 2);
+        assert.equal(await reader.ack([]), 0);
+
+        assert.equal(client.xAck.mock.callCount(), 1);
+        assert.deepEqual(client.xAck.mock.calls[0].arguments, ["events:trips", "trip-indexer", ["1-0", "2-0"]]);
+    });
+
+    it("refuses to run before the connection", async () => {
+        const reader = createTripEventReader(() => undefined, "trip-indexer-host");
+
+        await assert.rejects(reader.readNew(100, 5000), /Redis is not connected/);
     });
 });

@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=../.env app.js",
     "dev": "node --watch --env-file-if-exists=../.env app.js",
+    "indexer": "node --env-file-if-exists=../.env workers/tripIndexer.js",
     "test": "node --test",
     "lint": "eslint .",
     "format": "prettier --write .",
