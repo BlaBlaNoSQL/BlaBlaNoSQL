@@ -1,5 +1,5 @@
 // BlaBlaNoSQL: checks the trips_search collection set up by trips-search.js.
-//   1. the four indexes exist, with the expected keys;
+//   1. the four indexes exist, with the expected keys (and the French collation of route_departure_price);
 //   2. a valid trip (with or without version, deleted or not) is accepted and each kind of invalid trip is refused by
 //      the validation.
 // Writes nothing: every insert runs inside a transaction that is always aborted.
@@ -23,17 +23,29 @@ function report(passed, label) {
 }
 
 // 1. Indexes
+const cityCollation = { locale: "fr", strength: 1, alternate: "shifted" };
 const expectedIndexes = {
-    origin_location_2dsphere: { "origin.location": "2dsphere" },
-    route_departure_price: { "origin.city": 1, "destination.city": 1, departureTime: 1, price: 1 },
-    departure_seats: { departureTime: 1, seatsLeft: 1 },
-    driver_id: { "driver.id": 1 },
+    origin_location_2dsphere: { key: { "origin.location": "2dsphere" } },
+    route_departure_price: {
+        key: { "origin.city": 1, "destination.city": 1, departureTime: 1, price: 1 },
+        collation: cityCollation,
+    },
+    departure_seats: { key: { departureTime: 1, seatsLeft: 1 } },
+    driver_id: { key: { "driver.id": 1 } },
 };
-const actualIndexes = Object.fromEntries(collection.getIndexes().map((index) => [index.name, index.key]));
-for (const [indexName, key] of Object.entries(expectedIndexes)) {
+const actualIndexes = Object.fromEntries(collection.getIndexes().map((index) => [index.name, index]));
+for (const [indexName, { key, collation }] of Object.entries(expectedIndexes)) {
+    const actual = actualIndexes[indexName];
+    const keyOk = actual !== undefined && JSON.stringify(actual.key) === JSON.stringify(key);
+    // MongoDB adds the defaults of the locale to a collation: only the options set by trips-search.js are compared
+    const collationOk =
+        collation === undefined
+            ? actual?.collation === undefined
+            : actual?.collation !== undefined &&
+              Object.entries(collation).every(([option, value]) => actual.collation[option] === value);
     report(
-        JSON.stringify(actualIndexes[indexName]) === JSON.stringify(key),
-        `index ${indexName} ${JSON.stringify(key)}`,
+        keyOk && collationOk,
+        `index ${indexName} ${JSON.stringify(key)}${collation ? ` collation ${JSON.stringify(collation)}` : ""}`,
     );
 }
 

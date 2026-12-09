@@ -9,6 +9,7 @@
     "reindex:mongo": "node --env-file-if-exists=../.env reindex-mongo.js",
     "load:positions": "node --env-file-if-exists=../.env load-positions.js",
     "load:users": "node --env-file-if-exists=../.env load-users.js",
+    "simulate:positions": "node --env-file-if-exists=../.env simulate-positions.js",
     "test": "node --test",
     "lint": "eslint .",
     "format": "prettier --write .",
