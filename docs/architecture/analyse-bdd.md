@@ -169,7 +169,7 @@ flowchart LR
 - Le consommateur fait un *upsert* par `trip_id` : rejouer un événement ne crée pas de doublon (**idempotence**,
   bonne pratique du cours sur la cohérence).
 - Les messages non acquittés (`XPENDING`) sont retraités au redémarrage du consommateur.
-- Si l'API plante entre l'étape 1 et l'étape 2, l'événement est perdu : un script `scripts/reindex-mongo` reconstruit
+- Si l'API plante entre l'étape 1 et l'étape 2, l'événement est perdu : un script `scripts/reindex-mongo.js` reconstruit
   MongoDB depuis Cassandra (lancé au démarrage et à la demande). Ce choix évite un mécanisme de type *outbox*, trop
   lourd pour 16 h ; il est documenté comme compromis.
 - Événements émis : `trip.created`, `trip.updated`, `trip.deleted`, `booking.created`, `booking.cancelled` (mise à
@@ -402,7 +402,7 @@ historique des positions.
   lent) ; aucune donnée métier n'est perdue. Les événements émis pendant la panne sont rattrapés par la reconstruction
   de MongoDB.
 - Perte de MongoDB : la recherche avancée et les statistiques sont indisponibles ; la recherche simple retombe sur
-  `trips_by_route_date` dans Cassandra. Au retour, `scripts/reindex-mongo` resynchronise la copie.
+  `trips_by_route_date` dans Cassandra. Au retour, `scripts/reindex-mongo.js` resynchronise la copie.
 
 ---
 

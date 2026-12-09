@@ -80,7 +80,7 @@ reconstructibles ([analyse-bdd.md](../architecture/analyse-bdd.md), section 6).
 | Base      | Où sont les données                     | Si elles sont perdues                                                                 |
 | --------- | --------------------------------------- | ------------------------------------------------------------------------------------- |
 | Cassandra | Volume `blablanosql_cassandra-data`     | Restaurer un instantané (ci-dessous). Sans instantané : perte définitive               |
-| MongoDB   | Volume `blablanosql_mongodb-data`       | Recréer la collection, sa validation et ses index (`database/mongodb/trips-search.js`, [mongodb.md](mongodb.md)), puis reconstruire depuis Cassandra (`scripts/reindex-mongo`, issue #19) |
+| MongoDB   | Volume `blablanosql_mongodb-data`       | Recréer la collection, sa validation et ses index (`database/mongodb/trips-search.js`, [mongodb.md](mongodb.md)), puis reconstruire depuis Cassandra (`scripts/reindex-mongo.js`, [mongodb.md](mongodb.md#reconstruire-la-copie)) |
 | Redis     | Volume `blablanosql_redis-data`         | Rien à reconstruire : les positions reviennent avec les points suivants, le cache se remplit seul, le Stream se rattrape par la reconstruction de MongoDB. Les clés `jwt:*` sont perdues : tout le monde se reconnecte, et un jeton révoqué redevient valide jusqu'à son expiration (`JWT_EXPIRES_IN`) |
 
 **Ce qui efface les données :**

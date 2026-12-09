@@ -12,7 +12,7 @@ Pourquoi MongoDB et ce qu'il porte : [seconde-base.md](seconde-base.md) et
 
 - **Copie, jamais référence.** Un document de `trips_search` n'est écrit que par le consommateur des événements
   `events:trips` ([redis.md](redis.md) ; [ci-dessous](#le-consommateur-trip-indexer)), par *upsert* sur
-  `_id` = `trip_id`, ou par `scripts/reindex-mongo` (issue #19 ; script à écrire, pas encore livré). Tout se
+  `_id` = `trip_id`, ou par `scripts/reindex-mongo.js` ([Reconstruire la copie](#reconstruire-la-copie)). Tout se
   reconstruit depuis Cassandra.
 - **La collection, sa validation et ses index viennent du script** `database/mongodb/trips-search.js`, lancé avec le
   compte root : modifier une validation demande des droits que le compte de l'API n'a pas.
@@ -97,7 +97,7 @@ docker compose exec mongodb sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNA
 - Le script de vérification insère ses documents de test dans une transaction toujours annulée : il ne laisse rien dans
   la collection. Code de sortie 0 si tout passe, 1 sinon.
 - Changer la validation ne revérifie pas les documents déjà présents : ils ne sont contrôlés qu'à leur prochaine
-  modification. Après un changement de validation, reconstruire la copie (`scripts/reindex-mongo`).
+  modification. Après un changement de validation, reconstruire la copie ([ci-dessous](#reconstruire-la-copie)).
 - Changer les clés d'un index existant : le script échoue (même nom, clés différentes). Supprimer d'abord l'ancien
   (`db.trips_search.dropIndex("<nom>")` en root), puis relancer le script.
 
@@ -115,7 +115,7 @@ npm run indexer
 
 - **Comptes** : ceux de l'API (`REDIS_URL`, `MONGODB_URI`, `MONGODB_DB`). Le rôle `readWrite` suffit. Il crée le groupe
   au premier lancement (`XGROUP CREATE … $ MKSTREAM`) : les événements publiés avant ne sont pas lus, la reconstruction
-  (`scripts/reindex-mongo.js`, issue #19) les rattrape.
+  ([plus bas](#reconstruire-la-copie)) les rattrape.
 - **Nom dans le groupe** : `trip-indexer-<nom de la machine>`, le même à chaque redémarrage, pour retrouver ses
   entrées en attente.
 - **Ce que fait chaque événement** :
@@ -153,6 +153,68 @@ npm run indexer
     déjà passé : elle se corrige au prochain avis ;
   - un consommateur qui change de nom (autre machine) laisse ses entrées en attente à l'ancien nom : elles se
     voient dans `XPENDING` et se reprennent avec `XAUTOCLAIM`, que le consommateur ne fait pas encore.
+
+## Reconstruire la copie
+
+`scripts/reindex-mongo.js` (issue #19) réécrit `trips_search` depuis la table `trips` de Cassandra : un document par
+trajet, puis la suppression des documents des autres trajets. L'état final est celui d'une collection vidée puis
+remplie à nouveau, sans moment où la recherche est vide. À lancer pour rattraper un événement perdu (API arrêtée entre
+l'écriture Cassandra et le `XADD`, MongoDB en panne), après un changement de validation, ou sur une base MongoDB
+repartie de zéro.
+
+```bash
+# Depuis scripts/, bases démarrées, collection créée (trips-search.js ci-dessus), consommateur arrêté
+npm ci
+npm run reindex:mongo -- --yes
+```
+
+- **`--yes` obligatoire** : sans lui, le script s'arrête avant de lire, d'écrire ou de supprimer quoi que ce soit
+  (lancement par erreur pendant une démonstration, par exemple).
+- **Consommateur `trip-indexer` arrêté** ([plus haut](#le-consommateur-trip-indexer)), vérifié à la main par la
+  personne qui lance le script. Une page est lue dans Cassandra avant d'être écrite : un document écrit entre-temps par
+  le consommateur serait remplacé par cet état plus ancien (`seatsLeft` d'avant une réservation, ou un trajet supprimé
+  entre-temps, qui redeviendrait cherchable). Les événements publiés pendant ce temps attendent dans le Stream et sont
+  traités au redémarrage du consommateur.
+- **Ordre des étapes** : toutes les pages sont écrites (*upsert* sur `_id`), **puis** `deleteMany({ _id: { $nin: <ids
+  écrits> } })` retire les trajets absents de Cassandra et ceux refusés cette fois-ci (comme si la collection avait été
+  vidée). Pendant l'écriture, la recherche garde l'ancienne copie, complétée au fur et à mesure. Si une base tombe en
+  cours de route, rien n'est supprimé : le relancer termine la reconstruction. La liste des `_id` écrits est gardée en
+  mémoire (environ 40 octets par trajet), sans souci aux volumes du projet.
+- **Comptes** : les comptes applicatifs de `.env` (`CASSANDRA_*`, `MONGODB_URI`, `MONGODB_DB`), comme l'API. Le rôle
+  `readWrite` suffit (`bulkWrite`, `deleteMany`) ; le script ne touche ni à la validation ni aux index.
+- **Lecture** : toute la table `trips`, par pages de 500 (`fetchSize`), en `LOCAL_QUORUM`, sans `WHERE` donc sans
+  `ALLOW FILTERING`. Lecture complète acceptable pour un script de maintenance, jamais pour une requête de l'API. Les
+  colonnes lues sont celles du seeder (`TRIP_COLUMNS`, `scripts/lib/tripSeeder.js`) : une colonne que
+  `toSearchDocument` se met à lire ne peut pas manquer ici. Une ligne en cours de transaction légère (réservation) peut
+  être lue dans son état d'avant : une raison de plus de lancer le script hors activité. Le prénom de chaque conducteur
+  est lu une fois dans `users` (Q3).
+- **Écriture** : un document par trajet, construit par `toSearchDocument`, la même fonction que les trajets de démo,
+  écrit par `bulkWrite` non ordonné. Une option que Cassandra garde à `null` (trajet publié sans elle par l'API) n'est
+  pas recopiée, et `options` est omis si aucune n'est renseignée : la validation accepte une option absente, pas `null`.
+- **Valeurs que Cassandra ne garde pas** : `driver.rating` vaut `null` et `driver.ratingCount` 0 ; `updatedAt` reprend
+  `created_at` du trajet, faute de date de dernière modification dans `trips`. Sans effet tant que les avis n'existent
+  pas ; avec l'issue #34, la reconstruction devra relire la note du conducteur avec son prénom, sinon elle efface les
+  notes de tous les documents jusqu'au `review.created` suivant.
+- **`version` et trajets supprimés** : `trips.version` existe ([cassandra.md](cassandra.md)) et la validation de
+  `trips_search` accepte le champ `version` (issue #18), mais `toSearchDocument` ne le recopie pas encore : les
+  documents reconstruits n'en ont pas (comptés comme 0 par le consommateur). Les copies `status: "deleted"` d'un trajet absent de `trips` sont supprimées.
+  Au redémarrage du consommateur, un événement en attente plus ancien que la copie reconstruite peut donc encore
+  s'appliquer, jusqu'au prochain événement du trajet. **Reste à faire** : `toSearchDocument` recopie `version`, et
+  l'écriture devient conditionnelle (seulement sur une copie absente ou de version plus petite), comme celle du
+  consommateur ([redis.md](redis.md), « Ordre »).
+- **Trajet refusé** : conducteur sans prénom dans `users` (compte supprimé par exemple : tous ses trajets sont alors
+  refusés, ce n'est pas forcément une erreur), ou document refusé par la validation. Signalé avec son `trip_id` et la
+  raison, les autres sont écrits quand même, et son ancienne copie est supprimée ; code de sortie 1. Toute autre erreur
+  (base injoignable) arrête le script avant la suppression, code de sortie 1.
+- Lancement à la demande seulement. Le lancer aussi au démarrage de l'API reste une question ouverte
+  ([analyse-bdd.md](../architecture/analyse-bdd.md), section 12, point 3).
+
+Sortie attendue :
+
+```text
+Trips read from Cassandra: <n>; documents written: <n>.
+Documents removed (trip absent from Cassandra or refused): <n>.
+```
 
 ## Points ouverts
 

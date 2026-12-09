@@ -293,5 +293,17 @@ describe("tripSeeder", () => {
                 updatedAt: NOW,
             });
         });
+
+        it("leaves out an option that is null in Cassandra (option not given to the API)", () => {
+            const row = storedRow(first, { pets: null, luggage: null });
+
+            assert.deepEqual(toSearchDocument(row, "Dominique").options, { smoking: false });
+        });
+
+        it("leaves out options when none is set, as the validation allows", () => {
+            const row = storedRow(first, { pets: null, smoking: null, luggage: null });
+
+            assert.equal("options" in toSearchDocument(row, "Dominique"), false);
+        });
     });
 });

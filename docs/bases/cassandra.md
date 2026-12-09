@@ -291,6 +291,9 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   dépassé ne peut pas remettre `confirmed` une réservation annulée entre-temps. `bookings_by_user` est écrite ensuite,
   avec le `created_at` et le `status` de `bookings` ; le nettoyage des lignes `pending` la réécrit si un arrêt l'a
   sautée.
+- **Lecture complète de `trips`** : seul `scripts/reindex-mongo.js` lit toute la table (pages de 500, `LOCAL_QUORUM`, sans
+  `WHERE` donc sans `ALLOW FILTERING`) pour reconstruire MongoDB ([mongodb.md](mongodb.md#reconstruire-la-copie)). Réservée
+  à la maintenance : aucune route de l'API ne la fait.
 
 > **Écart à signaler.** Comme pour `users` et `users_by_email`, `bookings` et `bookings_by_user` ne sont pas écrites
 > dans un `BATCH` logué, contrairement à [database/AGENTS.md](../../database/AGENTS.md) §1 : `bookings.status` est
@@ -427,8 +430,8 @@ trajet :
 1. `INSERT INTO trips … IF NOT EXISTS`, avec un identifiant fixe (`d1000000-0000-4000-8000-0000000000NN`) ;
 2. relecture de la ligne en `SERIAL` ;
 3. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6) ;
-4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fera
-   `scripts/reindex-mongo` (issue #19).
+4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fait
+   `scripts/reindex-mongo.js` ([mongodb.md](mongodb.md#reconstruire-la-copie), issue #19).
 
 **Rejouable sans doublon** : un trajet déjà présent garde ses dates et ses places restantes (réservations faites pendant
 un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `trips`, ce qui termine aussi un chargement
