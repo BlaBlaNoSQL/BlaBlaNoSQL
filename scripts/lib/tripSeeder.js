@@ -49,6 +49,7 @@ const DELETE_BY_DRIVER = "DELETE FROM trips_by_driver WHERE driver_id = ? AND de
 const SELECT_PASSENGERS = "SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?";
 const SELECT_BOOKINGS_OF_USER = "SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?";
 const DELETE_BOOKING = "DELETE FROM bookings WHERE booking_id = ?";
+const DELETE_LONE_BOOKING = "DELETE FROM bookings WHERE booking_id = ? IF EXISTS";
 const DELETE_BOOKING_BY_USER = "DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?";
 const DELETE_BOOKINGS_OF_TRIP = "DELETE FROM bookings_by_trip WHERE trip_id = ?";
 
@@ -194,10 +195,12 @@ export function createTripSeeder({ client, collection }) {
                 );
                 removed.add(booking.booking_id.toString());
             }
-            // A row taken back by step 1 of Q13 without its step 3 has nothing in bookings nor in bookings_by_user (both
-            // are written by the same BATCH): this delete is only kept in case, and is not counted as a booking removed
+            // The current booking is not in bookings_by_user when Q13 stopped before writing it: step 3 writes bookings
+            // first, by lightweight transaction, then bookings_by_user apart (docs/bases/requetes.md). The bookings row
+            // may then exist or not (Q13 stopped before step 3): IF EXISTS deletes it and says whether there was one.
             if (!removed.has(passenger.booking_id.toString())) {
-                await client.execute(DELETE_BOOKING, [passenger.booking_id], QUORUM);
+                const lone = await client.execute(DELETE_LONE_BOOKING, [passenger.booking_id], LWT);
+                if (lone.wasApplied()) removed.add(passenger.booking_id.toString());
             }
         }
         await client.execute(DELETE_BOOKINGS_OF_TRIP, [id], QUORUM);

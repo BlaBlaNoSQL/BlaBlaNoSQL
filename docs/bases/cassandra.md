@@ -429,7 +429,7 @@ réserver aux bases de développement et de recette. Pour chaque trajet, dans ce
 | 1     | `SELECT … FROM trips WHERE trip_id = ?` (`SERIAL`) : clés des copies                                         |
 | 2     | `SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?`                                          |
 | 3     | Par passager : `SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?`, lignes du trajet gardées |
-| 4     | Par réservation trouvée : `BATCH` logué `DELETE FROM bookings WHERE booking_id = ?` et `DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?` |
+| 4     | Par réservation trouvée : `BATCH` logué `DELETE FROM bookings WHERE booking_id = ?` et `DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?` ; puis, si la réservation de `bookings_by_trip` n'y était pas : `DELETE FROM bookings WHERE booking_id = ? IF EXISTS` (transaction légère) |
 | 5     | `DELETE FROM bookings_by_trip WHERE trip_id = ?`                                                             |
 | 6     | `BATCH` logué : suppression des deux copies (`trips_by_route_date`, `trips_by_driver`) avec les clés lues      |
 | 7     | Document MongoDB supprimé (`deleteOne` par `_id`)                                                            |
@@ -439,6 +439,9 @@ réserver aux bases de développement et de recette. Pour chaque trajet, dans ce
   n'a plus qu'une ligne dans `bookings_by_trip` (Q13 la reprend), mais ses deux réservations restent dans `bookings` et
   `bookings_by_user`. Leur `created_at` est lu dans `bookings_by_user`, jamais supposé égal à celui de
   `bookings_by_trip`.
+- La réservation nommée dans `bookings_by_trip` peut manquer à `bookings_by_user` si Q13 s'est arrêtée avant de
+  l'écrire : l'étape 3 écrit `bookings` seule, par transaction légère, puis `bookings_by_user` à part. Elle est alors
+  supprimée de `bookings` par `IF EXISTS`, qui dit si la ligne existait : elle n'est comptée que dans ce cas.
 - La ligne `trips` part en dernier parce qu'elle porte les clés des copies : un `--reset` interrompu peut être relancé
   et retrouve encore les copies.
 - **Tables à venir** : `--reset` ne nettoie que les tables existantes. Les avis et les positions (Q17 à Q22, clés Redis
