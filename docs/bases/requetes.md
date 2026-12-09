@@ -52,7 +52,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_key, destination_key, day)` : villes normalisées, jour à l'heure de Paris ([cassandra.md](cassandra.md)) ; tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
 | Q12 | Départs autour d'un point               | `GET /trips/nearby`            | MongoDB `trips_search`                                               | `$geoNear` sur l'index `2dsphere` de `origin.location`        | lecture sur le primaire |
-| Q13 | Réserver des places, une seule fois par passager | `POST /trips/:id/bookings` | Cassandra `bookings_by_trip`, `trips`, puis `bookings` + `bookings_by_user` | Trois transactions légères puis un `BATCH` : détail sous ce tableau ; événement `booking.created` | `SERIAL` + `LOCAL_QUORUM` |
+| Q13 | Réserver des places, une seule fois par passager | `POST /trips/:id/bookings` | Cassandra `bookings_by_trip`, `trips`, puis `bookings` + `bookings_by_user` | Quatre transactions légères et une écriture simple : détail sous ce tableau ; événement `booking.created` | `SERIAL` + `LOCAL_QUORUM` |
 | Q14 | Annuler une réservation, une seule fois | `DELETE /bookings/:id`         | Cassandra `bookings`, `trips`, `bookings_by_trip`, `bookings_by_user` | Annulation par transaction légère **avant** de rendre les places : détail sous ce tableau ; événement `booking.cancelled` | `SERIAL` + `LOCAL_QUORUM` |
 | Q15 | Mes réservations                        | `GET /users/me/bookings`       | Cassandra `bookings_by_user`                                         | Partition `user_id`, tri `created_at DESC`, paginé            | `LOCAL_QUORUM` |
 | Q16 | Passagers d'un trajet                   | `GET /trips/:id/bookings`      | Cassandra `bookings_by_trip`                                         | Partition `trip_id` entière ; l'API ne garde que les lignes `confirmed` (`status` n'est pas dans la clé) | `LOCAL_QUORUM` |
@@ -74,15 +74,20 @@ contraire.
    lue moins `seats` ; nouvel essai si `seats_left` a changé. Moins de `seats` places restantes, ou trajet qui n'est plus
    `planned` (annulé, en cours, terminé, supprimé) : défaire l'étape 1 (`UPDATE bookings_by_trip SET status =
    'cancelled' … IF status = 'pending'`), puis 409.
-3. **Écrire la réservation** : `BATCH` logué sur `bookings` (`status = 'confirmed'`) et `bookings_by_user`. Après une
-   reprise, c'est une nouvelle ligne de `bookings_by_user` (nouveau `booking_id`, nouveau `created_at`) : l'ancienne
-   reste, `cancelled`, comme historique de l'ancienne réservation. Délai
-   dépassé : le `BATCH` a pu être appliqué (Cassandra rejoue un batch logué) ; le renvoyer tel quel, avec les mêmes
-   valeurs (il est idempotent), **trois fois au plus**. Toujours en échec : réponse 503, la ligne de l'étape 1 reste
-   `pending` et relève du nettoyage des « Limites connues ». Ne compenser que sur un échec certain (requête refusée,
-   aucun nœud joignable).
-4. **Confirmer** : `UPDATE bookings_by_trip SET status = 'confirmed' … IF status = 'pending'`, puis événement
-   `booking.created`.
+3. **Écrire la réservation** : `INSERT INTO bookings (…, status) VALUES (…, 'confirmed') IF NOT EXISTS`, une
+   transaction légère comme toute écriture de `bookings.status` (Q14 la change aussi) ; elle ne peut pas entrer dans
+   un `BATCH` avec `bookings_by_user`, qui est sur une autre partition. Délai dépassé : relire la ligne
+   en `SERIAL` ; absente, renvoyer l'`INSERT` (**trois fois au plus**, puis 503 : la ligne de l'étape 1 reste `pending`
+   et relève du nettoyage des « Limites connues ») ; présente, continuer avec son `status`. Un renvoi ne peut donc
+   jamais remettre `confirmed` une réservation que le passager vient d'annuler. Ne compenser que sur un échec certain
+   (requête refusée, aucun nœud joignable).
+   Puis écrire `bookings_by_user` (écriture simple) avec ce `status`. Après une reprise, c'est une nouvelle ligne
+   (nouveau `booking_id`, nouveau `created_at`) : l'ancienne reste, `cancelled`, comme historique de l'ancienne
+   réservation.
+4. **Confirmer** : `UPDATE bookings_by_trip SET status = 'confirmed' … IF status = 'pending' AND booking_id = ?`, puis
+   relire `bookings` en `SERIAL` : si le passager a annulé entre-temps (`cancelled`), terminer son annulation (étapes 3
+   à 5 de Q14), sinon événement `booking.created`. Le nettoyage des lignes `pending` fait la même relecture après avoir
+   confirmé une ligne.
 
 Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
 
@@ -102,11 +107,11 @@ Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
 2. **Annuler la réservation** : `UPDATE bookings SET status = 'cancelled' WHERE booking_id = ? IF status =
    'confirmed'`. Non appliquée (déjà annulée) : continuer quand même à l'étape 3, pour terminer une annulation
    interrompue par un arrêt de l'API.
-3. **Libérer la ligne du passager** : `UPDATE bookings_by_trip SET status = 'cancelled' WHERE trip_id = ? AND user_id = ?
-   IF status = 'confirmed' AND booking_id = ?`. Non appliquée : la ligne est déjà `cancelled` (places déjà rendues), ou
-   encore `pending` parce que Q13 n'a pas fini (ses places seront rendues par le nettoyage des « Limites connues ») ;
-   dans les deux cas, faire quand même l'étape 5 (écriture simple, idempotente), qu'un arrêt de l'API a pu sauter, puis
-   réponse 204.
+3. **Libérer la ligne du passager** : `UPDATE bookings_by_trip SET status = 'cancelled' WHERE trip_id = ? AND
+   user_id = ? IF status = 'confirmed' AND booking_id = ?`. Non appliquée : la ligne est déjà `cancelled` (places déjà
+   rendues), ou encore `pending` parce que Q13 n'a pas fini (ses places seront rendues par Q13, qui relit `bookings`
+   après son étape 4, ou par le nettoyage des « Limites connues ») ; dans les deux cas, faire quand même l'étape 5
+   (écriture simple, idempotente), qu'un arrêt de l'API a pu sauter, puis réponse 204.
 4. **Rendre les places**, seulement si l'étape 3 a été appliquée : `UPDATE trips SET seats_left = ? IF seats_left = ?`,
    avec la valeur lue plus `seats` ; nouvel essai si la valeur a changé. Trajet supprimé entre-temps (ligne absente) :
    étape passée **sans nouvel essai**, il n'y a plus de places à rendre.
@@ -120,7 +125,7 @@ arrêt, ne les rendent qu'une fois.
 - API arrêtée pendant Q13, ou 503 après les trois envois de l'étape 3 : la ligne de l'étape 1 reste `pending`, et le
   passager reçoit 409 s'il réserve à nouveau ; si l'étape 2 était passée, les places restent prises. Piste : un
   nettoyage des lignes `pending` plus anciennes qu'une minute, selon la ligne `bookings` de leur `booking_id` :
-  `confirmed` (le `BATCH` de l'étape 3 est passé), terminer l'étape 4 ; absente ou `cancelled` (passager qui a annulé
+  `confirmed` (l'étape 3 est passée), terminer l'étape 4 ; absente ou `cancelled` (passager qui a annulé
   entre-temps), repasser la ligne en `cancelled` (`IF status = 'pending' AND booking_id = ?`) et, si c'est appliqué,
   rendre ses places.
 - API arrêtée entre les étapes 3 et 4 de Q14 : la réservation est annulée mais ses places ne sont pas rendues.

@@ -265,6 +265,9 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` réécrit aussi
   `booking_id`, `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la
   nouvelle réservation.
+- **Q13, étape 3** : `bookings` est écrite par `INSERT … IF NOT EXISTS`, pas dans un `BATCH` avec `bookings_by_user`
+  (une transaction légère ne peut pas entrer dans un `BATCH` sur plusieurs partitions) : un renvoi après un délai
+  dépassé ne peut pas remettre `confirmed` une réservation annulée entre-temps.
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
