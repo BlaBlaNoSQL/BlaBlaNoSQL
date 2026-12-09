@@ -1,6 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { validatePublishTrip, validateSearchTrips, validateTripId } from "../../middlewares/validateTrip.js";
+import {
+    validateListMyTrips,
+    validateNearbyTrips,
+    validatePublishTrip,
+    validateSearchTrips,
+    validateTripId,
+    validateUpdateTrip,
+} from "../../middlewares/validateTrip.js";
 
 const VALID_TRIP = {
     origin: { city: "Limoges", lat: 45.83, lon: 1.26 },
@@ -145,4 +152,120 @@ describe("validateSearchTrips", () => {
             assert.deepEqual(invalidFields(validateSearchTrips, { query: { ...QUERY, ...change } }), [field]);
         });
     }
+});
+
+describe("validateUpdateTrip", () => {
+    const VALID_ID = "11111111-1111-4111-8111-111111111111";
+
+    it("accepts a partial update, drops unknown fields and omits absent keys", () => {
+        const req = run(validateUpdateTrip, {
+            params: { id: VALID_ID },
+            body: { price: 22.5, status: "cancelled", driverId: "hijack" },
+        });
+        assert.deepEqual(req.body, { price: 22.5, status: "cancelled" });
+    });
+
+    it("accepts a full update with distinct origin and destination", () => {
+        const req = run(validateUpdateTrip, {
+            params: { id: VALID_ID },
+            body: { ...VALID_TRIP, status: "planned", options: { pets: false, smoking: false, luggage: "medium" } },
+        });
+        assert.equal(req.body.status, "planned");
+        assert.equal(req.body.origin.city, "Limoges");
+    });
+
+    it("refuses an invalid trip UUID", () => {
+        assert.deepEqual(invalidFields(validateUpdateTrip, { params: { id: "bad-id" }, body: { price: 10 } }), ["id"]);
+    });
+
+    it("refuses an empty update body or a body with only unknown fields", () => {
+        assert.deepEqual(invalidFields(validateUpdateTrip, { params: { id: VALID_ID }, body: {} }), ["body"]);
+        assert.deepEqual(invalidFields(validateUpdateTrip, { params: { id: VALID_ID }, body: { unknown: 1 } }), ["body"]);
+    });
+
+    it("refuses identical origin and destination cities when both are provided", () => {
+        const body = {
+            origin: VALID_TRIP.origin,
+            destination: { ...VALID_TRIP.destination, city: "limoges" },
+        };
+        assert.deepEqual(invalidFields(validateUpdateTrip, { params: { id: VALID_ID }, body }), ["destination"]);
+    });
+
+    for (const [label, body, field] of [
+        ["an unknown status", { status: "archived" }, "status"],
+        ["a negative price", { price: -5 }, "price"],
+        ["0 seatsTotal", { seatsTotal: 0 }, "seatsTotal"],
+        ["a past departureTime", { departureTime: "2020-01-01T08:00:00Z" }, "departureTime"],
+        ["invalid options", { options: { luggage: "xxl" } }, "options"],
+    ]) {
+        it(`refuses ${label}`, () => {
+            assert.deepEqual(invalidFields(validateUpdateTrip, { params: { id: VALID_ID }, body }), [field]);
+        });
+    }
+});
+
+describe("validateNearbyTrips", () => {
+    const NEARBY = { lat: "45.8336", lon: "1.2611", radiusKm: "25" };
+
+    it("converts coordinates, radius and optional filters, defaulting sort to departureTime", () => {
+        const req = run(validateNearbyTrips, {
+            query: { ...NEARBY, date: "2026-12-18", priceMax: "30.5", seatsMin: "2", sort: "price", extra: "ignored" },
+        });
+        assert.deepEqual(req.query, {
+            lat: 45.8336,
+            lon: 1.2611,
+            radiusKm: 25,
+            date: "2026-12-18",
+            priceMax: 30.5,
+            seatsMin: 2,
+            sort: "price",
+        });
+    });
+
+    it("accepts negative coordinates and leaves optional filters undefined", () => {
+        const req = run(validateNearbyTrips, { query: { lat: "-33.8688", lon: "-151.2093", radiusKm: "100" } });
+        assert.equal(req.query.lat, -33.8688);
+        assert.equal(req.query.lon, -151.2093);
+        assert.equal(req.query.radiusKm, 100);
+        assert.equal(req.query.date, undefined);
+        assert.equal(req.query.sort, "departureTime");
+    });
+
+    it("refuses missing required parameters", () => {
+        assert.deepEqual(invalidFields(validateNearbyTrips, { query: {} }), ["lat", "lon", "radiusKm"]);
+    });
+
+    for (const [label, change, field] of [
+        ["lat out of bounds", { lat: "91" }, "lat"],
+        ["non-numeric lat", { lat: "abc" }, "lat"],
+        ["lon out of bounds", { lon: "-181" }, "lon"],
+        ["radiusKm equal to 0", { radiusKm: "0" }, "radiusKm"],
+        ["radiusKm negative", { radiusKm: "-5" }, "radiusKm"],
+        ["radiusKm above max (100)", { radiusKm: "101" }, "radiusKm"],
+        ["invalid optional date", { date: "2026-02-31" }, "date"],
+        ["negative priceMax", { priceMax: "-1" }, "priceMax"],
+        ["0 seatsMin", { seatsMin: "0" }, "seatsMin"],
+        ["unknown sort", { sort: "rating" }, "sort"],
+        ["unsupported MongoDB filter", { minRating: "4" }, "minRating"],
+    ]) {
+        it(`refuses ${label}`, () => {
+            assert.deepEqual(invalidFields(validateNearbyTrips, { query: { ...NEARBY, ...change } }), [field]);
+        });
+    }
+});
+
+describe("validateListMyTrips", () => {
+    it("defaults limit to 20 and cursor to undefined", () => {
+        const req = run(validateListMyTrips, { query: {} });
+        assert.deepEqual(req.pagination, { limit: 20, cursor: undefined });
+    });
+
+    it("accepts a valid limit and hexadecimal cursor", () => {
+        const req = run(validateListMyTrips, { query: { limit: "15", cursor: "00ab12ff" } });
+        assert.deepEqual(req.pagination, { limit: 15, cursor: "00ab12ff" });
+    });
+
+    it("refuses out-of-range limit and non-hex cursor", () => {
+        assert.deepEqual(invalidFields(validateListMyTrips, { query: { limit: "51", cursor: "zzz" } }), ["limit", "cursor"]);
+    });
 });
