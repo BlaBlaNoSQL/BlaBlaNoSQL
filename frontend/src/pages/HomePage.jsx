@@ -4,6 +4,7 @@ import plusIcon from "../assets/icons/plus.svg";
 import { ApiStatus } from "../components/ApiStatus.jsx";
 import { HeroIllustration } from "../components/HeroIllustration.jsx";
 import { PageTitle } from "../components/PageTitle.jsx";
+import { SearchForm } from "../components/SearchForm.jsx";
 import styles from "./HomePage.module.css";
 
 const STEPS = [
@@ -42,6 +43,12 @@ export function HomePage() {
                     </div>
                     <HeroIllustration />
                 </div>
+                <section aria-labelledby="search-title">
+                    <h2 id="search-title" className="visually-hidden">
+                        Rechercher un trajet
+                    </h2>
+                    <SearchForm headingId="search-title" />
+                </section>
                 <ApiStatus />
             </div>
 

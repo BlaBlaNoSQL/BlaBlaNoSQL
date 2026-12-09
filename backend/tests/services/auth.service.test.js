@@ -2,6 +2,7 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
 import cassandra from "cassandra-driver";
+import { errorHandler } from "../../middlewares/errorHandler.js";
 import { createAuthService, MAX_LOGIN_ATTEMPTS } from "../../services/auth.service.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -198,6 +199,23 @@ describe("authService", () => {
             const { deps, service } = setup();
             deps.users.findById.mock.mockImplementation(async () => null);
             await assert.rejects(service.getProfile(USER_ID), (err) => err.status === 404);
+        });
+
+        it("lets the model error for a malformed sub through, so that it ends as a logged 500 and never a 404", async (t) => {
+            const logError = t.mock.method(console, "error", () => {});
+            const bug = new Error("findById expects a uuid");
+            const { deps, service } = setup();
+            deps.users.findById.mock.mockImplementation(async () => Promise.reject(bug));
+
+            const err = await service.getProfile("not-a-uuid").catch((e) => e);
+            assert.equal(err, bug);
+
+            // What the client then receives, through the only error exit of the API
+            const res = { status: mock.fn(() => res), json: mock.fn() };
+            errorHandler(err, {}, res, () => {});
+            assert.equal(res.status.mock.calls[0].arguments[0], 500);
+            assert.equal(res.json.mock.calls[0].arguments[0].error.code, "INTERNAL_ERROR");
+            assert.equal(logError.mock.calls[0].arguments[0], bug);
         });
     });
 });
