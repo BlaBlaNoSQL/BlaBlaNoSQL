@@ -51,6 +51,10 @@ const INSERT_USER_BY_EMAIL =
     "INSERT INTO users_by_email (email, user_id, password_hash, role, status) VALUES (?, ?, ?, 'passenger', 'active')";
 const DELETE_USER = "DELETE FROM users WHERE user_id = ?";
 const DELETE_USER_BY_EMAIL = "DELETE FROM users_by_email WHERE email = ?";
+/** Redis keys of the searches of this script, apart from the `search:*` keys of the API. */
+const CACHE_PREFIX = "load-search:";
+const SELECT_USER_ID = "SELECT user_id FROM users WHERE user_id = ?";
+const SELECT_TRIP_ID = "SELECT trip_id FROM trips WHERE trip_id = ?";
 const SELECT_TRIP_SEATS = "SELECT seats_total, seats_left FROM trips WHERE trip_id = ?";
 const SELECT_SEAT_ROWS = "SELECT seats, status FROM bookings_by_trip WHERE trip_id = ?";
 
@@ -77,7 +81,7 @@ const pick = (list) => list[Math.floor(Math.random() * list.length)];
  * result cached in Redis for 60 s under a key that hashes the criteria.
  */
 async function searchMongo({ from, to, date, priceMax }) {
-    const key = `search:${createHash("sha1").update(JSON.stringify({ from, to, date, priceMax })).digest("hex")}`;
+    const key = `${CACHE_PREFIX}${createHash("sha1").update(JSON.stringify({ from, to, date, priceMax })).digest("hex")}`;
     const cached = await redisClient.get(key);
     if (cached !== null) return { hit: true, trips: JSON.parse(cached) };
     const filter = {
@@ -213,7 +217,53 @@ async function runRace(options, admin) {
     return { outcomes, state, problems };
 }
 
+/**
+ * Removes what an interrupted run with more users or trips than this one left: the ids are numbered without gaps, so
+ * the sweep goes up from the first id this run does not use, one chunk at a time, and stops at the first chunk that
+ * holds nothing. A clean database costs one read per kind.
+ */
+async function sweepLeftovers({ admin, seeder, userCount, options }) {
+    const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
+    const present = async (query, ids) => {
+        const rows = await Promise.all(ids.map((id) => admin.execute(query, [id], params)));
+        return ids.filter((_, i) => rows[i].rows.length > 0);
+    };
+    let removed = 0;
+    for (let from = options.trips + 1; ; from += CHUNK) {
+        const ids = Array.from({ length: CHUNK }, (_, i) => loadTripId(from + i));
+        const found = await present(SELECT_TRIP_ID, ids);
+        if (found.length === 0) break;
+        await seeder.reset(found);
+        removed += found.length;
+    }
+    for (let from = userCount + 1; ; from += CHUNK) {
+        const found = await present(
+            SELECT_USER_ID,
+            Array.from({ length: CHUNK }, (_, i) => userId(from + i)),
+        );
+        if (found.length === 0) break;
+        const emails = found.map((id) => userEmail(Number(id.slice(-12))));
+        await inChunks(found, (id) => admin.execute(DELETE_USER, [id], params));
+        await inChunks(emails, (email) => admin.execute(DELETE_USER_BY_EMAIL, [email], params));
+        removed += found.length;
+    }
+    return removed;
+}
+
+/**
+ * Drops the cached searches of the script: they name trips this script deletes, and for 60 s a later run would find
+ * them in the cache and fail on "Trip not found". A prefix of its own keeps the real `search:*` keys out of reach.
+ */
+async function purgeSearchCache() {
+    const keys = [];
+    for await (const key of redisClient.scanIterator({ MATCH: `${CACHE_PREFIX}*`, COUNT: 500 })) keys.push(...[key].flat());
+    if (keys.length > 0) await redisClient.del(keys);
+}
+
 async function setUp({ admin, seeder, userCount, options, now }) {
+    await purgeSearchCache();
+    const swept = await sweepLeftovers({ admin, seeder, userCount, options });
+    if (swept > 0) process.stderr.write(`Removed ${swept} trip(s) or user(s) left by an interrupted run.\n`);
     const users = buildUsers(userCount, now);
     const params = { prepare: true, consistency: cassandra.types.consistencies.localQuorum };
     const failures = await inChunks(users, async (user) => {
@@ -227,6 +277,7 @@ async function setUp({ admin, seeder, userCount, options, now }) {
 }
 
 async function tearDown({ admin, seeder, options, userCount }) {
+    await purgeSearchCache();
     const tripIds = [...Array.from({ length: options.trips }, (_, i) => loadTripId(i + 1)), RACE_TRIP_ID];
     const failures = [];
     // The seeder removes the bookings of a trip, its copies and its MongoDB document; one trip at a time

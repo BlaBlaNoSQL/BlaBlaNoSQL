@@ -27,9 +27,10 @@ Les utilisateurs démarrent étalés sur un temps de réflexion, pas tous à la 
   **sans mot de passe** : aucune connexion n'est possible avec ces comptes) et 120 trajets sur 4 axes et 3 jours, entre
   des villes réservées au test (`Test-Alpha`, `Test-Bravo`…), de **5 000 places** chacun (au-delà du maximum de l'API,
   8, exprès : le scénario ne remplit jamais un trajet). Ids fixes, donc rejouable : le script retire d'abord ce qu'un
-  passage interrompu a laissé (dans la limite des `--trips` et `--steps` du passage en cours : après un arrêt brutal,
-  relancer avec les mêmes options), puis charge tout. Les recherches ne peuvent trouver que ces trajets, et le script ne
-  réserve que des trajets du test : les trajets de démo ou d'un développeur ne sont jamais remplis.
+  passage interrompu a laissé (y compris les utilisateurs et trajets en plus d'un passage précédent plus grand : leurs
+  ids sont numérotés sans trou, le script remonte jusqu'au premier vide), puis charge tout. Les recherches ne peuvent
+  trouver que ces trajets, et le script ne réserve que des trajets du test : les trajets de démo ou d'un développeur ne
+  sont jamais remplis.
 - **Course aux dernières places** : à la fin, 300 utilisateurs réservent au même instant un trajet de 5 places. Le
   script lit ensuite `trips.seats_left` (en `SERIAL`) et `bookings_by_trip` et exige : `seats_left` jamais négatif,
   jamais plus de places réservées que de places, `seats_left` + places réservées = places du trajet, aucune réservation
