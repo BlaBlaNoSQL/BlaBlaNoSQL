@@ -37,7 +37,7 @@ export function createBookingService({
         }
     }
 
-    async function takeSeatsWithRetry(trip, userId, seats) {
+    async function takeSeatsWithRetry(trip, seats) {
         let expectedSeatsLeft = trip.seatsLeft;
 
         for (let attempt = 0; attempt < MAX_SEAT_RETRIES; attempt += 1) {
@@ -47,21 +47,17 @@ export function createBookingService({
             if (result.applied) return result.seatsLeft;
 
             if (result.currentStatus === null) {
-                await safeReleaseSlot(trip.tripId, userId);
                 throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
             }
             if (result.currentStatus !== "planned") {
-                await safeReleaseSlot(trip.tripId, userId);
                 throw AppError.conflict("Trip is not open for booking", "TRIP_NOT_PLANNED");
             }
             if (result.currentSeatsLeft < seats) {
-                await safeReleaseSlot(trip.tripId, userId);
                 throw AppError.conflict("Not enough seats left", "NO_SEATS_LEFT");
             }
             expectedSeatsLeft = result.currentSeatsLeft;
         }
 
-        await safeReleaseSlot(trip.tripId, userId);
         throw AppError.conflict("Could not reserve seats due to concurrent bookings");
     }
 
@@ -123,12 +119,13 @@ export function createBookingService({
             );
             if (!claimed) throw AppError.conflict("You already have a booking for this trip", "ALREADY_BOOKED");
 
-            // Step 2: decrement seats_left with LWT (compensates step 1 on refusal)
+            // Step 2: decrement seats_left with LWT. Whatever the failure (no seat left, trip gone, database outage turned
+            // into a 503), the pending slot of step 1 is released, or the passenger could never book this trip again.
             let newSeatsLeft;
             try {
-                newSeatsLeft = await takeSeatsWithRetry(trip, userId, seats);
+                newSeatsLeft = await takeSeatsWithRetry(trip, seats);
             } catch (err) {
-                if (!(err instanceof AppError)) await safeReleaseSlot(tripId, userId);
+                await safeReleaseSlot(tripId, userId);
                 throw err;
             }
 

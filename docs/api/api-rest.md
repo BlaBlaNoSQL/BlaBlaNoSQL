@@ -100,6 +100,22 @@ Contrat détaillé (à implémenter en v0.3 ; requêtes Q6 à Q9 de [bases/reque
 | GET | /users/me/bookings | connecté | Mes réservations |
 | GET | /trips/:id/bookings | conducteur (propriétaire) | Passagers d'un trajet |
 
+Implémentées : `POST /trips/:id/bookings` (Q13) et `GET /users/me/bookings` (Q15), les deux autres restent à faire.
+Corps des requêtes et réponses :
+
+| Route | Corps envoyé / paramètres | Réponse | Erreurs |
+|---|---|---|---|
+| POST /trips/:id/bookings | Paramètre d'URL `id` (UUID du trajet) ; corps `{ seats? }` (entier ≥ 1, 1 par défaut) | 201 : `{ id, tripId, userId, seats, status: "confirmed", createdAt }` | 400 (`VALIDATION_ERROR`), 401, 403 (réserver son propre trajet), 404 `TRIP_NOT_FOUND` ou `USER_NOT_FOUND`, 409 `TRIP_NOT_PLANNED`, `NO_SEATS_LEFT`, `ALREADY_BOOKED` (déjà une réservation active) ou `CONFLICT` (réservations simultanées : réessayer), 503 |
+| GET /users/me/bookings | Query `limit` (1 à 50, 20 par défaut) et `cursor` (valeur `nextCursor` de la page précédente) | 200 : `{ items: [{ id, tripId, seats, status, createdAt, trip }], pagination: { limit, nextCursor } }`, plus récentes d'abord ; `trip` a les champs du détail d'un trajet, ou `null` si le trajet a été supprimé | 400 (`limit` ou `cursor` invalide), 401, 503 |
+
+- `POST /trips/:id/bookings` : le conducteur hérite des droits du passager, mais ne peut pas réserver son propre trajet.
+  Les champs inconnus du corps sont ignorés. Quand une étape de Q13 échoue, les étapes déjà faites sont défaites
+  (la ligne « en attente » de `bookings_by_trip` repasse à `cancelled`, les places sont rendues) avant la réponse d'erreur,
+  voir [bases/requetes.md](../bases/requetes.md). L'événement `booking.created` et les copies de `seats_left`
+  (`trips_by_route_date`, `trips_by_driver`) sont écrits ensuite : un échec à ce stade est journalisé mais ne fait pas
+  échouer la réservation, déjà confirmée.
+- `cursor` est opaque pour le front : le renvoyer tel quel. `nextCursor` vaut `null` sur la dernière page.
+
 Contrat détaillé (à implémenter en v0.3 ; requêtes Q13 à Q16 de [bases/requetes.md](../bases/requetes.md)) :
 
 | Route | Corps envoyé / paramètres | Réponse | Erreurs |
