@@ -117,5 +117,40 @@ describe("app", () => {
             const fields = (await res.json()).error.details.map((d) => d.field);
             assert.deepEqual(fields, ["from", "to", "date"]);
         });
+
+        describe("positions", () => {
+            const TRIP_ID = "11111111-1111-4111-8111-111111111111";
+            const positions = `/api/trips/${TRIP_ID}/positions`;
+
+            for (const [method, path] of [
+                ["POST", positions],
+                ["GET", positions],
+                ["GET", `${positions}/current`],
+                ["GET", `${positions}/stream`],
+            ]) {
+                it(`answers 401 without a token on ${method} ${path.replace(TRIP_ID, ":id")}`, async () => {
+                    const res = await fetch(`${baseUrl}${path}`, { method });
+                    assert.equal(res.status, 401);
+                });
+            }
+
+            it("refuses to record a position as a passenger (403), before reading the trip", async (t) => {
+                await loggedInAs(t, "passager");
+                const res = await fetch(`${baseUrl}${positions}`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", Authorization: "Bearer token" },
+                    body: JSON.stringify({ lat: 45.8, lon: 1.26 }),
+                });
+                assert.equal(res.status, 403);
+            });
+
+            it("answers 400 for a trip id that is not a UUID, before reading the trip", async (t) => {
+                await loggedInAs(t, "passager");
+                const res = await fetch(`${baseUrl}/api/trips/not-a-uuid/positions/current`, {
+                    headers: { Authorization: "Bearer token" },
+                });
+                assert.equal(res.status, 400);
+            });
+        });
     });
 });

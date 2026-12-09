@@ -149,12 +149,12 @@ Pour un appel à l'API :
 - Le JWT est transmis dans l'en-tête `Authorization: Bearer` par la couche `services/`.
 - Routes protégées selon le rôle (voir [../docs/securite/jwt.md](../docs/securite/jwt.md)).
 - Le suivi en direct lit le flux SSE `GET /trips/:id/positions/stream` avec `fetch` : `EventSource` ne peut pas
-  envoyer l'en-tête `Authorization`. C'est une proposition du pôle React, à valider par les pôles Sécurité JWT et API
-  (voir [api-rest.md](../docs/api/api-rest.md), section du flux). Le flux est découpé par `services/sse.js` ; en cas de
+  envoyer l'en-tête `Authorization`. La route de l'API passe par `authenticate` comme les autres (voir
+  [api-rest.md](../docs/api/api-rest.md) et [jwt.md](../docs/securite/jwt.md#flux-en-direct-sse)). Le flux est découpé par `services/sse.js` ; en cas de
   coupure, le front se reconnecte après le délai `retry` du serveur (1 s au moins, doublé à chaque échec de suite
   jusqu'à 60 s) et relit la position courante.
-- Limite connue : le jeton dure 15 minutes et le front ne le renouvelle pas encore. Une reconnexion du flux après ce
-  délai reçoit 401 et déconnecte la personne en plein suivi.
+- Limite connue : l'API ferme le flux à l'expiration du jeton (15 minutes), et le front ne le renouvelle pas encore.
+  La reconnexion reçoit alors 401 et déconnecte la personne en plein suivi.
 - Aucun texte venu de l'API n'est passé en chaîne à Leaflet (`bindTooltip`, `bindPopup`, `L.divIcon` l'écrivent avec
   `innerHTML`) : on lui donne un nœud dont le texte est posé par `textContent`.
 - La carte du suivi utilise [Leaflet](https://leafletjs.com) (seule dépendance ajoutée en v0.4 : légère, sans clé d'API,

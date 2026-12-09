@@ -2,7 +2,7 @@ import { positionModel } from "../models/position.model.js";
 import { AppError } from "../utils/AppError.js";
 
 /**
- * @typedef {{ lat: number, lon: number, speed: number, ts: string, progress: number }} Position
+ * @typedef {{ lat: number, lon: number, speed: number | null, ts: string, progress: number }} Position
  */
 
 /**
@@ -58,6 +58,8 @@ function parsePosition(message) {
 /** @returns {value is Position} */
 function isPosition(value) {
     if (typeof value !== "object" || value === null) return false;
-    const numbers = [value.lat, value.lon, value.speed, value.progress];
-    return numbers.every(Number.isFinite) && typeof value.ts === "string";
+    const numbers = [value.lat, value.lon, value.progress];
+    // speed is optional in POST /trips/:id/positions: null when the sender did not give it
+    const speedOk = value.speed === null || Number.isFinite(value.speed);
+    return numbers.every(Number.isFinite) && speedOk && typeof value.ts === "string";
 }

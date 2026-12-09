@@ -2,7 +2,7 @@ import { describe, it, mock, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { AppError } from "../../utils/AppError.js";
-import { withCassandra } from "../../utils/withCassandra.js";
+import { isUnknownOutcome, withCassandra } from "../../utils/withCassandra.js";
 
 const { errors, types } = cassandra;
 
@@ -44,5 +44,23 @@ describe("withCassandra", () => {
             withCassandra(() => Promise.reject(err)),
             (thrown) => thrown === err,
         );
+    });
+});
+
+describe("isUnknownOutcome", () => {
+    const { errors, types } = cassandra;
+    const codes = types.responseErrorCodes;
+
+    it("is true for a client timeout or a write timeout: the write may have been applied", () => {
+        assert.equal(isUnknownOutcome(new errors.OperationTimedOutError("Client timeout")), true);
+        assert.equal(isUnknownOutcome(new errors.ResponseError(codes.writeTimeout, "Write timeout")), true);
+    });
+
+    it("is false for a certain failure", () => {
+        assert.equal(isUnknownOutcome(new errors.ResponseError(codes.unavailableException, "Unavailable")), false);
+        assert.equal(isUnknownOutcome(new errors.ResponseError(codes.readTimeout, "Read timeout")), false);
+        assert.equal(isUnknownOutcome(new errors.NoHostAvailableError({})), false);
+        assert.equal(isUnknownOutcome(new Error("bug")), false);
+        assert.equal(isUnknownOutcome(undefined), false);
     });
 });

@@ -108,3 +108,86 @@ export function createTripEventModel(getClient) {
 }
 
 export const tripEventModel = createTripEventModel(() => redisClient);
+
+/** Consumer group that copies the events to MongoDB (docs/bases/redis.md, "Lecture"). */
+export const INDEXER_GROUP = "trip-indexer";
+
+/**
+ * Stream entries as the reader returns them: `data` is the raw JSON, or null when the entry was trimmed from the stream
+ * (MAXLEN) while it was still pending.
+ * @typedef {{ id: string, data: string | null }} StreamEntry
+ */
+
+/** Flattens an XREADGROUP reply (null on timeout) into the entries of events:trips. */
+function toEntries(reply) {
+    const stream = reply?.find((item) => item.name === EVENTS_KEY);
+    return (stream?.messages ?? []).map(({ id, message }) => ({ id, data: message?.data ?? null }));
+}
+
+/**
+ * Reading side of the stream, for the trip-indexer consumer (docs/bases/redis.md, "Lecture").
+ * XREADGROUP with BLOCK holds its connection: give it a client that nothing else uses.
+ * @param {() => ReturnType<typeof import("redis").createClient> | undefined} getClient Read at call time
+ * @param {string} consumer Name of this instance in the group; keep it across restarts to find its pending entries
+ */
+export function createTripEventReader(getClient, consumer) {
+    function client() {
+        const current = getClient();
+        if (!current) throw new Error("Redis is not connected: call connectRedis first");
+        return current;
+    }
+
+    return {
+        /**
+         * Creates the group, from the end of the stream ($), and the stream itself when missing (MKSTREAM). Events
+         * published before the group existed are not read: the reindex script covers them.
+         * @returns {Promise<boolean>} false when the group already existed
+         */
+        async ensureGroup() {
+            try {
+                await client().xGroupCreate(EVENTS_KEY, INDEXER_GROUP, "$", { MKSTREAM: true });
+                return true;
+            } catch (err) {
+                if (String(err?.message).startsWith("BUSYGROUP")) return false;
+                throw err;
+            }
+        },
+
+        /** @returns {Promise<number>} Entries delivered to the group and not acknowledged yet, all consumers together */
+        async countPending() {
+            return (await client().xPending(EVENTS_KEY, INDEXER_GROUP)).pending;
+        },
+
+        /**
+         * Entries already delivered to this consumer and not acknowledged (XREADGROUP … 0), oldest first.
+         * @param {number} count
+         * @returns {Promise<StreamEntry[]>}
+         */
+        async readPending(count) {
+            return toEntries(
+                await client().xReadGroup(INDEXER_GROUP, consumer, { key: EVENTS_KEY, id: "0" }, { COUNT: count }),
+            );
+        },
+
+        /**
+         * New entries (XREADGROUP … >), waiting up to blockMs when there are none.
+         * @param {number} count
+         * @param {number} blockMs
+         * @returns {Promise<StreamEntry[]>} Empty when nothing arrived in time
+         */
+        async readNew(count, blockMs) {
+            const options = { COUNT: count, BLOCK: blockMs };
+            return toEntries(await client().xReadGroup(INDEXER_GROUP, consumer, { key: EVENTS_KEY, id: ">" }, options));
+        },
+
+        /**
+         * Acknowledges entries: removes them from the pending list of the group.
+         * @param {string[]} ids
+         * @returns {Promise<number>} Entries acknowledged
+         */
+        async ack(ids) {
+            if (ids.length === 0) return 0;
+            return client().xAck(EVENTS_KEY, INDEXER_GROUP, ids);
+        },
+    };
+}

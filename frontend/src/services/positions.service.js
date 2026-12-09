@@ -7,12 +7,12 @@ import { readEventStream } from "./sse.js";
  * `GET /trips/:id/positions/current`, `GET /trips/:id/positions` and the live stream `GET /trips/:id/positions/stream`
  * (Server-Sent Events). This file is the only one that knows the shape of their bodies. Participants of the trip only.
  *
- * The stream is read with `fetch` rather than EventSource, which cannot send the `Authorization` header: the API only
- * has to accept the usual `Bearer` token on this route (choice of the React team, 09/12/2026).
+ * The stream is read with `fetch` rather than EventSource, which cannot send the `Authorization` header: the route
+ * takes the usual `Bearer` token (docs/securite/jwt.md, "Flux en direct"). It closes when the token expires.
+ * `GET /positions/current` answers 404 `POSITION_NOT_FOUND` when the trip has no live position (none for 10 min): any
+ * 404 other than `TRIP_NOT_FOUND` is read as "no position".
  *
- * Gaps of the contract, to settle with the API team:
- * - `GET /positions/current` answers 404 both for an unknown trip (`TRIP_NOT_FOUND`) and for a trip without any
- *   position yet: the second one is told apart by the missing `TRIP_NOT_FOUND` code. A code of its own would be safer;
+ * Gap of the contract, to settle with the API team:
  * - the contract gives coordinates only: no place name ("Angoulême, N10") nor estimated arrival time, both shown on
  *   mock-up 04. The screen shows the coordinates and the speed instead.
  */

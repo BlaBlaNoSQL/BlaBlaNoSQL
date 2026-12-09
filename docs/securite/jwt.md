@@ -64,7 +64,7 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 | `DELETE /trips/:id`                                        | conducteur, admin    | `isOwner` (sauf admin)                                                                                             |
 | `GET /users/me/trips`                                      | conducteur           |                                                                                                                    |
 | `POST /trips/:id/bookings`                                 | passager, conducteur | Pas son propre trajet ; places restantes                                                                           |
-| `DELETE /bookings/:id`                                     | Connecté             | `isOwner`                                                                                                          |
+| `DELETE /bookings/:id`                                     | Connecté             | `isOwner`, vérifié par le service (404 puis 403)                                                                   |
 | `GET /users/me/bookings`                                   | Connecté             |                                                                                                                    |
 | `GET /trips/:id/bookings`                                  | conducteur           | `isOwner` du trajet ; renvoie nom et places réservées, pas l'e-mail. Pas d'accès admin (conforme au contrat d'API) |
 | `POST /trips/:id/reviews`                                  | Connecté             | Participant au trajet, une seule fois, jamais sur soi-même                                                         |
@@ -77,6 +77,15 @@ Le rôle est choisi à l'inscription entre `passager` et `conducteur`, jamais `a
 ## Identité du simulateur
 
 _Décision :_ il n'y a pas de rôle « simulateur ». Le simulateur est une fonction du serveur lancée par le conducteur du trajet (jeton vérifié au lancement), sans compte de service privilégié. S'il tourne comme script externe, il utilise un compte conducteur de démo et passe par `POST /trips/:id/positions` avec son jeton, `isOwner` s'applique comme pour tout conducteur. Son access token expire après 15 minutes : le script se reconnecte (`POST /auth/login`) avec le compte de démo, sans refresh token.
+
+## Flux en direct (SSE)
+
+Le suivi d'un trajet (`GET /trips/:id/positions/stream`) reste ouvert longtemps, alors que `authenticate` ne contrôle le jeton qu'à l'ouverture. Deux règles s'ajoutent au contrôle des participants (`isTripParticipant`), appliquées par des middlewares sur la route :
+
+- **Fermeture à l'expiration du jeton** (`closeAtTokenExpiry`) : le flux se termine à `exp`, sans quoi un jeton révoqué, un compte banni ou une réservation annulée continuerait de recevoir des positions. Le front rouvre un flux avec un jeton rafraîchi.
+- **5 flux ouverts au plus par personne** (`limitStreams`) : 429 ensuite. Le compteur est tenu dans le processus de l'API.
+
+Le jeton part dans l'en-tête `Authorization` (lecture du flux avec `fetch`, pas `EventSource`) : jamais dans l'URL.
 
 ## Codes d'erreur
 

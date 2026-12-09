@@ -206,18 +206,16 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
   relue, ou rien si le trajet n'existe plus ([requetes.md](requetes.md), « Événements quand aucune version n'est
   écrite »). La compensation de Q13 publie un `booking.cancelled` pour une réservation qui n'a jamais eu de
   `booking.created` : un consommateur autre que `trip-indexer` (notifications, par exemple) ne doit pas y voir une
-  annulation par le passager. Ce qui reste à faire :
-  - le champ `version` dans la copie `trips_search` (validateur et [mongodb.md](mongodb.md)) : issue #18, Responsable
-    base secondaire ;
-  - la reconstruction (issue #19) recopie `version` depuis `trips`, sinon le premier événement suivant n'a rien à quoi
-    se comparer.
+  annulation par le passager. La copie `trips_search` garde la `version` de chaque trajet et l'applique ainsi
+  ([mongodb.md](mongodb.md), « Le consommateur trip-indexer »). Ce qui reste à faire : la reconstruction (issue #19)
+  recopie `version` depuis `trips`, sinon le premier événement suivant n'a rien à quoi se comparer.
 - **Ordre des avis** : `review.created` n'a pas de `version`. `ratingCount` ne fait qu'augmenter (un avis n'est jamais
   supprimé) et sert de repère : le consommateur ignore un `review.created` dont le `ratingCount` est inférieur ou égal à
   celui déjà appliqué pour ce conducteur. Cela suppose que la moyenne et le nombre d'avis soient écrits ensemble.
-- **Suppression (point ouvert)** : un `trip.updated` en retard ne doit pas recréer un trajet supprimé, donc la `version`
-  du trajet supprimé doit rester connue du consommateur. Comment la garder (collection à part avec durée de vie, ou
-  document gardé avec `status: "deleted"` et exclu des recherches), et ce qu'en fait la reconstruction : à trancher avec
-  le Responsable base secondaire, dans [mongodb.md](mongodb.md).
+- **Suppression** : un `trip.updated` en retard ne doit pas recréer un trajet supprimé, donc la `version` du trajet
+  supprimé reste connue du consommateur : sa copie est **gardée** dans `trips_search`, avec `status: "deleted"` et la
+  version de la suppression, et les recherches excluent ce statut. La reconstruction la retire, le trajet n'étant plus
+  dans `trips`. Décidé le 09/12/2026 par le Responsable base secondaire (issue #18, [mongodb.md](mongodb.md)).
 - **`occurredAt`** est l'instant de l'écriture (`Date` ou ISO 8601 complet avec fuseau, envoyé avec millisecondes). Il
   est **informatif** : il ne sert pas à ordonner, car l'horloge de l'API ne suit pas l'ordre des transactions légères.
 

@@ -78,6 +78,12 @@ describe("positionModel", () => {
             assert.deepEqual(client.hGetAll.mock.calls[0].arguments, ["{trip:42}:pos"]);
         });
 
+        it("reads back a position saved without speed as speed null", async () => {
+            const hash = { lat: "45.8336", lon: "1.2611", speed: "null", ts: position.ts, progress: "0.37" };
+            const model = createPositionModel(() => ({ hGetAll: async () => hash }));
+            assert.deepEqual(await model.findCurrent("42"), { ...position, speed: null });
+        });
+
         it("returns null once the position has expired", async () => {
             const model = createPositionModel(() => ({ hGetAll: async () => ({}) }));
             assert.equal(await model.findCurrent("42"), null);
