@@ -1,0 +1,6 @@
+dist
+package-lock.json
+# Rules and documentation are written by hand, wrapped at 120 characters
+*.md
+# Exported from the Figma mock-ups, kept as delivered
+src/assets/**/*.svg

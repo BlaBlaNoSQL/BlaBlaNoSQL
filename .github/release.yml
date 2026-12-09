@@ -1,0 +1,23 @@
+# Notes de version générées par GitHub (bouton « Generate release notes »).
+# Les PR sont rangées par pôle d'après leurs labels, posés par labeler.yml.
+# Une PR va dans la première catégorie qui correspond.
+# Feuille de route : docs/equipe/versions.md
+changelog:
+  exclude:
+    labels:
+      - release
+  categories:
+    - title: Bases de données
+      labels: [bdd]
+    - title: Sécurité JWT
+      labels: [securite]
+    - title: API
+      labels: [back]
+    - title: React
+      labels: [front]
+    - title: Documentation
+      labels: [doc]
+    - title: Outillage et CI
+      labels: [infra, dependencies]
+    - title: Autres changements
+      labels: ["*"]

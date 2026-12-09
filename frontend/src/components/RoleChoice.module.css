@@ -1,0 +1,50 @@
+.fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.legend {
+    padding: 0;
+    margin-bottom: 0.375rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.choices {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+}
+
+.choice {
+    display: flex;
+    min-height: var(--target-size);
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.875rem;
+    border: 1px solid var(--color-field-border);
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    font-size: 0.9375rem;
+    cursor: pointer;
+}
+
+.choice:has(:checked) {
+    border-color: var(--color-primary);
+    background: var(--color-primary-tint);
+}
+
+.choice:has(:focus-visible) {
+    outline: var(--focus-ring-width) solid var(--color-focus);
+    outline-offset: 0.125rem;
+}
+
+.radio {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex-shrink: 0;
+    margin: 0;
+    accent-color: var(--color-primary);
+}

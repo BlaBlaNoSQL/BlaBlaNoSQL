@@ -1,0 +1,139 @@
+# Local databases for BlaBlaNoSQL: Cassandra (source of truth), Redis (real time, cache, events),
+# MongoDB (search and statistics). See docs/architecture/analyse-bdd.md and docs/bases/securite.md.
+#
+#   cp .env.example .env      then set every password in .env (never commit .env)
+#   docker compose up -d --wait
+#   docker compose ps         every service is "healthy"; cassandra-init has "exited (0)"
+#   docker compose down       stop them, data kept; `down -v` DELETES ALL DATA (see docs/bases/securite.md)
+#
+# Security: every database requires a login, the application accounts only reach the project data, and the ports are
+# bound to 127.0.0.1 only, so the databases are never reachable from outside this computer.
+# A port already taken (another project, a TD container)? Set CASSANDRA_PORT, REDIS_PORT or MONGODB_PORT in .env and
+# update the matching connection setting (CASSANDRA_CONTACT_POINTS, REDIS_URL, MONGODB_URI).
+
+name: blablanosql
+
+services:
+  cassandra:
+    image: cassandra:5.0
+    # The official image has no setting for authentication: switch it on in cassandra.yaml, then start as usual.
+    command:
+      - sh
+      - -c
+      - >-
+        sed -i -e 's/^authenticator: .*/authenticator: PasswordAuthenticator/'
+        -e 's/^authorizer: .*/authorizer: CassandraAuthorizer/' /etc/cassandra/cassandra.yaml
+        && exec docker-entrypoint.sh cassandra -f
+    environment:
+      CASSANDRA_CLUSTER_NAME: blablanosql
+      # Must match CASSANDRA_LOCAL_DC in .env: the driver only talks to its local datacenter.
+      CASSANDRA_DC: ${CASSANDRA_LOCAL_DC:-datacenter1}
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      # Keeps Cassandra usable on a laptop (it would otherwise size its heap from the host memory).
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 256M
+      # For running the .cql scripts as admin: see README, "Les bases en local".
+      CASSANDRA_ADMIN_USER: ${CASSANDRA_ADMIN_USER:?set CASSANDRA_ADMIN_USER in .env}
+      CASSANDRA_ADMIN_PASSWORD: ${CASSANDRA_ADMIN_PASSWORD:?set CASSANDRA_ADMIN_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${CASSANDRA_PORT:-9042}:9042"
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+      # Read-only access to database/ (the .cql scripts and the setup scripts of database/docker/).
+      - ./database:/database:ro
+    healthcheck:
+      # nodetool needs no CQL login: "UN" means the node is up and serving.
+      test: ["CMD-SHELL", "nodetool status | grep -q '^UN'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+  # Creates the admin and application roles and the keyspace, then exits. Runs again, harmlessly, on every `up`.
+  cassandra-init:
+    image: cassandra:5.0
+    command: ["sh", "/database/docker/cassandra-init.sh"]
+    environment:
+      CASSANDRA_ADMIN_USER: ${CASSANDRA_ADMIN_USER:?set CASSANDRA_ADMIN_USER in .env}
+      CASSANDRA_ADMIN_PASSWORD: ${CASSANDRA_ADMIN_PASSWORD:?set CASSANDRA_ADMIN_PASSWORD in .env}
+      CASSANDRA_USER: ${CASSANDRA_USER:?set CASSANDRA_USER in .env}
+      CASSANDRA_PASSWORD: ${CASSANDRA_PASSWORD:?set CASSANDRA_PASSWORD in .env}
+      CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:?set CASSANDRA_KEYSPACE in .env}
+      CASSANDRA_LOCAL_DC: ${CASSANDRA_LOCAL_DC:-datacenter1}
+    volumes:
+      - ./database:/database:ro
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    restart: "no"
+
+  redis:
+    image: redis:8.0-alpine
+    # The default user (no password) is disabled; the application user may run every command except the dangerous
+    # ones (FLUSHALL, KEYS, CONFIG, SHUTDOWN…). No eviction: an evicted jwt:revoked key would make a revoked token valid
+    # again. Every ephemeral key has a TTL, so memory stays far below the limit; if it is ever reached, writes fail
+    # loudly instead of security keys disappearing silently.
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server --maxmemory 256mb --maxmemory-policy noeviction
+        --user default off
+        --user "$$REDIS_USER" on ">$$REDIS_PASSWORD" "~*" "&*" "+@all" "-@dangerous"
+    environment:
+      REDIS_USER: ${REDIS_USER:?set REDIS_USER in .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning --user \"$$REDIS_USER\" --pass \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mongodb:
+    # 8.2, not 8.0: current 8.0 images refuse to start on Linux kernels 6.19 to 7.0.13 (SERVER-121912),
+    # which is the kernel of recent Docker Desktop releases.
+    image: mongo:8.2
+    # Single-node replica set (change streams, same write concerns as in production). With authentication on, the
+    # members of a replica set must also authenticate to each other: a key file is generated at every start.
+    command:
+      - bash
+      - -c
+      - >-
+        head -c 756 /dev/urandom | base64 > /tmp/mongo-keyfile && chmod 400 /tmp/mongo-keyfile
+        && chown mongodb:mongodb /tmp/mongo-keyfile
+        && exec docker-entrypoint.sh mongod --replSet rs0 --bind_ip_all --keyFile /tmp/mongo-keyfile
+    environment:
+      # Root user, created on the first start only (empty volume).
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_ROOT_USER:?set MONGODB_ROOT_USER in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_ROOT_PASSWORD:?set MONGODB_ROOT_PASSWORD in .env}
+      # Application user, created on the first start by database/docker/mongo-init.js.
+      MONGODB_DB: ${MONGODB_DB:?set MONGODB_DB in .env}
+      MONGODB_USER: ${MONGODB_USER:?set MONGODB_USER in .env}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:?set MONGODB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${MONGODB_PORT:-27017}:27017"
+    volumes:
+      - mongodb-data:/data/db
+      - ./database/docker/mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
+      - ./database/docker/mongo-healthcheck.js:/blablanosql/mongo-healthcheck.js:ro
+      # Read-only access to the collection scripts (database/mongodb/), run by hand: see README.
+      - ./database/mongodb:/database/mongodb:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD"
+          --authenticationDatabase admin /blablanosql/mongo-healthcheck.js
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  cassandra-data:
+  redis-data:
+  mongodb-data:

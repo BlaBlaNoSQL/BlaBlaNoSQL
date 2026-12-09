@@ -1,0 +1,63 @@
+/*
+ * Design tokens, taken from the Figma mock-ups.
+ * Every colour of the application is defined here and nowhere else (docs/front/accessibilite.md, §1).
+ *
+ * Contrast of the text / background pairs in use (WCAG 2.2 AA asks for 4.5:1 on text):
+ *   ink on surface 14.5 · ink on background 13.4 · ink on primary-tint 11.9
+ *   text-muted on surface 6.6 · text-muted on background 6.2
+ *   primary on surface 9.1 · primary on primary-tint 7.5 · primary-strong on primary-tint 10.3
+ *   on-primary on primary 9.1
+ *   on-ink on ink 14.5 · on-ink-muted on ink 8.6
+ *   warning-text on warning-tint 6.2
+ *   danger on surface 6.3 · danger on background 5.8
+ *   ink on tab-bg 12.3 · neutral-text on tab-bg 8.7 · danger on primary-tint 5.2 · field-border on surface 3.7 · field-border on background 3.4 (3:1 asked on a field outline)
+ *   star-outline on surface 4.9 · star-outline on background 4.6 (the star fill, 1.4:1, is never alone: the outline
+ *   draws the star and the rating is always written next to it, maquettes.md §5)
+ * Check any new pair before using it. "border" (1.3:1 on surface) is decorative only:
+ * it must never be the only thing that outlines a form field.
+ */
+:root {
+    --color-ink: #242060;
+    --color-text-muted: #5b5a76;
+    --color-primary: #3c33b2;
+    --color-primary-strong: #2d267b;
+    --color-primary-tint: #e9e7f9;
+    --color-on-primary: #ffffff;
+    --color-on-ink: #ffffff;
+    --color-on-ink-muted: #c7c4ea;
+    --color-background: #f6f6fb;
+    --color-surface: #ffffff;
+    --color-border: #e4e3f0;
+    --color-tab-bg: #ecebf5;
+    --color-neutral-text: #3f3d5c;
+    --color-field-border: #8482a3;
+    --color-danger: #be123c;
+    --color-warning-tint: #fef3c7;
+    --color-warning-text: #7a5200;
+    --color-star: #fcd34d;
+    --color-star-outline: #a16207;
+    --color-focus: var(--color-primary);
+
+    --shadow-card: 0 0.5rem 1.5rem color-mix(in srgb, var(--color-ink) 8%, transparent);
+
+    --font-heading: "Space Grotesk Variable", system-ui, sans-serif;
+    --font-body: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+    --radius-control: 0.75rem;
+    --radius-card: 1rem;
+    --radius-panel: 1.25rem;
+    --radius-pill: 62.5rem;
+
+    /* 44 px: touch target of the main actions (docs/front/accessibilite.md, §7) */
+    --target-size: 2.75rem;
+    --focus-ring-width: 0.125rem;
+
+    /* Page gutter: 80 px on the 1440 px mock-up, never less than 16 px */
+    --page-gutter: clamp(1rem, 5.5vw, 5rem);
+    --page-max-width: 90rem;
+}
+
+/*
+ * Breakpoint (custom properties cannot be used in media queries): 60rem.
+ * Below it the navigation folds into a menu and the columns stack.
+ */

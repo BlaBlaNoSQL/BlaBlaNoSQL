@@ -1,0 +1,69 @@
+.route {
+    display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    gap: 1rem;
+}
+
+.time {
+    min-width: 3.25rem;
+    font-weight: 700;
+    line-height: 1.5;
+}
+
+.stops {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+/* Line between the two markers */
+.stops::before {
+    position: absolute;
+    top: 0.85em;
+    bottom: 0.85em;
+    left: 0.3125rem;
+    border-inline-start: 2px dotted var(--color-field-border);
+    content: "";
+}
+
+.stop {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+.marker {
+    position: relative;
+    width: 0.75rem;
+    height: 0.75rem;
+    flex-shrink: 0;
+    border: 2px solid var(--color-primary);
+    border-radius: var(--radius-pill);
+    background: var(--color-surface);
+}
+
+.destination {
+    background: var(--color-primary);
+}
+
+.md {
+    font-size: 0.9375rem;
+}
+
+.lg {
+    font-size: 1.0625rem;
+}
+
+.lg .time {
+    font-size: 1.25rem;
+    line-height: 1.3;
+}
+
+.lg .stops {
+    gap: 1rem;
+}

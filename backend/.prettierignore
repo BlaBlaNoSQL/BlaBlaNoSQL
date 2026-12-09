@@ -1,0 +1,5 @@
+# Written by npm
+package.json
+package-lock.json
+# Docs follow their own layout
+*.md
