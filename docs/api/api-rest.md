@@ -55,7 +55,7 @@ Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 - **`POST /auth/logout`** : révoque le jeton d'accès (`jwt:revoked:<jti>`, claim `jti` présent), supprime le refresh
   token, efface le cookie. Réponse 204.
 - **CORS et front** : `Access-Control-Allow-Credentials: true` avec une origine explicite côté API, `credentials: "include"`
-  côté front. Prévu, pas encore branché dans le code : `backend/app.js` n'envoie pas encore `credentials: true`.
+  côté front. Branché dans `backend/app.js` (`credentials: true`, origine lue dans `CORS_ORIGIN`).
 - **Simulateur** : fonction du serveur lancée par le conducteur du trajet, ou script externe qui se reconnecte avec le
   compte de démo quand son jeton d'accès (15 min) expire, sans refresh token.
 

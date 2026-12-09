@@ -63,4 +63,13 @@ describe("app", () => {
         });
         assert.equal(res.status, 204);
     });
+
+    it("allows credentials for the front origin, as fetch with credentials: include requires", async () => {
+        const res = await fetch(`${baseUrl}/api/auth/login`, {
+            method: "OPTIONS",
+            headers: { Origin: FRONT_ORIGIN, "Access-Control-Request-Method": "POST" },
+        });
+        assert.equal(res.headers.get("access-control-allow-credentials"), "true");
+        assert.equal(res.headers.get("access-control-allow-origin"), FRONT_ORIGIN);
+    });
 });
