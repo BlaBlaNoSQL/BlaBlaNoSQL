@@ -25,18 +25,24 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 ## Requêtes à couvrir
 
+La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes. Ce tableau ne garde que les
+**lectures** servies par Cassandra, avec leur table (présente ou prévue) ; les écritures (Q1, Q6, Q8, Q13, Q14, Q17,
+Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md](requetes.md).
+
 | # | Requête | Table |
 |---|---|---|
-| Q1 | Connexion par email | users_by_email |
-| Q2 | Profil par id | users |
-| Q3 | Recherche de trajets par départ, destination, date | trips_by_route_date |
-| Q4 | Détail d'un trajet | trips |
-| Q5 | Trajets d'un conducteur | trips_by_driver |
-| Q6 | Réservations d'un passager | bookings_by_user |
-| Q7 | Passagers d'un trajet | bookings_by_trip |
-| Q8 | Avis reçus par un utilisateur | reviews_by_user |
-| Q9 | Position actuelle d'un trajet | positions_by_trip (dernière ligne) |
-| Q10 | Historique des positions pour le rejeu | positions_by_trip |
+| Q2 | Connexion par email | users_by_email |
+| Q3 | Profil par id | users |
+| Q7 | Détail d'un trajet | trips |
+| Q9 | Trajets d'un conducteur | trips_by_driver |
+| Q10 | Recherche de trajets par départ, destination, date | trips_by_route_date |
+| Q15 | Réservations d'un passager | bookings_by_user |
+| Q16 | Passagers d'un trajet | bookings_by_trip |
+| Q18 | Avis reçus par un utilisateur | reviews_by_user |
+| Q19 | Note moyenne d'un utilisateur | user_rating (compteurs) |
+| Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
+| Q22 | Historique des positions pour le rejeu | positions_by_trip |
+| Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | trip_routes |
 
 ## Tables proposées
 
@@ -57,7 +63,7 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 
 Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versions suivantes.
 
-### `users` (Q2) et `users_by_email` (Q1)
+### `users` (Q3) et `users_by_email` (Q1, Q2)
 
 | Table | Colonne | Type | Rôle |
 |---|---|---|---|
@@ -81,7 +87,7 @@ Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versi
   par clé.
 - **`users_by_email` porte `password_hash`, `role` et `status`** : la connexion se fait en une seule lecture, sans relire
   `users`.
-- **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q2 n'en a pas
+- **Le mot de passe n'existe qu'à un endroit** : `password_hash` est dans `users_by_email` seulement. Q3 n'en a pas
   besoin, et une seule copie ne peut pas diverger.
 - **`status` n'existe qu'à un endroit, `users_by_email`** : `active` ou `banned`. La connexion le lit après la
   vérification du mot de passe : `banned` donne 403 ([securite/jwt.md](../securite/jwt.md)). Il est dans
