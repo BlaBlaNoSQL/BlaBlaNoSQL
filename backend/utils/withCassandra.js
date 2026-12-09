@@ -13,6 +13,17 @@ const OUTAGE_CODES = new Set([
     codes.writeTimeout,
 ]);
 
+/**
+ * A write timeout or a client timeout leaves a write in doubt: it may have been applied, and a lightweight transaction
+ * may even be committed later. Any other error is a certain failure (refused, or never sent).
+ * @param {unknown} err
+ */
+export function isUnknownOutcome(err) {
+    return (
+        err instanceof errors.OperationTimedOutError || (err instanceof errors.ResponseError && err.code === codes.writeTimeout)
+    );
+}
+
 /** @param {unknown} err */
 export function isCassandraOutage(err) {
     return (

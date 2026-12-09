@@ -208,7 +208,7 @@ En plus du model factice des trajets, `models/` contient :
 
 `services/booking.service.js` enchaîne les étapes de Q13 et Q14 (« Réserver et annuler, étape par étape » dans
 [requetes.md](../bases/requetes.md)) : nouveaux essais bornés, compensations, erreurs du contrat (`TRIP_NOT_FOUND`,
-`BOOKING_NOT_FOUND`, `ALREADY_BOOKED`, `NO_SEATS_LEFT`, 403, 503), puis `booking.created` ou `booking.cancelled`.
+`BOOKING_NOT_FOUND`, `ALREADY_BOOKED`, `NO_SEATS_LEFT`, `BOOKING_CANCELLED`, 403, 503), puis `booking.created` ou `booking.cancelled`.
 Il attend des entrées déjà validées : `book({ tripId, userId, firstName, lastName, seats })` (nom et prénom lus dans
 le profil du passager) et `cancel({ bookingId, userId })`. Les routes et le controller sont au pôle API.
 

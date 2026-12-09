@@ -1,7 +1,7 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
-import { createBookingService, MAX_BOOKING_SENDS, MAX_TRIP_TRIES } from "../../services/booking.service.js";
+import { createBookingService, MAX_GIVE_BACK_TRIES, MAX_SENDS, MAX_TRIP_TRIES } from "../../services/booking.service.js";
 import { AppError } from "../../utils/AppError.js";
 
 const TRIP = "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c";
@@ -30,7 +30,9 @@ function fakeCassandra({ seatsLeft = 3, status = "planned", version = 1 } = {}) 
         const { trip } = db;
         if (!trip) return { applied: false, current: null };
         if (trip.seatsLeft !== read.seatsLeft || trip.version !== read.version || !check(trip)) {
-            return { applied: false, current: { ...trip } };
+            // Like Cassandra: only the columns of the condition (giveBackSeats has none on status)
+            const current = { seatsLeft: trip.seatsLeft, version: trip.version };
+            return { applied: false, current: check === planned ? { ...current, status: trip.status } : current };
         }
         trip.seatsLeft = check === planned ? read.seatsLeft - seats : read.seatsLeft + seats;
         trip.version = (read.version ?? 0) + 1;
@@ -101,7 +103,7 @@ function setup(state) {
     const events = { publish: mock.fn(async () => "1-0") };
     let n = 0;
     const newId = () => `b0000000-0000-4000-8000-00000000000${++n}`;
-    const service = createBookingService({ bookings: model, events, newId, now: () => NOW });
+    const service = createBookingService({ bookings: model, events, newId, now: () => NOW, pause: async () => {} });
     return { db, model, events, service };
 }
 
@@ -205,7 +207,7 @@ describe("bookingService.book (Q13)", () => {
         });
     }
 
-    it("tries again when the trip changed, and refuses once the seats are gone", async () => {
+    it("refuses at step 2 once another booking took the last seat", async () => {
         const { db, model, service } = setup({ seatsLeft: 1 });
         // Another booking takes the seat between the check and step 2
         model.claimSeatRow.mock.mockImplementationOnce(async (claim) => {
@@ -284,12 +286,12 @@ describe("bookingService.book (Q13)", () => {
             assert.equal(model.insertBooking.mock.callCount(), 2);
         });
 
-        it(`answers 503 after ${MAX_BOOKING_SENDS} sends in doubt, without undoing (known limit)`, async () => {
+        it(`answers 503 after ${MAX_SENDS} sends in doubt, without undoing (known limit)`, async () => {
             const { db, model, events, service } = setup();
             model.insertBooking.mock.mockImplementation(async () => Promise.reject(timeout()));
 
             await assert.rejects(service.book(ask(ALICE)), { status: 503 });
-            assert.equal(model.insertBooking.mock.callCount(), MAX_BOOKING_SENDS);
+            assert.equal(model.insertBooking.mock.callCount(), MAX_SENDS);
             assert.equal(db.rows.get(`${TRIP}/${ALICE}`).status, "pending");
             assert.equal(events.publish.mock.callCount(), 0);
         });
@@ -357,9 +359,8 @@ describe("bookingService.book (Q13)", () => {
                 return booking ? { ...booking } : null;
             });
 
-            const booking = await service.book(ask(ALICE));
+            await assert.rejects(service.book(ask(ALICE)), { status: 409, code: "BOOKING_CANCELLED" });
 
-            assert.equal(booking.status, "cancelled");
             assert.equal(db.rows.get(`${TRIP}/${ALICE}`).status, "cancelled");
             assert.equal(db.trip.seatsLeft, 3);
             assert.deepEqual(
@@ -488,5 +489,201 @@ describe("bookingService.cancel (Q14)", () => {
         } finally {
             logError.mock.restore();
         }
+    });
+});
+
+describe("bookingService: cases raised in review (PR #101)", () => {
+    const outage = () => new cassandra.errors.NoHostAvailableError({});
+    const quiet = (t) => t.mock.method(console, "error", () => {});
+    const rowOf = (db, user = ALICE) => db.rows.get(`${TRIP}/${user}`);
+
+    it("step 3: undoes nothing when the read-back fails after a send in doubt", async (t) => {
+        quiet(t);
+        const { db, model, service } = setup();
+        model.insertBooking.mock.mockImplementation(async (booking) => {
+            db.bookings.set(booking.bookingId, { ...booking, status: "confirmed" });
+            throw timeout();
+        });
+        model.findBooking.mock.mockImplementation(async () => Promise.reject(timeout()));
+
+        await assert.rejects(service.book(ask(ALICE)), { status: 503 });
+        assert.equal(model.giveBackSeats.mock.callCount(), 0);
+        assert.equal(rowOf(db).status, "pending");
+        assert.equal(db.trip.seatsLeft, 2);
+    });
+
+    it("step 1: goes on when the claim in doubt was applied", async () => {
+        const { db, model, service } = setup();
+        model.claimSeatRow.mock.mockImplementationOnce(async (claim) => {
+            db.rows.set(`${claim.tripId}/${claim.userId}`, { ...claim, status: "pending" });
+            throw timeout();
+        });
+
+        assert.equal((await service.book(ask(ALICE))).status, "confirmed");
+        assert.equal(model.claimSeatRow.mock.callCount(), 1);
+        assert.equal(model.findSeatRow.mock.callCount(), 1);
+    });
+
+    it("step 1: sends the claim again when it was not applied, and answers 503 after MAX_SENDS doubts", async () => {
+        const first = setup();
+        first.model.claimSeatRow.mock.mockImplementationOnce(async () => Promise.reject(timeout()));
+        assert.equal((await first.service.book(ask(ALICE))).status, "confirmed");
+        assert.equal(first.model.claimSeatRow.mock.callCount(), 2);
+
+        const always = setup();
+        always.model.claimSeatRow.mock.mockImplementation(async () => Promise.reject(timeout()));
+        await assert.rejects(always.service.book(ask(ALICE)), { status: 503 });
+        assert.equal(always.model.claimSeatRow.mock.callCount(), MAX_SENDS);
+        assert.equal(always.model.takeSeats.mock.callCount(), 0);
+    });
+
+    it("step 1: goes on when taking back a cancelled row is in doubt but applied", async () => {
+        const { db, model, service } = setup();
+        db.rows.set(`${TRIP}/${ALICE}`, { status: "cancelled", bookingId: "b0000000-0000-4000-8000-000000000099" });
+        model.reclaimSeatRow.mock.mockImplementationOnce(async (claim) => {
+            Object.assign(db.rows.get(`${TRIP}/${ALICE}`), claim, { status: "pending" });
+            throw timeout();
+        });
+
+        assert.equal((await service.book(ask(ALICE))).status, "confirmed");
+    });
+
+    it("step 2: tries again when the trip changed and books if seats are still there", async () => {
+        const { db, model, service } = setup();
+        model.claimSeatRow.mock.mockImplementationOnce(async (claim) => {
+            db.trip.version = 7; // the driver changed the price meanwhile
+            db.rows.set(`${claim.tripId}/${claim.userId}`, { ...claim, status: "pending" });
+            return { applied: true, row: null };
+        });
+
+        assert.equal((await service.book(ask(ALICE))).status, "confirmed");
+        assert.equal(model.takeSeats.mock.callCount(), 2);
+        assert.deepEqual([db.trip.seatsLeft, db.trip.version], [2, 8]);
+    });
+
+    it("step 2: releases the row on a certain Cassandra error", async (t) => {
+        quiet(t);
+        const { db, model, service } = setup();
+        model.takeSeats.mock.mockImplementationOnce(async () => Promise.reject(outage()));
+
+        await assert.rejects(service.book(ask(ALICE)), { status: 503 });
+        assert.equal(rowOf(db).status, "cancelled");
+    });
+
+    it("step 2: keeps the first error when releasing the row fails too", async (t) => {
+        const logError = quiet(t);
+        const { model, service } = setup();
+        model.takeSeats.mock.mockImplementationOnce(async () => Promise.reject(outage()));
+        model.setSeatRowStatus.mock.mockImplementation(async () => Promise.reject(new Error("release failed")));
+
+        await assert.rejects(service.book(ask(ALICE)), { status: 503 });
+        assert.ok(logError.mock.calls.some((c) => /row left pending after step 2/.test(c.arguments[0])));
+    });
+
+    it("books the last seats exactly", async () => {
+        const { db, service } = setup({ seatsLeft: 2 });
+
+        await service.book(ask(ALICE, 2));
+        assert.equal(db.trip.seatsLeft, 0);
+    });
+
+    it("lowercases the ids, as the driver writes them", async () => {
+        const { db, events, service } = setup();
+
+        const booking = await service.book({ ...ask(ALICE.toUpperCase()), tripId: TRIP.toUpperCase() });
+        assert.equal(booking.tripId, TRIP);
+        assert.equal(booking.userId, ALICE);
+        assert.equal(published(events)[0].payload.tripId, TRIP);
+
+        await service.cancel({ bookingId: booking.id.toUpperCase(), userId: ALICE.toUpperCase() });
+        assert.equal(db.bookings.get(booking.id).status, "cancelled");
+    });
+
+    it("refuses one's own trip whatever the case of the id", async () => {
+        const { service } = setup();
+        await assert.rejects(service.book(ask(DRIVER.toUpperCase())), { status: 403 });
+    });
+
+    it("answers 409 BOOKING_CANCELLED when step 4 passed despite its error and the passenger cancelled meanwhile", async () => {
+        const { db, model, events, service } = setup();
+        model.setSeatRowStatus.mock.mockImplementationOnce(async (key) => {
+            db.rows.get(`${key.tripId}/${key.userId}`).status = "confirmed";
+            db.bookings.get(key.bookingId).status = "cancelled"; // the passenger's DELETE went through meanwhile
+            throw timeout();
+        });
+
+        await assert.rejects(service.book(ask(ALICE)), { status: 409, code: "BOOKING_CANCELLED" });
+        assert.equal(rowOf(db).status, "cancelled");
+        assert.equal(db.trip.seatsLeft, 3);
+        assert.deepEqual(
+            published(events).map((e) => e.type),
+            ["booking.cancelled"],
+        );
+    });
+
+    it("compensation: answers 503 after MAX_SENDS releases in doubt", async () => {
+        const { model, service } = setup();
+        model.setSeatRowStatus.mock.mockImplementation(async (key, from, to) => {
+            if (to === "confirmed") throw new Error("confirm refused");
+            throw timeout(); // never applied: the row stays pending
+        });
+
+        await assert.rejects(service.book(ask(ALICE)), { status: 503 });
+        assert.equal(model.findSeatRow.mock.callCount(), MAX_SENDS);
+        assert.equal(model.giveBackSeats.mock.callCount(), 0);
+    });
+
+    it("compensation: gives nothing back for a row cancelled by someone else", async () => {
+        const { db, model, service } = setup();
+        model.setSeatRowStatus.mock.mockImplementationOnce(async (key) => {
+            db.rows.get(`${key.tripId}/${key.userId}`).status = "cancelled"; // e.g. by the cleanup of pending rows
+            throw new Error("confirm refused");
+        });
+
+        await assert.rejects(service.book(ask(ALICE)), /confirm refused/);
+        assert.equal(model.giveBackSeats.mock.callCount(), 0);
+        assert.equal(db.bookings.get("b0000000-0000-4000-8000-000000000001").status, "cancelled");
+    });
+
+    it("step 4: throws when the row is no longer pending, and cancels the booking it wrote", async () => {
+        const { db, model, service } = setup();
+        model.setSeatRowStatus.mock.mockImplementationOnce(async (key) => {
+            const row = db.rows.get(`${key.tripId}/${key.userId}`);
+            Object.assign(row, { status: "pending", bookingId: "b0000000-0000-4000-8000-000000000099" });
+            return { applied: false, row: { status: "pending", bookingId: row.bookingId } };
+        });
+
+        await assert.rejects(service.book(ask(ALICE)), /is no longer pending/);
+        assert.equal(db.bookings.get("b0000000-0000-4000-8000-000000000001").status, "cancelled");
+        assert.equal(model.giveBackSeats.mock.callCount(), 0);
+    });
+
+    it(`gives seats back with ${MAX_GIVE_BACK_TRIES} tries and pauses, then logs what to restore by hand`, async (t) => {
+        const logError = quiet(t);
+        const { db, model } = setup();
+        const pause = mock.fn(async () => {});
+        const busy = createBookingService({ bookings: model, events: { publish: async () => {} }, pause });
+        const booking = await busy.book(ask(ALICE, 2));
+        model.giveBackSeats.mock.mockImplementation(async () => ({
+            applied: false,
+            current: { seatsLeft: db.trip.seatsLeft, version: 99 },
+        }));
+
+        await assert.rejects(busy.cancel({ bookingId: booking.id, userId: ALICE }), { status: 503 });
+
+        assert.equal(model.giveBackSeats.mock.callCount(), MAX_GIVE_BACK_TRIES);
+        assert.equal(pause.mock.callCount(), MAX_GIVE_BACK_TRIES);
+        const message = logError.mock.calls.map((c) => c.arguments[0]).find((m) => /restore by hand/.test(m));
+        assert.match(message, new RegExp(`booking ${booking.id}, trip ${TRIP}, 2 seat\\(s\\)`));
+    });
+
+    it("Q14 step 3 in doubt: logs that seats may be lost, and answers 503", async (t) => {
+        const logError = quiet(t);
+        const { model, service } = setup();
+        const booking = await service.book(ask(ALICE));
+        model.setSeatRowStatus.mock.mockImplementation(async () => Promise.reject(timeout()));
+
+        await assert.rejects(service.cancel({ bookingId: booking.id, userId: ALICE }), { status: 503 });
+        assert.ok(logError.mock.calls.some((c) => /row release in doubt/.test(c.arguments[0])));
     });
 });

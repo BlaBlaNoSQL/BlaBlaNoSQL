@@ -68,7 +68,11 @@ contraire.
 **Version du trajet.** `trips.version` vaut 1 à la publication (Q6) et **chaque transaction légère sur `trips`** (Q8,
 étape 2 de Q13 et sa compensation, étape 4 de Q14) écrit `version = v + 1` et ajoute `AND version = ?` (la valeur `v`
 lue) à sa condition. Refusée parce que la version a changé : relire et recommencer, comme quand `seats_left` a changé,
-**5 essais au plus**, puis 503 (toute écriture sur le trajet relance les autres). Une réservation peut donc aussi être
+**5 essais au plus**, puis 503 (toute écriture sur le trajet relance les autres). **Rendre des places** (étape 4 de Q14,
+compensation de Q13) fait **20 essais au plus**, avec une courte pause aléatoire entre deux : un refus veut seulement
+dire qu'une autre écriture est passée, et abandonner perdrait les places pour de bon (la ligne du passager est déjà
+`cancelled`) ; après le dernier, l'API journalise la réservation, le trajet et le nombre de places à rendre à la main,
+puis répond 503. Une réservation peut donc aussi être
 réessayée après une modification du trajet (prix changé, par exemple), plus seulement après une autre réservation.
 Les versions d'un trajet suivent l'ordre de ses écritures, et un événement de version `v` décrit l'état du trajet après
 l'écriture `v` : le consommateur **ignore une version strictement plus petite** que celle de sa copie et **applique une
@@ -83,7 +87,9 @@ ou `seats_left`.
 **Événements quand aucune version n'est écrite.** L'événement qui suit une transaction légère sur `trips` porte la
 version qu'elle a écrite. Quand une étape n'écrit pas `trips` (annulation rejouée, trajet supprimé entre-temps), l'API
 relit `trips` en `SERIAL` : ligne présente, l'événement porte la version et `seats_left` lus (le consommateur l'ignore
-s'il les a déjà) ; ligne absente, **pas d'événement** (`trip.deleted` a déjà retiré la copie).
+s'il les a déjà) ; ligne absente, **pas d'événement** (`trip.deleted` a déjà retiré la copie). Ligne présente mais
+`version` vide (trajet écrit avant la colonne) : pas d'événement non plus, la version d'un événement est un entier ≥ 1 ;
+la copie de ce trajet se rattrape avec le script de reconstruction (issue #19).
 
 **Q13, réserver** :
 
@@ -91,7 +97,8 @@ s'il les a déjà) ; ligne absente, **pas d'événement** (`trip.deleted` a déj
    last_name, status, …) VALUES (…, 'pending', …) IF NOT EXISTS`. Non appliquée : si la ligne existante est
    `cancelled`, la reprendre avec `UPDATE … SET status = 'pending', booking_id = ?, seats = ?, first_name = ?,
    last_name = ?, created_at = ? IF status = 'cancelled'` (nom actuel du profil, date de cette réservation) ; sinon le
-   passager a déjà réservé : 409.
+   passager a déjà réservé : 409. Délai dépassé sur l'une ou l'autre : relire la ligne en `SERIAL` ; `pending` avec notre
+   `booking_id`, continuer ; absente, renvoyer (**trois fois au plus**, puis 503) ; à un autre `booking_id` : 409.
 2. **Prendre les places** : `UPDATE trips SET seats_left = ?, version = ? IF seats_left = ? AND status = 'planned'
    AND version = ?`, avec la valeur lue moins `seats` et la version lue plus 1 ; nouvel essai si `seats_left` ou
    `version` a changé. Moins de `seats` places restantes, ou trajet qui n'est plus `planned` (annulé, en cours, terminé,
@@ -109,7 +116,8 @@ s'il les a déjà) ; ligne absente, **pas d'événement** (`trip.deleted` a déj
    l'ancienne réservation.
 4. **Confirmer** : `UPDATE bookings_by_trip SET status = 'confirmed' … IF status = 'pending' AND booking_id = ?`, puis
    relire `bookings` en `SERIAL` : si le passager a annulé entre-temps (`cancelled`), terminer son annulation (étapes 3
-   à 5 de Q14), sinon événement `booking.created`. Le nettoyage des lignes `pending` fait la même relecture après avoir
+   à 5 de Q14) et répondre 409 `BOOKING_CANCELLED` (le 201 annonce toujours une réservation `confirmed`), sinon
+   événement `booking.created`. Même relecture quand la compensation découvre que l'étape 4 est passée malgré l'erreur. Le nettoyage des lignes `pending` fait la même relecture après avoir
    confirmé une ligne.
 
 Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
@@ -157,7 +165,14 @@ arrêt, ne les rendent qu'une fois.
   réservation), puis terminer l'étape 4 ; absente ou `cancelled` (passager qui a annulé
   entre-temps), repasser la ligne en `cancelled` (`IF status = 'pending' AND booking_id = ?`) et, si c'est appliqué,
   rendre ses places.
-- API arrêtée entre les étapes 3 et 4 de Q14 : la réservation est annulée mais ses places ne sont pas rendues.
+- API arrêtée entre les étapes 3 et 4 de Q14, ou étape 4 qui épuise ses 20 essais : la réservation est annulée mais ses
+  places ne sont pas rendues. Le second cas est journalisé (réservation, trajet, places) pour une correction à la main.
+- Délai dépassé sur l'étape 3 de Q14 alors qu'elle est appliquée : 503, et au nouvel essai la ligne est déjà
+  `cancelled`, donc les places ne sont pas rendues. Une relecture `SERIAL` ne distingue pas notre transaction d'une
+  annulation simultanée (qui rendrait elle-même les places) : l'API journalise le doute. Correction possible : une
+  colonne qui dit quelle annulation a libéré la ligne.
+- Q13 : après un délai dépassé à l'étape 3, toute erreur qui suit (relecture comprise) est un doute : rien n'est
+  défait, la ligne reste `pending` comme après les trois envois.
 - Q8, deux modifications du même trajet à quelques millisecondes, ou une modification suivie d'une suppression : les
   transactions légères passent dans l'ordre, mais pas les `BATCH` des copies, qui sont des écritures simples. Les copies
   peuvent alors garder l'ancienne ville en plus de la nouvelle, ou un trajet supprimé qui mène à une 404. Accepté, comme

@@ -1,9 +1,9 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
-import { bookingModel, createBookingModel, isUnknownOutcome } from "../../models/booking.model.js";
+import { bookingModel, createBookingModel } from "../../models/booking.model.js";
 
-const { consistencies, responseErrorCodes, Uuid } = cassandra.types;
+const { consistencies, Uuid } = cassandra.types;
 
 const TRIP = "8f1c2b4e-0d6a-4c1e-9b7a-2f3d4e5a6b7c";
 const DRIVER = "d0000000-0000-4000-8000-000000000001";
@@ -105,13 +105,14 @@ describe("bookingModel", () => {
         it("reads a missing trip on seats_left, not on version", async () => {
             const { model } = setup(
                 result([{ "[applied]": false }]),
-                result([{ "[applied]": false, seats_left: 2, status: "planned", version: null }]),
+                result([{ "[applied]": false, seats_left: 2, version: null }]),
             );
 
             assert.equal((await model.giveBackSeats(TRIP, { seatsLeft: 1, version: 1 }, 1)).current, null);
+            // giveBackSeats has no condition on status: Cassandra does not send it back
             assert.deepEqual((await model.giveBackSeats(TRIP, { seatsLeft: 1, version: 1 }, 1)).current, {
                 seatsLeft: 2,
-                status: "planned",
+                status: undefined,
                 version: null,
             });
         });
@@ -258,13 +259,18 @@ describe("bookingModel", () => {
         await assert.rejects(createBookingModel(() => ({ execute })).cancelBooking(BOOKING), (err) => err === down);
     });
 
-    it("isUnknownOutcome: a client or write timeout only", () => {
-        assert.equal(isUnknownOutcome(new cassandra.errors.OperationTimedOutError("t")), true);
-        const writeTimeout = new cassandra.errors.ResponseError(responseErrorCodes.writeTimeout, "w");
-        assert.equal(isUnknownOutcome(writeTimeout), true);
-        const unavailable = new cassandra.errors.ResponseError(responseErrorCodes.unavailableException, "u");
-        assert.equal(isUnknownOutcome(unavailable), false);
-        assert.equal(isUnknownOutcome(new Error("x")), false);
+    it("refuses a number of seats that is not an integer ≥ 1 before sending anything", async () => {
+        const { execute, model } = setup();
+        const claim = { tripId: TRIP, userId: ALICE, bookingId: BOOKING, firstName: "A", lastName: "M", createdAt: NOW };
+
+        for (const seats of [0, -2, 1.5, "2", undefined]) {
+            await assert.rejects(model.takeSeats(TRIP, { seatsLeft: 3, version: 1 }, seats), /seats to be an integer/);
+            await assert.rejects(model.giveBackSeats(TRIP, { seatsLeft: 3, version: 1 }, seats), /seats/);
+            await assert.rejects(model.claimSeatRow({ ...claim, seats }), /seats/);
+            await assert.rejects(model.reclaimSeatRow({ ...claim, seats }), /seats/);
+            await assert.rejects(model.insertBooking({ ...claim, seats }), /seats/);
+        }
+        assert.equal(execute.mock.callCount(), 0);
     });
 
     it("exports a model bound to the shared client", () => {

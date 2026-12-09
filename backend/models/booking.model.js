@@ -2,7 +2,7 @@ import cassandra from "cassandra-driver";
 import { cassandraClient } from "../config/cassandra.js";
 import { isUuid } from "../utils/isUuid.js";
 
-const { consistencies, responseErrorCodes, Uuid } = cassandra.types;
+const { consistencies, Uuid } = cassandra.types;
 
 /** Plain reads and writes, and the commit of lightweight transactions (docs/bases/cassandra.md, "Cohérence"). */
 const READ = { prepare: true, consistency: consistencies.localQuorum };
@@ -48,6 +48,12 @@ function uuid(value, name) {
     return Uuid.fromString(value);
 }
 
+/** A number of seats must be an integer ≥ 1, checked by the caller: a negative one would create seats. */
+function seatCount(value) {
+    if (!Number.isInteger(value) || value < 1) throw new Error("bookingModel expects seats to be an integer ≥ 1");
+    return value;
+}
+
 const toTripSeats = (row) => ({
     driverId: row.driver_id.toString(),
     seatsLeft: row.seats_left,
@@ -74,14 +80,6 @@ const currentTrip = (row) =>
     row.seats_left === undefined || row.seats_left === null
         ? null
         : { seatsLeft: row.seats_left, status: row.status, version: row.version ?? null };
-
-/** A write timeout or a client timeout leaves a lightweight transaction in doubt: it may have been applied. */
-export function isUnknownOutcome(err) {
-    return (
-        err instanceof cassandra.errors.OperationTimedOutError ||
-        (err instanceof cassandra.errors.ResponseError && err.code === responseErrorCodes.writeTimeout)
-    );
-}
 
 /**
  * Bookings in Cassandra: one method per statement of Q13 (book) and Q14 (cancel), docs/bases/requetes.md "Réserver et
@@ -112,7 +110,7 @@ export function createBookingModel(getClient) {
          *   applied: seatsLeft and version written; refused: `current` holds the values now, or null if the trip is gone
          */
         async takeSeats(tripId, read, seats) {
-            return changeSeats(TAKE_SEATS, tripId, read, read.seatsLeft - seats);
+            return changeSeats(TAKE_SEATS, tripId, read, read.seatsLeft - seatCount(seats));
         },
 
         /**
@@ -123,7 +121,7 @@ export function createBookingModel(getClient) {
          * @returns {Promise<{ applied: boolean, seatsLeft: number, version: number, current: object | null }>} See takeSeats
          */
         async giveBackSeats(tripId, read, seats) {
-            return changeSeats(GIVE_BACK_SEATS, tripId, read, read.seatsLeft + seats);
+            return changeSeats(GIVE_BACK_SEATS, tripId, read, read.seatsLeft + seatCount(seats));
         },
 
         /**
@@ -140,7 +138,7 @@ export function createBookingModel(getClient) {
                     uuid(bookingId, "bookingId"),
                     firstName,
                     lastName,
-                    seats,
+                    seatCount(seats),
                     createdAt,
                 ],
                 LWT,
@@ -159,7 +157,7 @@ export function createBookingModel(getClient) {
                 RECLAIM_ROW,
                 [
                     uuid(bookingId, "bookingId"),
-                    seats,
+                    seatCount(seats),
                     firstName,
                     lastName,
                     createdAt,
@@ -209,7 +207,7 @@ export function createBookingModel(getClient) {
         async insertBooking({ bookingId, tripId, userId, seats, createdAt }) {
             const result = await execute(
                 INSERT_BOOKING,
-                [uuid(bookingId, "bookingId"), uuid(tripId, "tripId"), uuid(userId, "userId"), seats, createdAt],
+                [uuid(bookingId, "bookingId"), uuid(tripId, "tripId"), uuid(userId, "userId"), seatCount(seats), createdAt],
                 LWT,
             );
             return result.wasApplied();
