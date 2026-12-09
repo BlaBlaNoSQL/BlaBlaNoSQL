@@ -266,24 +266,18 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
   supprimé, voir Q8).
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
-  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` (étape 1)
-  réécrit aussi `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la
-  nouvelle réservation.
+  écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`.
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
   `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
   réservation ne peut viser sa ligne.
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
-     `UPDATE trips SET … IF origin_key = ? AND destination_key = ? AND departure_time = ?` (valeurs lues par Q7),
-     complétée par `AND seats_left = ? AND seats_total = ?` quand le nombre de places change (`seats_total` et
-     `seats_left` sont alors réécrits : le nombre de places restantes bouge de la même différence ; refus si des places
-     déjà réservées n'y tiennent plus). Les conditions sur les clés lues sont toujours présentes : deux modifications
-     simultanées qui changent la ville ou l'heure lisent la même ancienne clé, et avec `IF EXISTS` seul les copies
-     garderaient deux lignes. Sur les places, la condition porte sur les deux valeurs lues : avec `seats_left` seul,
+     `UPDATE trips SET … IF EXISTS`, ou, si `seats_total` change, `UPDATE trips SET seats_total = ?, seats_left = ?, …
+     IF seats_left = ? AND seats_total = ?` (le nombre de places restantes bouge de la même différence ; refus si des
+     places déjà réservées n'y tiennent plus). La condition porte sur les deux valeurs lues : avec `seats_left` seul,
      deux modifications concurrentes appliqueraient chacune leur différence à partir du même `seats_total`, et une place
-     réservée entre les deux ne serait plus comptée. Non appliquée parce qu'une valeur a changé : relire (Q7) et
-     recommencer ; ligne absente (le trajet n'existe plus) : 404 ; une suppression passée entre la lecture et
-     l'écriture ne peut donc pas être annulée par une modification ;
+     réservée entre les deux ne serait plus comptée. Non appliquée parce que le trajet n'existe plus : 404 ; une suppression passée entre la lecture
+     et l'écriture ne peut donc pas être annulée par une modification ;
   2. puis un `BATCH` logué pour **les copies seulement**. `departure_time` est une colonne de clustering de
      `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
      l'ancienne ligne et écrire la nouvelle dans le même `BATCH`, **pour les deux copies** (un `UPDATE` laisserait
