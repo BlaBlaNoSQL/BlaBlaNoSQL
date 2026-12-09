@@ -47,9 +47,9 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 
 | #   | Besoin                                  | Route                          | Base et structure                                                    | Accès                                                         | Cohérence      |
 | --- | --------------------------------------- | ------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
-| Q6  | Publier un trajet                       | `POST /trips`                  | Cassandra `trips` + `trips_by_route_date` + `trips_by_driver`        | `BATCH` logué, puis événement `trip.created`                  | `LOCAL_QUORUM` |
+| Q6  | Publier un trajet                       | `POST /trips`                  | Cassandra `trips` + `trips_by_route_date` + `trips_by_driver`        | `BATCH` logué (`trips.version = 1`), puis événement `trip.created` (`version` 1) | `LOCAL_QUORUM` |
 | Q7  | Détail d'un trajet                      | `GET /trips/:id`               | Cassandra `trips`                                                    | Partition `trip_id`                                           | `LOCAL_QUORUM` |
-| Q8  | Modifier ou supprimer un trajet         | `PUT`, `DELETE /trips/:id`     | Les trois tables de Q6                                               | Lecture Q7 (propriétaire, anciennes clés) ; une transaction légère sur `trips` conditionnée par les clés lues (`IF origin_key = ? AND destination_key = ? AND departure_time = ?`, plus `AND seats_left = ? AND seats_total = ?` si le nombre de places change ; refusée : relire et recommencer ; ligne absente, reconnue à `[applied] = false` avec les colonnes de condition à `null` : 404, sans nouvel essai) ; suppression conditionnée de même (`DELETE FROM trips … IF origin_key = ? AND destination_key = ? AND departure_time = ?`), pour que son `BATCH` efface bien les copies en place ; puis `BATCH` logué sur les deux copies seulement ([cassandra.md](cassandra.md), « Écritures ») ; événement `trip.updated` ou `trip.deleted` ; départ ou arrivée changé : itinéraire redemandé et `trip_routes` réécrite (Q27) | `SERIAL` + `LOCAL_QUORUM` |
+| Q8  | Modifier ou supprimer un trajet         | `PUT`, `DELETE /trips/:id`     | Les trois tables de Q6                                               | Lecture Q7 (propriétaire, anciennes clés) ; une transaction légère sur `trips` qui augmente `version` de 1, conditionnée par la version et les clés lues (`IF version = ? AND origin_key = ? AND destination_key = ? AND departure_time = ?`, plus `AND seats_left = ? AND seats_total = ?` si le nombre de places change ; refusée : relire et recommencer ; ligne absente, reconnue à `[applied] = false` avec les colonnes de condition à `null` : 404, sans nouvel essai) ; suppression conditionnée de même (`DELETE FROM trips … IF version = ? AND origin_key = ? AND destination_key = ? AND departure_time = ?`), pour que son `BATCH` efface bien les copies en place ; puis `BATCH` logué sur les deux copies seulement ([cassandra.md](cassandra.md), « Écritures ») ; événement `trip.updated` ou `trip.deleted` ; départ ou arrivée changé : itinéraire redemandé et `trip_routes` réécrite (Q27) | `SERIAL` + `LOCAL_QUORUM` |
 | Q9  | Mes trajets publiés                     | `GET /users/me/trips`          | Cassandra `trips_by_driver`                                          | Partition `driver_id`, tri `departure_time DESC`, paginé      | `LOCAL_QUORUM` |
 | Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_key, destination_key, day)` : villes normalisées, jour à l'heure de Paris ([cassandra.md](cassandra.md)) ; tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
@@ -65,6 +65,14 @@ Deux demandes identiques peuvent arriver en même temps (double clic, nouvel ess
 compter qu'une fois est donc une transaction légère ; une étape non appliquée arrête la requête, sauf mention
 contraire.
 
+**Version du trajet.** `trips.version` vaut 1 à la publication (Q6) et **chaque transaction légère sur `trips`** (Q8,
+étape 2 de Q13 et sa compensation, étape 4 de Q14) écrit `version = v + 1` et ajoute `AND version = ?` (la valeur `v`
+lue) à sa condition. Refusée parce que la version a changé : relire et recommencer, comme quand `seats_left` a changé.
+Les versions d'un trajet suivent donc l'ordre de ses écritures, et l'événement qui suit l'écriture porte `v + 1` : le
+consommateur ignore un événement dont la version n'est pas plus grande que celle de sa copie
+([redis.md](redis.md)). Un trajet écrit avant cette colonne a `version` à `null` : il est lu comme 0, et la condition
+s'écrit `IF version = null`.
+
 **Q13, réserver** :
 
 1. **Réclamer la ligne du passager** : `INSERT INTO bookings_by_trip (trip_id, user_id, booking_id, seats, first_name,
@@ -72,10 +80,10 @@ contraire.
    `cancelled`, la reprendre avec `UPDATE … SET status = 'pending', booking_id = ?, seats = ?, first_name = ?,
    last_name = ?, created_at = ? IF status = 'cancelled'` (nom actuel du profil, date de cette réservation) ; sinon le
    passager a déjà réservé : 409.
-2. **Prendre les places** : `UPDATE trips SET seats_left = ? IF seats_left = ? AND status = 'planned'`, avec la valeur
-   lue moins `seats` ; nouvel essai si `seats_left` a changé. Moins de `seats` places restantes, ou trajet qui n'est plus
-   `planned` (annulé, en cours, terminé, supprimé) : défaire l'étape 1 (`UPDATE bookings_by_trip SET status =
-   'cancelled' … IF status = 'pending'`), puis 409.
+2. **Prendre les places** : `UPDATE trips SET seats_left = ?, version = ? IF seats_left = ? AND status = 'planned'
+   AND version = ?`, avec la valeur lue moins `seats` et la version lue plus 1 ; nouvel essai si `seats_left` ou
+   `version` a changé. Moins de `seats` places restantes, ou trajet qui n'est plus `planned` (annulé, en cours, terminé,
+   supprimé) : défaire l'étape 1 (`UPDATE bookings_by_trip SET status = 'cancelled' … IF status = 'pending'`), puis 409.
 3. **Écrire la réservation** : `INSERT INTO bookings (…, status) VALUES (…, 'confirmed') IF NOT EXISTS`, une
    transaction légère comme toute écriture de `bookings.status` (Q14 la change aussi) ; elle ne peut pas entrer dans
    un `BATCH` avec `bookings_by_user`, qui est sur une autre partition. Délai dépassé : relire la ligne
@@ -99,7 +107,8 @@ Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
    défaire. Issue inconnue (délai dépassé) : relire la ligne en `SERIAL` ; `cancelled` avec notre `booking_id` veut
    dire que la transaction est passée, continuer aux étapes 2 et 3 ; `pending` : la renvoyer.
 2. Seulement si l'étape 1 de la compensation est appliquée : rendre les places comme à l'étape 4 de Q14
-   (`IF seats_left = ?` seul, **sans** condition sur `status` : le trajet a pu démarrer ou être annulé entre-temps).
+   (`IF seats_left = ? AND version = ?`, **sans** condition sur `status` : le trajet a pu démarrer ou être annulé
+   entre-temps).
 3. Si l'étape 3 était passée : `UPDATE bookings SET status = 'cancelled' … IF status = 'confirmed'`, puis
    `bookings_by_user` en `cancelled`. Puis répondre une erreur.
 
@@ -115,9 +124,10 @@ Si l'étape 3 ou 4 échoue, compenser dans le même ordre que Q14 :
    rendues), ou encore `pending` parce que Q13 n'a pas fini (ses places seront rendues par Q13, qui relit `bookings`
    après son étape 4, ou par le nettoyage des « Limites connues ») ; dans les deux cas, faire quand même l'étape 5
    (écriture simple, idempotente), qu'un arrêt de l'API a pu sauter, puis réponse 204.
-4. **Rendre les places**, seulement si l'étape 3 a été appliquée : `UPDATE trips SET seats_left = ? IF seats_left = ?`,
-   avec la valeur lue plus `seats` ; nouvel essai si la valeur a changé. Trajet supprimé entre-temps (ligne absente) :
-   étape passée **sans nouvel essai**, il n'y a plus de places à rendre.
+4. **Rendre les places**, seulement si l'étape 3 a été appliquée : `UPDATE trips SET seats_left = ?, version = ?
+   IF seats_left = ? AND version = ?`, avec la valeur lue plus `seats` et la version lue plus 1 ; nouvel essai si une
+   valeur a changé. Trajet supprimé entre-temps (ligne absente) : étape passée **sans nouvel essai**, il n'y a plus de
+   places à rendre.
 5. Mettre à jour `bookings_by_user`, puis événement `booking.cancelled`.
 
 Seule l'étape 3 décide si des places sont rendues : deux annulations simultanées, ou une annulation reprise après un

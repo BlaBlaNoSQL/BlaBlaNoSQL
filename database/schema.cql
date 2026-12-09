@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS blablanosql.trips (
   seats_total int,
   seats_left int,
   status text,
+  version int,
   pets boolean,
   smoking boolean,
   luggage text,
@@ -138,3 +139,6 @@ ALTER TABLE blablanosql.users_by_email ADD IF NOT EXISTS status text;
 -- name is not dropped here: replaying this script must never erase data (docs/bases/cassandra.md).
 ALTER TABLE blablanosql.users ADD IF NOT EXISTS first_name text;
 ALTER TABLE blablanosql.users ADD IF NOT EXISTS last_name text;
+-- version: 1 at creation, raised by 1 by every lightweight transaction on the trip (Q8, Q13, Q14).
+-- The trip events carry it so that the consumer applies them in the order of the writes (docs/bases/redis.md).
+ALTER TABLE blablanosql.trips ADD IF NOT EXISTS version int;

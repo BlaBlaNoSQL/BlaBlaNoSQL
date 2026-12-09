@@ -200,6 +200,7 @@ refusé sans `ALLOW FILTERING`).
 | trips | seats_total | int | Places proposées |
 | trips | seats_left | int | Places restantes, **modifié seulement par transaction légère** |
 | trips | status | text | `planned`, `in_progress`, `done` ou `cancelled` (valeurs proposées au pôle API) |
+| trips | version | int | 1 à la publication, augmentée de 1 par **chaque** transaction légère sur le trajet ; portée par les événements du trajet pour les appliquer dans l'ordre ([redis.md](redis.md)) |
 | trips | pets, smoking | boolean | Options du trajet |
 | trips | luggage | text | `small`, `medium` ou `large` |
 | trips | created_at | timestamp | |
@@ -228,11 +229,12 @@ refusé sans `ALLOW FILTERING`).
 #### Choix du modèle
 
 - **Places restantes : transaction légère** sur `trips.seats_left` (décision du 04/12/2026). Une réservation de `n`
-  places fait `UPDATE trips SET seats_left = ? IF seats_left = ? AND status = 'planned'` avec la valeur lue moins `n`,
-  refusée (409) si la valeur lue est inférieure à `n` ou si le trajet n'est plus `planned` (annulé, en cours, terminé),
-  et un nouvel essai si une autre réservation est passée entre-temps. Un compteur Cassandra a été écarté : il ne peut pas être conditionnel (pas de `IF seats_left >= ?`), donc deux réservations simultanées de la
-  dernière place passeraient toutes les deux. La transaction légère ne verrouille que la ligne du trajet : la
-  contention se limite aux passagers d'un même trajet.
+  places fait `UPDATE trips SET seats_left = ?, version = ? IF seats_left = ? AND status = 'planned' AND version = ?`
+  avec la valeur lue moins `n` et la version lue plus 1, refusée (409) si la valeur lue est inférieure à `n` ou si le
+  trajet n'est plus `planned` (annulé, en cours, terminé), et un nouvel essai si une autre écriture est passée
+  entre-temps. Un compteur Cassandra a été écarté : il ne peut pas être conditionnel (pas de `IF seats_left >= ?`),
+  donc deux réservations simultanées de la dernière place passeraient toutes les deux. La transaction légère ne
+  verrouille que la ligne du trajet : la contention se limite aux passagers d'un même trajet.
 - **Plusieurs places par réservation** (`seats`, 1 par défaut), mais **une seule réservation active par passager et par
   trajet** : c'est la clé `(trip_id, user_id)` de `bookings_by_trip`, réclamée par `IF NOT EXISTS` (Q13, étape 1).
 - **`bookings`, partition `booking_id`** : `DELETE /bookings/:id` ne connaît que l'identifiant ; sans cette table, il
@@ -271,6 +273,11 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   légère. Ici : `bookings.status`, `bookings_by_trip.status`, et **toute écriture sur `trips` après sa création**
   (`seats_left` et `status` entrent dans les conditions de Q13, et une écriture simple pourrait recréer un trajet
   supprimé, voir Q8).
+- **`trips.version`** : chaque transaction légère sur `trips` écrit `version = v + 1` et ajoute `AND version = ?` (la
+  valeur lue) à sa condition ; refusée parce que la version a changé : relire et recommencer. Cassandra ordonne donc les
+  versions d'un trajet comme ses écritures, et l'événement qui suit porte la nouvelle version : le consommateur
+  (`trip-indexer`) ignore un événement dont la version n'est pas plus grande que celle de sa copie
+  ([redis.md](redis.md)). Une ligne écrite avant la colonne a `version` à `null`, lue comme 0 (`IF version = null`).
 - **Q13 avec plusieurs places** : l'étape 2 retire `seats` places, avec la condition `status = 'planned'` ; l'étape 1
   écrit `seats`, `first_name` et `last_name` dans `bookings_by_trip`. La reprise d'une ligne `cancelled` réécrit aussi
   `booking_id`, `seats`, `first_name`, `last_name` et `created_at`, pour que Q16 montre le nom actuel et la date de la
@@ -286,12 +293,13 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 > modifié par transaction légère. Ne pas les remettre dans un `BATCH` : un renvoi pourrait annuler une annulation. La
 > règle de `database/AGENTS.md` reste à compléter par le responsable du pôle.
 
-- **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total`), `trips_by_route_date` et
-  `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet n'existe pas encore, aucune
-  réservation ne peut viser sa ligne.
+- **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total` et `version = 1`),
+  `trips_by_route_date` et `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet
+  n'existe pas encore, aucune réservation ne peut viser sa ligne.
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
-     `UPDATE trips SET … IF origin_key = ? AND destination_key = ? AND departure_time = ?` (valeurs lues par Q7),
+     `UPDATE trips SET …, version = ? IF version = ? AND origin_key = ? AND destination_key = ? AND
+     departure_time = ?` (valeurs lues par Q7, version lue plus 1),
      complétée par `AND seats_left = ? AND seats_total = ?` quand le nombre de places change (`seats_total` et
      `seats_left` bougent alors de la même différence ; refus si des places déjà réservées n'y tiennent plus). Les
      conditions sur les clés lues sont toujours là : deux modifications simultanées de la ville ou de l'heure lisent la
@@ -308,17 +316,18 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
      `trips_by_route_date` et de `trips_by_driver` : si l'heure de départ, une ville ou le jour changent, supprimer
      l'ancienne ligne et écrire la nouvelle dans le même `BATCH`, **pour les deux copies** (un `UPDATE` laisserait
      l'ancienne ligne, et le trajet apparaîtrait deux fois).
-- **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF origin_key = ? AND destination_key = ? AND
-  departure_time = ?` d'abord, avec les valeurs lues (une réservation qui arrive après est refusée par sa condition sur
-  `seats_left`) ; refusée parce qu'une modification est passée entre-temps : relire et recommencer, pour que le `BATCH`
-  logué qui suit efface les copies à la clé en place, et non à l'ancienne. Les réservations du trajet
-  restent pour l'historique ; leur statut est géré par l'API.
+- **Q8, supprimer** : `DELETE FROM trips WHERE trip_id = ? IF version = ? AND origin_key = ? AND destination_key = ?
+  AND departure_time = ?` d'abord, avec les valeurs lues (une réservation qui arrive après est refusée par sa condition
+  sur `seats_left`) ; l'événement `trip.deleted` porte la version lue plus 1. Refusée parce qu'une modification est
+  passée entre-temps : relire et recommencer, pour que le `BATCH` logué qui suit efface les copies à la clé en place,
+  et non à l'ancienne. Les réservations du trajet restent pour l'historique ; leur statut est géré par l'API.
 - **Q14, ordre des étapes** : `bookings_by_trip` passe de `confirmed` à `cancelled` (`IF … AND booking_id = ?`)
   **avant** que les places soient rendues, et seule cette transaction décide de les rendre : une annulation rejouée
   après un arrêt de l'API ne les rend pas deux fois.
 - **Q14 sur un trajet supprimé** : l'annulation de la réservation est appliquée, puis l'étape qui rend les places
-  (`UPDATE trips … IF seats_left = ?`) ne l'est pas, car la ligne `trips` n'existe plus (aucune valeur à lire). L'API
-  passe alors cette étape **sans nouvel essai** et termine l'annulation : il n'y a plus de places à rendre.
+  (`UPDATE trips … IF seats_left = ? AND version = ?`) ne l'est pas, car la ligne `trips` n'existe plus (aucune valeur
+  à lire). L'API passe alors cette étape **sans nouvel essai** et termine l'annulation : il n'y a plus de places à
+  rendre.
 - **Copies de `seats_left`** (`trips_by_route_date`, `trips_by_driver`) : écrites simplement après chaque transaction
   légère sur `trips`, avec la valeur qu'elle a fixée. Deux écritures simultanées (réservations de plusieurs places,
   annulations, Q8) peuvent écrire leurs copies dans le désordre : l'écart avec `trips` peut alors dépasser une place, et
