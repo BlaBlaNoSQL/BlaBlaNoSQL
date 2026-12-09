@@ -35,8 +35,8 @@ const SELECT_REVIEWS_OF_TRIP = "SELECT author_id, target_id, review_id, created_
 const DELETE_REVIEW_BY_USER = "DELETE FROM reviews_by_user WHERE target_user_id = ? AND created_at = ? AND review_id = ?";
 const DELETE_REVIEW_OF_TRIP = "DELETE FROM reviews_by_trip WHERE trip_id = ? AND author_id = ? AND target_id = ? IF EXISTS";
 
-/** Values of a demo trip for INSERT_TRIP, in TRIP_COLUMNS order, with the driver types. */
-function tripParams(trip) {
+/** Values of a demo or imported trip (text ids and price) for INSERT_TRIP_IF_ABSENT, in TRIP_COLUMNS order, with the driver types. */
+function demoTripParams(trip) {
     return TRIP_COLUMNS.map((column) => {
         if (column === "trip_id" || column === "driver_id") return Uuid.fromString(trip[column]);
         if (column === "price") return BigDecimal.fromString(trip.price);
@@ -124,7 +124,7 @@ export function createTripSeeder({ client, collection, ratingReconciler }) {
      * @returns {Promise<boolean>} true when the trip was created, false when it was already there
      */
     async function seedTrip(trip) {
-        const created = (await client.execute(INSERT_TRIP_IF_ABSENT, tripParams(trip), LWT)).wasApplied();
+        const created = (await client.execute(INSERT_TRIP_IF_ABSENT, demoTripParams(trip), LWT)).wasApplied();
         const row = await readTrip(trip.trip_id);
         if (!row) throw new Error(`trip ${trip.trip_id} not found right after its insertion`);
         const name = await driverName(row.driver_id);
