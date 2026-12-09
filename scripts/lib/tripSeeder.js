@@ -48,8 +48,8 @@ const DELETE_BY_ROUTE =
 const DELETE_BY_DRIVER = "DELETE FROM trips_by_driver WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
 const SELECT_PASSENGERS = "SELECT user_id, booking_id FROM bookings_by_trip WHERE trip_id = ?";
 const SELECT_BOOKINGS_OF_USER = "SELECT created_at, booking_id, trip_id FROM bookings_by_user WHERE user_id = ?";
-const DELETE_BOOKING = "DELETE FROM bookings WHERE booking_id = ?";
-const DELETE_LONE_BOOKING = "DELETE FROM bookings WHERE booking_id = ? IF EXISTS";
+/** bookings.status is written by lightweight transactions (Q13, Q14): its rows are deleted the same way, never in a BATCH. */
+const DELETE_BOOKING = "DELETE FROM bookings WHERE booking_id = ? IF EXISTS";
 const DELETE_BOOKING_BY_USER = "DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?";
 const DELETE_BOOKINGS_OF_TRIP = "DELETE FROM bookings_by_trip WHERE trip_id = ?";
 
@@ -175,6 +175,8 @@ export function createTripSeeder({ client, collection }) {
      * Removes every booking of a trip from the three bookings tables, older ones included: Q13 reuses the
      * bookings_by_trip row of a passenger who books again after cancelling, so the first booking is only found through
      * bookings_by_user. Its key (created_at) is read there, never assumed equal to the one of bookings_by_trip.
+     * The bookings row goes first and the bookings_by_user row second: a reset that stops in between finds the booking
+     * again through bookings_by_user when it is run again.
      * @returns {Promise<number>} Number of bookings removed
      */
     async function removeBookings(id) {
@@ -183,15 +185,11 @@ export function createTripSeeder({ client, collection }) {
         for (const passenger of passengers) {
             const ofUser = (await client.execute(SELECT_BOOKINGS_OF_USER, [passenger.user_id], QUORUM)).rows;
             for (const booking of ofUser.filter((row) => row.trip_id.equals(id))) {
-                await client.batch(
-                    [
-                        { query: DELETE_BOOKING, params: [booking.booking_id] },
-                        {
-                            query: DELETE_BOOKING_BY_USER,
-                            params: [passenger.user_id, booking.created_at, booking.booking_id],
-                        },
-                    ],
-                    { ...QUORUM, logged: true },
+                await client.execute(DELETE_BOOKING, [booking.booking_id], LWT);
+                await client.execute(
+                    DELETE_BOOKING_BY_USER,
+                    [passenger.user_id, booking.created_at, booking.booking_id],
+                    QUORUM,
                 );
                 removed.add(booking.booking_id.toString());
             }
@@ -199,7 +197,7 @@ export function createTripSeeder({ client, collection }) {
             // first, by lightweight transaction, then bookings_by_user apart (docs/bases/requetes.md). The bookings row
             // may then exist or not (Q13 stopped before step 3): IF EXISTS deletes it and says whether there was one.
             if (!removed.has(passenger.booking_id.toString())) {
-                const lone = await client.execute(DELETE_LONE_BOOKING, [passenger.booking_id], LWT);
+                const lone = await client.execute(DELETE_BOOKING, [passenger.booking_id], LWT);
                 if (lone.wasApplied()) removed.add(passenger.booking_id.toString());
             }
         }

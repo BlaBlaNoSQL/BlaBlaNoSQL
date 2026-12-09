@@ -158,6 +158,8 @@ describe("tripSeeder", () => {
     describe("reset", () => {
         const TRIP = Uuid.fromString(first.trip_id);
         const USER = Uuid.random();
+        const BOOKING_DELETE = "DELETE FROM bookings WHERE booking_id = ? IF EXISTS";
+        const BY_USER_DELETE = "DELETE FROM bookings_by_user WHERE user_id = ? AND created_at = ? AND booking_id = ?";
 
         /** Fake client and collection that write every step, in order, in one log. */
         function loggedFakes(passengers, bookingsOfUser, loneBookingFound = true) {
@@ -221,17 +223,19 @@ describe("tripSeeder", () => {
                 bookings: 2,
             });
 
-            const bookingBatches = client.batch.mock.calls
-                .map((c) => c.arguments[0])
-                .filter((statements) => statements[0].query.startsWith("DELETE FROM bookings WHERE"));
-            assert.deepEqual(
-                bookingBatches.map((statements) => [statements[0].params, statements[1].params]),
-                [
-                    [[older.booking_id], [USER, older.created_at, older.booking_id]],
-                    [[current.booking_id], [USER, current.created_at, current.booking_id]],
-                ],
-            );
-            assert.ok(!queries(client).some((q) => q.startsWith("DELETE FROM bookings WHERE")));
+            // bookings by lightweight transaction, then bookings_by_user, one booking after the other
+            const deletes = client.execute.mock.calls
+                .filter((c) => /^DELETE FROM bookings(_by_user)? WHERE/.test(c.arguments[0]))
+                .map((c) => [c.arguments[0], c.arguments[1], c.arguments[2].serialConsistency]);
+            assert.deepEqual(deletes, [
+                [BOOKING_DELETE, [older.booking_id], consistencies.serial],
+                [BY_USER_DELETE, [USER, older.created_at, older.booking_id], undefined],
+                [BOOKING_DELETE, [current.booking_id], consistencies.serial],
+                [BY_USER_DELETE, [USER, current.created_at, current.booking_id], undefined],
+            ]);
+            // never in a BATCH: bookings.status is written by lightweight transactions
+            const batched = client.batch.mock.calls.flatMap((c) => c.arguments[0].map((st) => st.query));
+            assert.ok(!batched.some((q) => q.startsWith("DELETE FROM bookings")));
         });
 
         it("deletes and counts a booking written in bookings but not yet in bookings_by_user", async () => {
@@ -242,9 +246,7 @@ describe("tripSeeder", () => {
                 removed: 1,
                 bookings: 1,
             });
-            const lone = client.execute.mock.calls.find(
-                (c) => c.arguments[0] === "DELETE FROM bookings WHERE booking_id = ? IF EXISTS",
-            );
+            const lone = client.execute.mock.calls.find((c) => c.arguments[0] === BOOKING_DELETE);
             assert.deepEqual(lone.arguments[1], [passenger.booking_id]);
             assert.equal(lone.arguments[2].serialConsistency, consistencies.serial);
         });
