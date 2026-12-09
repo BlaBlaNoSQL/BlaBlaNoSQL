@@ -1,20 +1,23 @@
-import { ApiError, request } from "./apiClient.js";
+import { request } from "./apiClient.js";
+import { USE_MOCK_TRIPS as USE_MOCK, bearer, invalid, isCount, isDate, isText, readItems } from "./responses.js";
 
 /**
  * Calls of the trip, search and booking routes, as described in docs/api/api-rest.md (detailed contract of v0.3):
  * `GET /trips/search`, `GET /trips/:id`, `POST /trips`, `GET /users/me/trips`, `POST /trips/:id/bookings`,
- * `DELETE /bookings/:id`, `GET /users/me/bookings` and `GET /trips/:id/bookings`. This file is the only one that
+ * `DELETE /bookings/:id`, `GET /users/me/bookings` and `GET /trips/:id/bookings` (v0.4: with the coordinates of the
+cities and the driver's average rating when the contract gives them). This file is the only one that
  * knows the shape of their bodies: the screens get the Trip, Booking and Passenger objects described below.
  *
  * Gaps of the contract, to settle with the API team (until then, nothing is invented here):
  * - `POST /trips` asks for `lat` and `lon` with each city, but the form only knows city names: only `{ city }` is sent;
  * - `GET /trips/:id` and the `trip` of `GET /users/me/bookings` give `driverId` without a name: the name is then
- *   unknown (`driver.name` is null) until they give `driver: { id, name }` as `GET /trips/search` does;
+ *   unknown (`driver.name` is null) until they give `driver: { id, name }` as `GET /trips/search` does; nor do they
+ *   give the driver's rating, which the trip page then reads with `GET /users/:id/rating`;
  * - pagination (`?limit=`, `?page=` or a cursor) is not settled: only the first page of each list is read;
  * - booking one's own trip answers 403 without an error code.
  *
  * With `VITE_USE_MOCK_TRIPS=true` in development (never in a production build), the bodies come from a fake service
- * (trips.mock.js) that answers like the contract, and are read by the same code as the API's.
+ * (trips.mock.js) that answers like the contract, and are read by the same code as the API's (see responses.js).
  */
 
 /**
@@ -29,8 +32,13 @@ import { ApiError, request } from "./apiClient.js";
  * @property {string} status "planned", "in_progress", "done" or "cancelled" (list still to be confirmed by the API)
  * @property {boolean} pets
  * @property {boolean} smoking
- * @property {{ id: string | null, name: string | null }} driver Null when the route does not give them
+ * @property {Point | null} origin Coordinates of the departure city, null when the route does not give them
+ * @property {Point | null} destination Coordinates of the arrival city, null when the route does not give them
+ * @property {{ id: string | null, name: string | null, rating: import("./reviews.service.js").Rating | null }} driver
+ *   Each part null when the route does not give it (only `GET /trips/search` gives the name and the rating)
  */
+
+/** @typedef {{ lat: number, lon: number }} Point WGS 84 */
 
 /** @typedef {"pending" | "confirmed" | "cancelled"} BookingStatus */
 
@@ -48,6 +56,7 @@ import { ApiError, request } from "./apiClient.js";
  * A confirmed booking of a trip, as its driver sees it.
  * @typedef {object} Passenger
  * @property {string} bookingId
+ * @property {string} userId
  * @property {string} firstName
  * @property {string} lastName
  * @property {number} seats
@@ -63,32 +72,21 @@ import { ApiError, request } from "./apiClient.js";
  * @property {"departure" | "price"} [sort]
  */
 
-// `import.meta.env.DEV` is false in a production build: the mock is then never reached, nor bundled
-const USE_MOCK = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK_TRIPS === "true";
-
 /** @returns {Promise<typeof import("./trips.mock.js")>} The fake service, imported only when asked for */
 function loadMock() {
     return import("./trips.mock.js");
 }
 
-/** @param {string} token @returns {{ Authorization: string }} */
-function bearer(token) {
-    return { Authorization: `Bearer ${token}` };
+/** @param {any} place `{ city, lat, lon }` @returns {Point | null} Null when the route does not give the coordinates */
+function toPoint(place) {
+    const { lat, lon } = place ?? {};
+    return Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
 }
-
-/** @param {unknown} value @returns {boolean} */
-const isText = (value) => typeof value === "string" && value !== "";
-
-/** @param {unknown} value @returns {boolean} */
-const isCount = (value) => Number.isInteger(value) && value >= 0;
-
-/** @param {string} what @returns {ApiError} */
-const invalid = (what) => new ApiError("INVALID_RESPONSE", `The API answered with ${what} that misses a field`);
 
 /**
  * Reads a trip, whichever route sent it: detail (`origin`, `destination`, `driverId`, `options`), search result
- * (the same with `driver: { id, name }`) or list of one's published trips (`originCity`, `destinationCity`).
- * An unexpected answer fails here rather than as a blank screen.
+ * (the same with `driver: { id, name, rating, ratingCount }`) or list of one's published trips (`originCity`,
+ * `destinationCity`). An unexpected answer fails here rather than as a blank screen.
  * @param {any} body
  * @returns {Trip}
  */
@@ -97,8 +95,8 @@ export function toTrip(body) {
     const originCity = body?.origin?.city ?? body?.originCity;
     const destinationCity = body?.destination?.city ?? body?.destinationCity;
     const valid =
-        [id, originCity, destinationCity, departureTime, status].every(isText) &&
-        !Number.isNaN(Date.parse(departureTime)) &&
+        [id, originCity, destinationCity, status].every(isText) &&
+        isDate(departureTime) &&
         typeof price === "number" &&
         isCount(seatsTotal) &&
         isCount(seatsLeft) &&
@@ -108,6 +106,8 @@ export function toTrip(body) {
         id,
         originCity,
         destinationCity,
+        origin: toPoint(body.origin),
+        destination: toPoint(body.destination),
         departureTime,
         price,
         seatsTotal,
@@ -116,9 +116,23 @@ export function toTrip(body) {
         pets: options?.pets === true,
         smoking: options?.smoking === true,
         driver: driver
-            ? { id: driver.id, name: isText(driver.name) ? driver.name : null }
-            : { id: isText(driverId) ? driverId : null, name: null },
+            ? {
+                  id: driver.id,
+                  name: isText(driver.name) ? driver.name : null,
+                  rating: toRating(driver.rating, driver.ratingCount),
+              }
+            : { id: isText(driverId) ? driverId : null, name: null, rating: null },
     };
+}
+
+/**
+ * @param {unknown} average
+ * @param {unknown} count
+ * @returns {import("./reviews.service.js").Rating | null} Null when the route does not give it
+ */
+function toRating(average, count) {
+    if (!isCount(count)) return null;
+    return { average: count > 0 && Number.isFinite(average) ? average : null, count };
 }
 
 /**
@@ -136,21 +150,11 @@ export function toBooking(body) {
  * @returns {Passenger}
  */
 function toPassenger(body) {
-    const { bookingId, firstName, lastName, seats } = body ?? {};
-    if (![bookingId, firstName].every(isText) || typeof lastName !== "string" || !isCount(seats)) {
+    const { bookingId, userId, firstName, lastName, seats } = body ?? {};
+    if (![bookingId, userId, firstName].every(isText) || typeof lastName !== "string" || !isCount(seats)) {
         throw invalid("a passenger");
     }
-    return { bookingId, firstName, lastName, seats };
-}
-
-/**
- * shortcut: first page only, as long as the pagination of the contract is not settled; read the next pages then.
- * @param {any} body
- * @returns {any[]}
- */
-function readItems(body) {
-    if (!Array.isArray(body?.items)) throw new ApiError("INVALID_RESPONSE", 'The API answered without an "items" list');
-    return body.items;
+    return { bookingId, userId, firstName, lastName, seats };
 }
 
 /**
