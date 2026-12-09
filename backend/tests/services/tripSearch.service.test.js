@@ -113,6 +113,31 @@ describe("tripSearchService.search (Q11)", () => {
         assert.equal(query.findByRoute.mock.callCount(), 3);
     });
 
+    it("keys the cache on the city sent to MongoDB, never on cityKey", async () => {
+        const { query, service } = setup({ docs: [] });
+        // cityKey would drop the Greek letters and give "paris": the empty answer must not be served for "Paris"
+        await service.search({ ...ASK, from: "Paris Αθήνα" });
+        await service.search({ ...ASK, from: "Paris" });
+        // equal for the collation, but not once lowercased: two entries, never a wrong answer
+        await service.search({ ...ASK, from: "Saint-Étienne" });
+        await service.search({ ...ASK, from: "saint etienne" });
+        assert.equal(query.findByRoute.mock.callCount(), 4);
+    });
+
+    it("refuses with 400, before any read, an unknown sort or a limit that is not an integer", async () => {
+        const { cache, query, service } = setup();
+        for (const criteria of [
+            { sort: "distance" },
+            { sort: "__proto__" },
+            { limit: Number.NaN },
+            { limit: 2.5 },
+            { limit: "20" },
+        ]) {
+            await assert.rejects(service.search({ ...ASK, ...criteria }), { status: 400, code: "VALIDATION_ERROR" });
+        }
+        assert.equal(query.findByRoute.mock.callCount() + cache.get.mock.callCount(), 0);
+    });
+
     it("trims the cities sent to MongoDB", async () => {
         const { query, service } = setup();
         await service.search({ ...ASK, from: "  Saint-Étienne ", to: "Lyon " });
@@ -161,8 +186,12 @@ describe("tripSearchService.search (Q11)", () => {
 
         assert.deepEqual(await service.search(ASK), [ITEM]);
         assert.equal(query.findByRoute.mock.callCount(), 1);
-        assert.ok(logError.mock.calls.some((call) => /read of search:[0-9a-f]{64} skipped/.test(call.arguments[0])));
-        assert.ok(logError.mock.calls.some((call) => /write of search:[0-9a-f]{64} skipped/.test(call.arguments[0])));
+        assert.ok(
+            logError.mock.calls.some((call) => /^Search cache: read of search:[0-9a-f]{64} skipped$/.test(call.arguments[0])),
+        );
+        assert.ok(
+            logError.mock.calls.some((call) => /^Search cache: write of search:[0-9a-f]{64} skipped$/.test(call.arguments[0])),
+        );
     });
 
     it("answers 503 when MongoDB is down, and caches nothing", async (t) => {
@@ -212,6 +241,28 @@ describe("tripSearchService.nearby (Q12)", () => {
         const { radiusKm, limit } = query.findNearby.mock.calls[0].arguments[0];
         assert.deepEqual([radiusKm, limit], [NEARBY_RADIUS_KM_MAX, 1]);
         assert.equal(cache.get.mock.callCount() + cache.set.mock.callCount(), 0);
+    });
+
+    it("refuses with 400, before any read, a point, a radius, a sort or a limit MongoDB would fail on", async () => {
+        const { query, service } = setup();
+        for (const [criteria, field] of [
+            [{ lat: 91 }, "lat"],
+            [{ lat: Number.NaN }, "lat"],
+            [{ lon: -181 }, "lon"],
+            [{ lon: undefined }, "lon"],
+            [{ radiusKm: 0 }, "radiusKm"],
+            [{ radiusKm: -5 }, "radiusKm"],
+            [{ radiusKm: Number.POSITIVE_INFINITY }, "radiusKm"],
+            [{ sort: "distance" }, "sort"],
+            [{ limit: Number.NaN }, "limit"],
+        ]) {
+            await assert.rejects(service.nearby({ ...POINT, ...criteria }), (err) => {
+                assert.equal(err.status, 400);
+                assert.equal(err.details[0].field, field);
+                return true;
+            });
+        }
+        assert.equal(query.findNearby.mock.callCount(), 0);
     });
 
     it("returns an empty list, and 503 when MongoDB is down", async (t) => {

@@ -32,6 +32,9 @@ const SORTS = Object.freeze({
     rating: { "driver.rating": -1, departureTime: 1, _id: 1 },
 });
 
+/** Sort names of the contract, in the order of the documentation. */
+export const SEARCH_SORTS = Object.freeze(Object.keys(SORTS));
+
 /**
  * Filter shared by Q11 and Q12, built field by field from validated values, never from an object of the request
  * (docs/bases/securite.md, §3). Only trips still open to booking: `planned`, which also leaves out `deleted` copies.

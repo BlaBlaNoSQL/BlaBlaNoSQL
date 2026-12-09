@@ -1,6 +1,7 @@
 import { searchCacheKey, searchCacheModel } from "../models/searchCache.model.js";
-import { tripSearchQueryModel } from "../models/tripSearchQuery.model.js";
-import { cityKey, parisDayAfter, parisTime } from "../utils/tripKeys.js";
+import { SEARCH_SORTS, tripSearchQueryModel } from "../models/tripSearchQuery.model.js";
+import { AppError } from "../utils/AppError.js";
+import { parisDayAfter, parisTime } from "../utils/tripKeys.js";
 import { withMongo } from "../utils/withMongo.js";
 import { withRedis } from "../utils/withRedis.js";
 
@@ -11,6 +12,31 @@ export const NEARBY_RADIUS_KM_DEFAULT = 10;
 export const NEARBY_RADIUS_KM_MAX = 50;
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+
+const invalid = (field, message) => AppError.validation(`Invalid ${field}`, [{ field, message }]);
+
+/**
+ * The values that would make MongoDB fail (500) rather than answer: refused with 400, so that a gap in the validation
+ * of the API never shows as a server error. The API still validates every parameter first.
+ */
+function checkSortAndLimit(sort, limit) {
+    if (!SEARCH_SORTS.includes(sort)) throw invalid("sort", `Must be one of: ${SEARCH_SORTS.join(", ")}`);
+    if (!Number.isInteger(limit)) throw invalid("limit", "Must be an integer");
+}
+
+function checkPoint(lat, lon, radiusKm) {
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw invalid("lat", "Must be a number from -90 to 90");
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw invalid("lon", "Must be a number from -180 to 180");
+    if (!Number.isFinite(radiusKm) || radiusKm <= 0) throw invalid("radiusKm", "Must be a number > 0");
+}
+
+/**
+ * The city as MongoDB receives it, in lowercase: the cache key of a search. Two cities equal once lowercased are equal
+ * for the collation too, so they share an entry; any other pair keeps two entries, even when the collation would find
+ * the same trips. Never cityKey: it drops letters the collation compares ("Paris Αθήνα" would share the entry of
+ * "Paris").
+ */
+const cacheCity = (city) => city.trim().toLowerCase();
 
 /** Start of a Paris day and start of the next one: departures searched in [start, end). */
 function parisDayBounds(date) {
@@ -55,12 +81,15 @@ export function createTripSearchService({
     cache = searchCacheModel,
     now = () => new Date(),
 } = {}) {
-    /** A cache that does not answer is a miss, never an error: the search goes on without it (logged). */
+    /**
+     * A cache that does not answer is a miss, never an error: the search goes on without it. withRedis has already
+     * logged the cause (`Redis: …`) before turning it into a 503; only the step skipped is logged here.
+     */
     async function readCache(key) {
         try {
             return await withRedis(() => cache.get(key));
-        } catch (err) {
-            console.error(`Search cache: read of ${key} skipped: ${err.message}`);
+        } catch {
+            console.error(`Search cache: read of ${key} skipped`);
             return null;
         }
     }
@@ -68,8 +97,8 @@ export function createTripSearchService({
     async function writeCache(key, items) {
         try {
             await withRedis(() => cache.set(key, items));
-        } catch (err) {
-            console.error(`Search cache: write of ${key} skipped: ${err.message}`);
+        } catch {
+            console.error(`Search cache: write of ${key} skipped`);
         }
     }
 
@@ -80,18 +109,20 @@ export function createTripSearchService({
          *   pets?: boolean, smoking?: boolean, luggage?: string, sort?: "departureTime" | "price" | "rating",
          *   limit?: number }} criteria `date` is "YYYY-MM-DD", Paris time
          * @returns {Promise<object[]>} Items of the contract
-         * @throws {AppError} 503 when MongoDB is down (the caller may fall back on Cassandra, Q10)
+         * @throws {AppError} 400 for an unknown sort or a limit that is not an integer; 503 when MongoDB is down (the
+         *   caller may fall back on Cassandra, Q10)
          */
         async search({ from, to, date, sort = "departureTime", limit = SEARCH_LIMIT_MAX, ...filters }) {
+            checkSortAndLimit(sort, limit);
             const bounded = clamp(limit, 1, SEARCH_LIMIT_MAX);
-            // cities by their key: "Limoges" and "limoges" give the same results (collation), so the same entry
-            const key = searchCacheKey({ ...filters, from: cityKey(from), to: cityKey(to), date, sort, limit: bounded });
+            const key = searchCacheKey({ ...filters, from: cacheCity(from), to: cacheCity(to), date, sort, limit: bounded });
             const cached = await readCache(key);
             if (cached) return cached;
 
             const range = departureRange(date, now());
+            // filters first: the values computed here always win
             const docs = await withMongo(() =>
-                query.findByRoute({ from: from.trim(), to: to.trim(), sort, limit: bounded, ...range, ...filters }),
+                query.findByRoute({ ...filters, from: from.trim(), to: to.trim(), sort, limit: bounded, ...range }),
             );
             const items = docs.map(toItem);
             await writeCache(key, items);
@@ -104,7 +135,8 @@ export function createTripSearchService({
          * @param {{ lat: number, lon: number, radiusKm?: number, date?: string, priceMax?: number, seatsMin?: number,
          *   minRating?: number, pets?: boolean, smoking?: boolean, luggage?: string,
          *   sort?: "departureTime" | "price" | "rating", limit?: number }} criteria
-         * @throws {AppError} 503 when MongoDB is down
+         * @throws {AppError} 400 for a point out of bounds, a radius that is not a number > 0, an unknown sort or a limit
+         *   that is not an integer; 503 when MongoDB is down
          */
         async nearby({
             lat,
@@ -115,15 +147,17 @@ export function createTripSearchService({
             limit = SEARCH_LIMIT_MAX,
             ...filters
         }) {
+            checkPoint(lat, lon, radiusKm);
+            checkSortAndLimit(sort, limit);
             const docs = await withMongo(() =>
                 query.findNearby({
+                    ...filters,
                     lat,
                     lon,
                     radiusKm: Math.min(radiusKm, NEARBY_RADIUS_KM_MAX),
                     sort,
                     limit: clamp(limit, 1, SEARCH_LIMIT_MAX),
                     ...departureRange(date, now()),
-                    ...filters,
                 }),
             );
             return docs.map((doc) => ({ ...toItem(doc), distanceKm: Math.round(doc.distanceMeters / 10) / 100 }));
