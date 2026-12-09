@@ -5,6 +5,7 @@ import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { authRoutes } from "./routes/auth.routes.js";
 import { bookingRoutes, userBookingRoutes } from "./routes/booking.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
+import { positionRoutes } from "./routes/position.routes.js";
 import { tripRoutes } from "./routes/trip.routes.js";
 
 export const app = express();
@@ -21,6 +22,7 @@ app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/health", healthRoutes);
 app.use("/api/trips", bookingRoutes);
+app.use("/api/trips", positionRoutes);
 app.use("/api/users", userBookingRoutes);
 app.use("/api/trips", tripRoutes);
 
