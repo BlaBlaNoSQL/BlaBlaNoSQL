@@ -1,0 +1,107 @@
+/* isolation: the layers of Leaflet stack inside the map, under what the page puts over it (live indicator) */
+.map {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: var(--radius-panel);
+    background: var(--color-tab-bg);
+    aspect-ratio: 4 / 3;
+}
+
+.leaflet {
+    width: 100%;
+    height: 100%;
+    background: var(--color-tab-bg);
+    font-family: var(--font-body);
+}
+
+/* Zoom buttons at 44 px, the size of the main actions (docs/front/accessibilite.md §7), instead of 30 px */
+.leaflet :global(.leaflet-control-zoom a) {
+    width: 44px;
+    height: 44px;
+    font-size: 1.5rem;
+    line-height: 44px;
+}
+
+/* Credit required by OpenStreetMap: the colours of Leaflet (blue on a see-through white) are below 4.5:1 on the map */
+.leaflet :global(.leaflet-control-attribution) {
+    background: rgba(255, 255, 255, 0.92);
+    color: var(--color-ink);
+}
+
+.leaflet :global(.leaflet-control-attribution a) {
+    color: var(--color-primary-strong);
+}
+
+/* The colours of the drawing are set here, over the attributes Leaflet writes on each line and circle */
+.remaining {
+    fill: none;
+    stroke: var(--color-ink);
+    stroke-dasharray: 8 10;
+    stroke-linecap: round;
+    stroke-opacity: 1;
+    stroke-width: 3;
+}
+
+.roadOutline {
+    fill: none;
+    stroke: var(--color-ink);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-opacity: 1;
+    stroke-width: 11;
+}
+
+.road {
+    fill: none;
+    stroke: var(--color-primary-tint);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-opacity: 1;
+    stroke-width: 4;
+}
+
+.departure {
+    fill: var(--color-surface);
+    fill-opacity: 1;
+    stroke: var(--color-primary);
+    stroke-opacity: 1;
+    stroke-width: 4;
+}
+
+.arrival {
+    fill: var(--color-primary);
+    fill-opacity: 1;
+    stroke: var(--color-surface);
+    stroke-opacity: 1;
+    stroke-width: 3;
+}
+
+.markerHalo {
+    fill: var(--color-primary);
+    fill-opacity: 0.22;
+    stroke: none;
+}
+
+.markerDot {
+    fill: var(--color-primary);
+    fill-opacity: 1;
+    stroke: var(--color-surface);
+    stroke-opacity: 1;
+    stroke-width: 3;
+}
+
+/* City names: a tooltip of Leaflet, always shown */
+.placeName {
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--color-field-border);
+    border-radius: var(--radius-pill);
+    box-shadow: none;
+    color: var(--color-ink);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.placeName::before {
+    display: none;
+}

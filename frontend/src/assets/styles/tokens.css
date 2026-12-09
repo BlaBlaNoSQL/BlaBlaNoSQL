@@ -11,6 +11,8 @@
  *   warning-text on warning-tint 6.2
  *   danger on surface 6.3 · danger on background 5.8
  *   ink on tab-bg 12.3 · neutral-text on tab-bg 8.7 · danger on primary-tint 5.2 · field-border on surface 3.7 · field-border on background 3.4 (3:1 asked on a field outline)
+ *   star-outline on surface 4.9 · star-outline on background 4.6 (the star fill, 1.4:1, is never alone: the outline
+ *   draws the star and the rating is always written next to it, maquettes.md §5)
  * Check any new pair before using it. "border" (1.3:1 on surface) is decorative only:
  * it must never be the only thing that outlines a form field.
  */
@@ -32,6 +34,8 @@
     --color-danger: #be123c;
     --color-warning-tint: #fef3c7;
     --color-warning-text: #7a5200;
+    --color-star: #fcd34d;
+    --color-star-outline: #a16207;
     --color-focus: var(--color-primary);
 
     --shadow-card: 0 0.5rem 1.5rem color-mix(in srgb, var(--color-ink) 8%, transparent);

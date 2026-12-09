@@ -342,14 +342,20 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   il reste jusqu'à la prochaine écriture sur ce trajet (par exemple 2 places affichées sur un trajet complet). C'est
   accepté : ces tables servent l'affichage (Q10 est lue en `LOCAL_ONE`), la réservation revérifie toujours
   `trips.seats_left` (409 si le trajet est complet), et le script de réindexation à créer peut recopier les valeurs de
-  `trips`.
+  `trips`. Après un refus, la réservation qui réessaie n'écrit pas les copies (clés lues pour une autre version, voir
+  « Copies de `seats_left` » dans [requetes.md](requetes.md)) : elles gardent la valeur de la dernière écriture qui a
+  abouti sans refus, ce qui rend l'écart systématique sur la dernière place disputée. Même traitement.
 - **Copies et Q8 rapprochées** : les transactions légères sur `trips` passent dans l'ordre, mais pas les `BATCH` des
   copies. Deux modifications à quelques millisecondes, dont au moins une change la ville ou l'heure, peuvent laisser
   l'ancienne ligne dans une copie (un `BATCH` en retard la réécrit après qu'un autre l'a supprimée) : le trajet apparaît
   alors deux fois. De même, une modification suivie d'une suppression peut laisser dans les copies un trajet supprimé,
   qui mène à une 404. Même traitement que l'écart sur `seats_left` : accepté (Q7 fait foi), corrigé par le script de
   réindexation. `trips.version` ne suffit pas : en `USING TIMESTAMP`, elle serait bien plus petite que l'horodatage
-  des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle.
+  des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle. Une copie de `seats_left` écrite en
+  retard (Q13, Q14) juste après une suppression Q8 peut aussi recréer une **ligne partielle** (`UPDATE` est un upsert :
+  seulement les clés et `seats_left`), sur laquelle la liste de Q9 ou de Q10 échouerait (500), jusqu'à la réindexation
+  qui la supprime. Fenêtre très courte ; un mapper qui ignore une ligne sans `price` réglerait l'effet (à voir avec le
+  pôle API).
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
@@ -397,14 +403,15 @@ position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)).
 | Q22 | `positionHistoryModel.findRange(tripId, from, to)` | Par jour UTC couvert : `SELECT ts, lat, lon, speed … WHERE trip_id = ? AND day = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC` | `ONE` |
 
 - **Q20, ordre** : Cassandra d'abord (`saveMany`), puis Redis (`positionModel.save`). Si Cassandra échoue, l'API
-  répond 503 et le simulateur renvoie le lot : un point déjà écrit est réécrit à l'identique (même clé), sans doublon.
+  répond 503 et le simulateur saute ce point, que le suivant remplace. Un point renvoyé serait réécrit à l'identique
+  (même clé), sans doublon.
 - **Q20, pas de `BATCH`** : les points d'un même lot peuvent tomber sur deux partitions (autour de minuit UTC), et un
   `BATCH` multi-partitions coûterait plus cher que des écritures séparées. `executeConcurrent` du driver n'est pas
   utilisé : il ne laisse choisir la cohérence que par un profil d'exécution, et le client partagé n'en a pas.
-- **Q20, taille du lot** : au plus `MAX_POSITIONS_PER_BATCH` (100) points par appel. Le contrat d'API n'envoie
-  aujourd'hui qu'un point par requête, alors que [analyse-bdd.md](../architecture/analyse-bdd.md) prévoit un envoi
-  par lots du simulateur : à trancher avec le pôle API. Si la route accepte un lot, son middleware refuse en 400 un lot
-  plus grand.
+- **Q20, taille du lot** : au plus `MAX_POSITIONS_PER_BATCH` (100) points par appel. Le contrat d'API et le
+  simulateur (`scripts/simulate-positions.js`) n'envoient qu'un point par requête, alors que
+  [analyse-bdd.md](../architecture/analyse-bdd.md) prévoit un envoi par lots : à trancher avec le pôle API. Si la route
+  accepte un lot, son middleware refuse en 400 un lot plus grand.
 - **Q22, bornes** : `from` et `to` sont **inclus**. Si le contrat les laisse vides, le service choisit les bornes :
   par exemple `from` = départ du trajet (`trips.departure_time`) et `to` = maintenant, ou `from` + 2 jours si le
   trajet est fini. `from` après `to` : le middleware répond 400 avant l'appel (le model renvoie une liste vide).

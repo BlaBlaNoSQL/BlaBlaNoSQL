@@ -1,5 +1,15 @@
+import { positionModel } from "../models/position.model.js";
+import { MAX_REPLAY_DAYS, positionHistoryModel } from "../models/positionHistory.model.js";
+import { tripModel } from "../models/trip.model.js";
+import { tripParticipantModel } from "../models/tripParticipant.model.js";
+import { AppError } from "../utils/AppError.js";
+import { withCassandra } from "../utils/withCassandra.js";
+import { withRedis } from "../utils/withRedis.js";
+
 /** Mean Earth radius, in metres. */
 const EARTH_RADIUS_M = 6_371_000;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const toRadians = (degrees) => (degrees * Math.PI) / 180;
 
@@ -83,3 +93,104 @@ function segmentAt(route, travelled) {
     while (i < route.points.length - 2 && route.cumulative[i + 1] <= travelled) i++;
     return i;
 }
+
+/**
+ * Positions of a trip (docs/api/api-rest.md, "Positions"): recording by the driver (Q20), current position (Q21),
+ * history (Q22), and who may read them. The live stream is served by positionStream.service.js.
+ * @param {{ trips?: typeof tripModel, live?: typeof positionModel, history?: typeof positionHistoryModel,
+ *   participants?: typeof tripParticipantModel, now?: () => Date }} [deps] Replaced in tests
+ */
+export function createPositionService({
+    trips = tripModel,
+    live = positionModel,
+    history = positionHistoryModel,
+    participants = tripParticipantModel,
+    now = () => new Date(),
+} = {}) {
+    async function findTrip(tripId) {
+        const trip = await withCassandra(() => trips.findById(tripId));
+        if (!trip) throw AppError.notFound("Trip not found", "TRIP_NOT_FOUND");
+        return trip;
+    }
+
+    return {
+        /**
+         * Driver of a trip, for isOwner on POST /trips/:id/positions.
+         * @param {string} tripId Already validated UUID
+         * @throws {AppError} 404 TRIP_NOT_FOUND
+         */
+        async getDriverId(tripId) {
+            return (await findTrip(tripId)).driverId;
+        },
+
+        /**
+         * Participants of a trip: its driver and its confirmed passengers (docs/securite/jwt.md).
+         * @param {string} tripId Already validated UUID
+         * @param {string} userId `sub` of the token
+         * @throws {AppError} 404 TRIP_NOT_FOUND, 403 for anyone else
+         */
+        async checkParticipant(tripId, userId) {
+            const trip = await findTrip(tripId);
+            if (trip.driverId === userId) return;
+            const status = await withCassandra(() => participants.findBookingStatus(tripId, userId));
+            if (status !== "confirmed") throw AppError.forbidden("Only the participants of the trip can follow it");
+        },
+
+        /**
+         * Q20: history in Cassandra first (the reference), then the live position in Redis, which publishes it to the
+         * followers of the stream.
+         * @param {string} tripId Already validated UUID, trip owned by the caller
+         * @param {{ lat: number, lon: number, speed?: number | null, ts?: string }} input Already validated
+         * @returns {Promise<{ lat: number, lon: number, speed: number | null, ts: string, progress: number }>}
+         */
+        async record(tripId, { lat, lon, speed = null, ts }) {
+            const trip = await findTrip(tripId);
+            const point = { lat, lon, speed, ts: new Date(ts ?? now()).toISOString() };
+            // shortcut: progress along the straight line from departure to arrival; use trip_routes (Q27, road
+            // itinerary from a routing service) once it exists
+            const route = buildRoute([
+                [trip.origin.lat, trip.origin.lon],
+                [trip.destination.lat, trip.destination.lon],
+            ]);
+            const previous = (await withRedis(() => live.findCurrent(tripId)))?.progress ?? 0;
+            const progress = computeProgress(route, [lat, lon], previous);
+            await withCassandra(() => history.saveMany(tripId, [point]));
+            await withRedis(() => live.save(tripId, { ...point, progress }));
+            return { ...point, progress };
+        },
+
+        /**
+         * Q21: latest position, from Redis.
+         * shortcut: once the Redis key has expired (10 min without a point), answers 404 instead of reading the last
+         * row of the history; the front then shows the history alone
+         * @param {string} tripId Already validated UUID
+         * @throws {AppError} 404 POSITION_NOT_FOUND when the trip has no live position
+         */
+        async getCurrent(tripId) {
+            const position = await withRedis(() => live.findCurrent(tripId));
+            if (!position) throw AppError.notFound("No position recorded for this trip", "POSITION_NOT_FOUND");
+            return position;
+        },
+
+        /**
+         * Q22: positions between `from` and `to`, oldest first. Without `to`: up to now. Without `from`: since the
+         * trip was published, within the last MAX_REPLAY_DAYS UTC days.
+         * @param {string} tripId Already validated UUID
+         * @param {{ from?: string, to?: string }} range Already validated (dates, order, length)
+         */
+        async getHistory(tripId, { from, to } = {}) {
+            const end = to ?? now().toISOString();
+            let start = from;
+            if (start === undefined) {
+                const trip = await findTrip(tripId);
+                const endDay = Math.floor(Date.parse(end) / DAY_MS) * DAY_MS;
+                start = new Date(Math.max(Date.parse(trip.createdAt), endDay - (MAX_REPLAY_DAYS - 1) * DAY_MS));
+                start = start.toISOString();
+            }
+            if (Date.parse(start) > Date.parse(end)) return [];
+            return withCassandra(() => history.findRange(tripId, start, end));
+        },
+    };
+}
+
+export const positionService = createPositionService();

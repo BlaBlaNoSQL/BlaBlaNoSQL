@@ -307,7 +307,8 @@ front.
 - **Un seul aller-retour vers Redis par position :** `HSET` + `EXPIRE` + `GEOADD` + `ZADD` + `PUBLISH` dans un
   script Lua (`EVAL`).
 - **Progression calculée une seule fois :** au moment de l'écriture (stockée dans le `HASH`), pas à chaque lecture.
-- **Envoi par lots :** le simulateur envoie plusieurs points par requête HTTP pour réduire le nombre de requêtes.
+- **Envoi par lots :** prévu pour réduire le nombre de requêtes, pas encore retenu. Le simulateur
+  (`scripts/simulate-positions.js`) envoie un point par requête, comme le contrat de `POST /trips/:id/positions`.
 
 ### Cassandra
 

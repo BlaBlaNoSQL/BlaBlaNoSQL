@@ -116,21 +116,41 @@ if (database.getCollectionInfos({ name: collectionName }).length === 0) {
     print(`Validation of ${name}.${collectionName} updated.`);
 }
 
-// createIndex does nothing when the same index already exists. An index whose name is kept but whose keys change
-// fails here: drop the old one first (docs/bases/mongodb.md).
+// Cities are compared in French, case, accents, spaces and punctuation ignored: "saint etienne" finds "Saint-Étienne".
+// Q11 queries with the same collation (CITY_COLLATION, backend/models/tripSearchQuery.model.js), or the index is not
+// used for the cities.
+const cityCollation = { locale: "fr", strength: 1, alternate: "shifted" };
+
+// createIndex does nothing when the same index already exists. An index whose name is kept but whose keys or
+// collation change would fail: it is dropped first, then created again (the search is slower meanwhile).
 const indexes = [
     { name: "origin_location_2dsphere", key: { "origin.location": "2dsphere" } },
     {
         name: "route_departure_price",
         key: { "origin.city": 1, "destination.city": 1, departureTime: 1, price: 1 },
+        collation: cityCollation,
     },
     { name: "departure_seats", key: { departureTime: 1, seatsLeft: 1 } },
     { name: "driver_id", key: { "driver.id": 1 } },
 ];
 
 const collection = database.getCollection(collectionName);
+const sameCollation = (existing, wanted) =>
+    wanted === undefined
+        ? existing === undefined
+        : existing !== undefined &&
+          Object.entries(wanted).every(([option, value]) => existing[option] === value);
 for (const index of indexes) {
-    collection.createIndex(index.key, { name: index.name });
+    const existing = collection.getIndexes().find((other) => other.name === index.name);
+    if (
+        existing &&
+        (JSON.stringify(existing.key) !== JSON.stringify(index.key) || !sameCollation(existing.collation, index.collation))
+    ) {
+        collection.dropIndex(index.name);
+        print(`Index ${index.name} dropped: its keys or collation changed.`);
+    }
+    const options = index.collation ? { name: index.name, collation: index.collation } : { name: index.name };
+    collection.createIndex(index.key, options);
 }
 
 print(`Indexes of ${name}.${collectionName}: ${collection.getIndexes().map((index) => index.name).join(", ")}.`);

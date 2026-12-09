@@ -8,6 +8,7 @@
     "seed:trips": "node --env-file-if-exists=../.env seed-trips.js",
     "reindex:mongo": "node --env-file-if-exists=../.env reindex-mongo.js",
     "load:positions": "node --env-file-if-exists=../.env load-positions.js",
+    "simulate:positions": "node --env-file-if-exists=../.env simulate-positions.js",
     "test": "node --test",
     "lint": "eslint .",
     "format": "prettier --write .",

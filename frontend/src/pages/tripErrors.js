@@ -6,8 +6,10 @@ const NETWORK_MESSAGES = {
     TIMEOUT: "Le service met trop de temps à répondre. Réessayez dans un instant.",
 };
 
-/** Error codes of the trip and booking routes (proposal, see trips.service.js). */
+/** Error codes of the trip, booking and review routes (docs/api/api-rest.md). */
 const CODE_MESSAGES = {
+    ALREADY_REVIEWED: "Vous avez déjà évalué cette personne pour ce trajet.",
+    USER_NOT_FOUND: "Ce compte n'existe plus.",
     OWN_TRIP: "Vous ne pouvez pas réserver votre propre trajet.",
     TRIP_NOT_FOUND: "Ce trajet n'existe pas ou a été supprimé.",
     BOOKING_NOT_FOUND: "Cette réservation n'existe plus. Rechargez la page.",
