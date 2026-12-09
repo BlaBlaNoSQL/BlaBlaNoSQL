@@ -31,13 +31,14 @@ implémenter.
 | POST | /auth/logout | connecté | Déconnexion : révoque le jeton |
 | GET | /auth/me | connecté | Profil de l'utilisateur courant |
 
-Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à faire). Corps des requêtes et réponses :
+Implémentées : `register`, `login`, `me` et `logout` (`refresh` reste à faire). Corps des requêtes et réponses :
 
 | Route | Corps envoyé | Réponse | Erreurs |
 |---|---|---|---|
 | POST /auth/register | `{ firstName, lastName, email, password, role }` | 201 : le profil (comme `/auth/me`) | 400 (champ invalide, détail par champ dans `error.details`), 409 `EMAIL_TAKEN` |
 | POST /auth/login | `{ email, password }` | 200 : `{ accessToken }` | 400, 401 (même réponse pour un e-mail inconnu et un mauvais mot de passe), 403 (compte banni, bon mot de passe), 429, 503 |
 | GET /auth/me | — (en-tête `Authorization: Bearer <accessToken>`) | 200 : `{ id, firstName, lastName, email, role }` | 401, 404 `USER_NOT_FOUND` (compte supprimé), 503 |
+| POST /auth/logout | — (en-tête `Authorization: Bearer <accessToken>`) | 204, sans corps | 401 (jeton absent, invalide ou déjà révoqué), 503 |
 
 - Validation : e-mail au format `a@b.c` (254 caractères au plus, enregistré en minuscules sans espaces autour), mot de
   passe de 8 caractères à 72 octets (limite de bcrypt), `firstName` et `lastName` de 1 à 50 caractères, `role` égal à
@@ -46,7 +47,8 @@ Implémentées : `register`, `login` et `me` (`refresh` et `logout` restent à f
   stockés dans les colonnes `first_name` et `last_name` de la table `users` (PR #71).
 - 429 (login) : plus de 10 tentatives en 15 minutes depuis la même adresse IP, connexions réussies comprises, ou pour
   le même e-mail (compteur remis à zéro après une connexion réussie). 503 : Redis ne répond pas en 500 ms.
-- Le login ne pose pas encore de cookie de refresh : il arrivera avec `POST /auth/refresh`.
+- Le login ne pose pas encore de cookie de refresh : il arrivera avec `POST /auth/refresh`. D'ici là, `logout`
+  révoque seulement le jeton d'accès (`jwt:revoked:<jti>`) ; la suppression du refresh et du cookie viendra avec lui.
 
 Décisions du 2 décembre (détail dans [securite/jwt.md](../securite/jwt.md)) :
 
