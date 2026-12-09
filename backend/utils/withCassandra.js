@@ -35,6 +35,6 @@ export async function withCassandra(operation) {
     } catch (err) {
         if (!isCassandraOutage(err)) throw err;
         console.error(`Cassandra: ${err.message}`);
-        throw new AppError(503, "SERVICE_UNAVAILABLE", "Service temporarily unavailable");
+        throw AppError.serviceUnavailable();
     }
 }

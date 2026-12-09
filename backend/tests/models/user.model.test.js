@@ -114,6 +114,27 @@ describe("userModel", () => {
 
             assert.equal(await createUserModel(() => client).findById(USER_ID), null);
         });
+
+        it("accepts an uppercase uuid", async () => {
+            const client = fakeClient(result());
+
+            await createUserModel(() => client).findById(USER_ID.toUpperCase());
+            assert.equal(calls(client)[0][1][0].toString(), USER_ID);
+        });
+
+        for (const badId of ["not-a-uuid", "", `${USER_ID}0`, "d0000000-0000-4000-8000-00000000000z", undefined, 42]) {
+            it(`throws an untyped error without reading Cassandra for the id ${JSON.stringify(badId)}`, async () => {
+                const client = fakeClient();
+
+                await assert.rejects(createUserModel(() => client).findById(badId), (err) => {
+                    // Untyped on purpose: errorHandler logs it and answers a generic 500, never a 404
+                    assert.ok(!(err instanceof AppError));
+                    assert.equal(err.message, "findById expects a uuid");
+                    return true;
+                });
+                assert.equal(client.execute.mock.callCount(), 0);
+            });
+        }
     });
 
     describe("createUser", () => {
@@ -165,7 +186,12 @@ describe("userModel", () => {
         it("stops before users_by_email when the users row already exists", async () => {
             const client = fakeClient(result({ applied: false }));
 
-            await assert.rejects(createUserModel(() => client).createUser(NEW_USER), /already exists/);
+            await assert.rejects(createUserModel(() => client).createUser(NEW_USER), (err) => {
+                // Untyped on purpose: errorHandler logs it and answers a generic 500
+                assert.ok(!(err instanceof AppError));
+                assert.match(err.message, /already exists/);
+                return true;
+            });
             assert.equal(client.execute.mock.callCount(), 1);
         });
 

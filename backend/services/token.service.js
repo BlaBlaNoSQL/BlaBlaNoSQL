@@ -7,6 +7,9 @@ import { withRedis } from "../utils/withRedis.js";
 
 const ALGORITHM = "HS256";
 
+/** Roles of docs/securite/jwt.md: a token carrying any other role is refused. */
+export const VALID_ROLES = ["passager", "conducteur", "admin"];
+
 /** JWT_SECRET, read at call time; refused under 32 characters (docs/securite/jwt.md). */
 function secret() {
     const value = requireEnv("JWT_SECRET");
@@ -37,7 +40,7 @@ export function createTokenService({ revocation = tokenRevocationModel } = {}) {
          * Checks signature, algorithm, expiry and revocation.
          * @param {string} token
          * @returns {Promise<{ sub: string, role: string, jti: string, exp: number }>}
-         * @throws {AppError} 401 for a bad, expired or revoked token, 503 when Redis does not answer
+         * @throws {AppError} 401 for a bad, expired or revoked token or an unknown role, 503 when Redis does not answer
          */
         async verify(token) {
             let claims;
@@ -47,7 +50,7 @@ export function createTokenService({ revocation = tokenRevocationModel } = {}) {
                 if (err instanceof jwt.JsonWebTokenError) throw AppError.unauthorized("Invalid or expired token");
                 throw err;
             }
-            if (typeof claims.sub !== "string" || typeof claims.jti !== "string" || typeof claims.role !== "string") {
+            if (typeof claims.sub !== "string" || typeof claims.jti !== "string" || !VALID_ROLES.includes(claims.role)) {
                 throw AppError.unauthorized("Invalid or expired token");
             }
             if (await withRedis(() => revocation.isRevoked(claims))) {
