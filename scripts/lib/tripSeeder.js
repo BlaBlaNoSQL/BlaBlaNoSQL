@@ -1,4 +1,6 @@
 import cassandra from "cassandra-driver";
+// Q6 statements of the API (issue #94): the loader publishes a trip with the same columns and copies as POST /trips
+import { copyStatements, INSERT_TRIP_IF_ABSENT, TRIP_COLUMNS } from "../../backend/models/tripStatements.js";
 import { parisDay } from "../../backend/utils/tripKeys.js";
 import { runPool } from "./runPool.js";
 
@@ -12,36 +14,8 @@ const LWT = { ...QUORUM, serialConsistency: consistencies.serial };
 const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
 
 /** Columns of trips the scripts read: every one toSearchDocument uses is here (scripts/lib/mongoReindexer.js reads them too). */
-export const TRIP_COLUMNS = [
-    "trip_id",
-    "driver_id",
-    "origin_city",
-    "origin_key",
-    "origin_lat",
-    "origin_lon",
-    "destination_city",
-    "destination_key",
-    "destination_lat",
-    "destination_lon",
-    "departure_time",
-    "price",
-    "seats_total",
-    "seats_left",
-    "status",
-    "version",
-    "pets",
-    "smoking",
-    "luggage",
-    "created_at",
-];
-const INSERT_TRIP = `INSERT INTO trips (${TRIP_COLUMNS.join(", ")}) VALUES (${TRIP_COLUMNS.map(() => "?").join(", ")}) IF NOT EXISTS`;
+export { TRIP_COLUMNS };
 const SELECT_TRIP = `SELECT ${TRIP_COLUMNS.join(", ")} FROM trips WHERE trip_id = ?`;
-const INSERT_BY_ROUTE =
-    "INSERT INTO trips_by_route_date (origin_key, destination_key, day, departure_time, trip_id, origin_city, " +
-    "destination_city, driver_id, price, seats_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-const INSERT_BY_DRIVER =
-    "INSERT INTO trips_by_driver (driver_id, departure_time, trip_id, origin_city, destination_city, price, seats_total, " +
-    "seats_left, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
 const SELECT_DRIVER = "SELECT first_name FROM users WHERE user_id = ?";
 
 const DELETE_TRIP = "DELETE FROM trips WHERE trip_id = ? IF EXISTS";
@@ -140,40 +114,7 @@ export function createTripSeeder({ client, collection, ratingReconciler }) {
 
     /** Copies of trips_by_route_date and trips_by_driver, written from the trips row: one logged BATCH (Q6). */
     async function writeCopies(row) {
-        await client.batch(
-            [
-                {
-                    query: INSERT_BY_ROUTE,
-                    params: [
-                        row.origin_key,
-                        row.destination_key,
-                        dayOf(row),
-                        row.departure_time,
-                        row.trip_id,
-                        row.origin_city,
-                        row.destination_city,
-                        row.driver_id,
-                        row.price,
-                        row.seats_left,
-                    ],
-                },
-                {
-                    query: INSERT_BY_DRIVER,
-                    params: [
-                        row.driver_id,
-                        row.departure_time,
-                        row.trip_id,
-                        row.origin_city,
-                        row.destination_city,
-                        row.price,
-                        row.seats_total,
-                        row.seats_left,
-                        row.status,
-                    ],
-                },
-            ],
-            { ...QUORUM, logged: true },
-        );
+        await client.batch(copyStatements(row, dayOf(row)), { ...QUORUM, logged: true });
     }
 
     /**
@@ -183,7 +124,7 @@ export function createTripSeeder({ client, collection, ratingReconciler }) {
      * @returns {Promise<boolean>} true when the trip was created, false when it was already there
      */
     async function seedTrip(trip) {
-        const created = (await client.execute(INSERT_TRIP, tripParams(trip), LWT)).wasApplied();
+        const created = (await client.execute(INSERT_TRIP_IF_ABSENT, tripParams(trip), LWT)).wasApplied();
         const row = await readTrip(trip.trip_id);
         if (!row) throw new Error(`trip ${trip.trip_id} not found right after its insertion`);
         const name = await driverName(row.driver_id);
