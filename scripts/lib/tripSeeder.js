@@ -267,7 +267,8 @@ export function createTripSeeder({ client, collection, ratingReconciler }) {
     async function removeTrip(tripIdText) {
         const id = Uuid.fromString(tripIdText);
         const row = await readTrip(tripIdText);
-        // Reviews first: Q17 checks the participation in bookings_by_trip, which still holds it until removeBookings
+        // Reviews before bookings: neither step needs the other. A reset assumes a base without traffic: a review
+        // posted while it runs (Q17 still finds the participation in bookings_by_trip) would survive it, and be counted.
         const { reviews, ratings } = await removeReviews(id);
         const bookings = await removeBookings(id);
         if (row) {

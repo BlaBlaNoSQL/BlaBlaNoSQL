@@ -45,15 +45,15 @@ async function main(argv) {
         if (argv.includes("--reset")) {
             const { removed, bookings, reviews, ratings } = await seeder.reset(DEMO_TRIP_IDS);
             console.info(`Demo trips removed: ${removed}, with ${bookings} booking(s) and ${reviews} review(s).`);
-            if (ratings > 0) {
-                console.info(
-                    `Ratings recomputed: ${ratings}. Copy the drivers' rating to MongoDB: npm run reindex:mongo -- --yes`,
-                );
-            }
+            console.info(`Ratings recomputed: ${ratings}.`);
         }
         const { created, existing } = await seeder.seed(buildDemoTrips(new Date()));
         console.info(`Demo trips: ${created} created, ${existing} already there (kept as they are).`);
         console.info("Copies written: trips_by_route_date, trips_by_driver and MongoDB trips_search.");
+        if (argv.includes("--reset")) {
+            // The reloaded documents carry an empty driver rating, and the recomputed ones are not copied to MongoDB
+            console.info("Copy the drivers' rating to MongoDB: npm run reindex:mongo -- --yes");
+        }
     } finally {
         await Promise.allSettled([client.shutdown(), mongo.close()]);
     }

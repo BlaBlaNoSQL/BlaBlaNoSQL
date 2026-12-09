@@ -310,7 +310,8 @@ describe("tripSeeder", () => {
             author_id: author,
             target_id: target,
             review_id: Uuid.random(),
-            created_at: new Date(`2026-12-12T10:0${minute}:00Z`),
+            // In the past: a real reconciliation with a quietMs above 0 would skip a review dated in the future
+            created_at: new Date(`2026-11-12T10:0${minute}:00Z`),
         });
         // Two passengers rate the driver, the driver rates one of them
         const REVIEWS = [review(PASSENGER_A, DRIVER, 1), review(PASSENGER_B, DRIVER, 2), review(DRIVER, PASSENGER_A, 3)];

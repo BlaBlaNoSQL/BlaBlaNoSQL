@@ -709,9 +709,13 @@ le recalcul est sauté et le `--reset` s'arrête : il suffit de le relancer.
 - Les avis partent avant les réservations, et `reviews_by_trip` en dernier parmi eux : c'est la seule table qui donne
   les personnes notées d'un trajet. Un `--reset` interrompu avant l'étape 5 retrouve donc les avis et refait le
   recalcul, qui donne le même résultat.
-- **Note du conducteur dans MongoDB** : `trips_search.driver.rating` de ses autres trajets n'est pas recopiée par
-  `--reset` (aucun événement `review.created` n'est publié). La commande l'indique quand une note a été recalculée :
-  `npm run reindex:mongo -- --yes` la recopie.
+- **Note du conducteur dans MongoDB** : le rechargement réécrit les documents des trajets de démo avec une note vide
+  (`driver.rating` à `null`), même pour un conducteur qui a des avis sur d'autres trajets, et `--reset` ne recopie pas
+  la note recalculée dans ses autres trajets (aucun événement `review.created` n'est publié). La commande rappelle donc
+  après chaque `--reset` de lancer `npm run reindex:mongo -- --yes`, qui recopie la note depuis `user_rating`.
+- **Base sans trafic** : un avis posté pendant le `--reset` (Q17 trouve encore la participation dans
+  `bookings_by_trip`) lui survivrait et resterait compté. Le `--reset` est réservé aux bases de développement et de
+  recette, sans utilisateur.
 - **Table pas encore nettoyée** : les positions (Q20 à Q22, clés Redis `{trip:<id>}:pos`) devront être ajoutées au
   `--reset`, sinon un trajet rechargé garderait les positions de l'essai précédent.
 
