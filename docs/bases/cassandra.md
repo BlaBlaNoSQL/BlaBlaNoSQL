@@ -86,7 +86,8 @@ met à jour la copie MongoDB. Les autres :
 | user_rating | Q17, Q19 | user_id | role (rôle de la personne notée) | rating_sum, rating_count (compteurs) |
 | positions_by_trip | Q20 à Q22 | (trip_id, day), day en UTC | ts ASC | lat, lon, speed |
 
-Toutes les tables sont sans TTL : rien ne s'efface seul (historique des positions conservé, avis jamais supprimés).
+Toutes les tables sont sans TTL : rien ne s'efface seul (historique des positions conservé, avis supprimés seulement
+par `seed:trips --reset` sur les trajets de démo).
 Compaction : `LeveledCompactionStrategy` pour les tables lues par clé et souvent réécrites (`users`,
 `users_by_email`, `trips`, `bookings`), `TimeWindowCompactionStrategy` par jour pour `positions_by_trip`
 (données datées, jamais modifiées), la stratégie par défaut ailleurs.
@@ -767,7 +768,8 @@ par le niveau de cohérence : on paie la cohérence (une majorité de réplicas)
   retard ne trompe personne. Ces lectures et écritures demandent un seul réplica (`ONE`, `LOCAL_ONE`) et restent
   servies même si d'autres réplicas sont en panne.
 - **Règle `R + W > N`** : une lecture en `LOCAL_QUORUM` après une écriture en `LOCAL_QUORUM` (2 réplicas sur 3, dans le
-  même datacenter) voit toujours cette écriture. C'est le niveau par défaut de l'API.
+  même datacenter) voit toujours cette écriture. C'est le niveau le plus
+  utilisé par les models, passé requête par requête (le client n'en fixe pas par défaut).
 - **Copies dans les autres bases** : MongoDB (`trips_search`) et Redis ne reçoivent que des copies reconstructibles,
   mises à jour après l'écriture dans Cassandra, par les événements du Stream `events:trips` (Q13, Q14, Q17) ou, pour
   un trajet publié (Q6, qui ne publie pas encore d'événement), par la reconstruction. Elles sont **cohérentes à
@@ -787,7 +789,7 @@ Niveaux réellement passés au driver par les models (`backend/models/`) et les 
 | Publier un trajet | Q6 | `LOCAL_QUORUM` (`BATCH` logué) | Le trajet et ses deux copies arrivent ensemble ou se rejouent ensemble |
 | Modifier, supprimer un trajet (prévu) | Q8 | `LOCAL_QUORUM` + `SERIAL` (`IF version = ?`) | Deux modifications simultanées ne doivent pas s'écraser ; `version` ordonne les événements |
 | Détail d'un trajet | Q7 | `LOCAL_QUORUM` | Les places restantes affichées doivent être celles qu'on va réserver |
-| Recherche de repli | Q10 | `LOCAL_ONE` | Liste indicative ; la réservation relit le trajet en `LOCAL_QUORUM` avant d'écrire. Même choix prévu pour Q9 (`trips_by_driver`, écrite mais pas encore lue par l'API) |
+| Recherche de repli | Q10 | `LOCAL_ONE` | Liste indicative ; la réservation relit le trajet en `SERIAL` avant d'écrire. Même choix prévu pour Q9 (`trips_by_driver`, écrite mais pas encore lue par l'API) |
 | Réserver, annuler | Q13, Q14 | `LOCAL_QUORUM` + `SERIAL` (`IF seats_left = ? AND version = ?`, `IF status = ?`) | Jamais deux passagers sur la dernière place, jamais une place rendue deux fois |
 | Relecture après un délai dépassé | Q1, Q13, Q14, Q17 et les scripts de chargement | `SERIAL` | Une transaction légère en doute (*timeout*) a peut-être été appliquée : seule une lecture `SERIAL` le dit sûrement |
 | Réservations d'un passager, passagers d'un trajet | Q15, Q16 | `LOCAL_QUORUM` | Le droit de noter et la liste des passagers dépendent du statut `confirmed` |
@@ -813,7 +815,7 @@ qu'un échantillon, le même à chaque relance.
 
 ### Taille des partitions
 
-Une table par requête multiplie les écritures (une réservation écrit 4 tables) mais garde chaque lecture sur **une
+Une table par requête multiplie les écritures (une réservation écrit 6 tables, copies `seats_left` comprises) mais garde chaque lecture sur **une
 seule partition**, de taille bornée :
 
 | Table | Une partition contient | Ordre de grandeur |
@@ -821,7 +823,7 @@ seule partition**, de taille bornée :
 | users, users_by_email, trips, bookings | une ligne | quelques centaines d'octets |
 | trips_by_route_date | les trajets d'un axe et d'un jour | quelques dizaines de lignes, même sur Paris → Lyon |
 | trips_by_driver, bookings_by_user | l'historique d'une personne | quelques centaines de lignes en plusieurs années, lu par page |
-| bookings_by_trip, reviews_by_trip | un trajet | au plus le nombre de places (8), et 2 avis par passager |
+| bookings_by_trip, reviews_by_trip | un trajet | une ligne par passager ayant réservé (annulations comprises), et 2 avis par passager |
 | reviews_by_user | les avis reçus par une personne | grandit avec l'activité, sans borne dure ; lu par page |
 | user_rating | une personne | 2 lignes (conducteur, passager) |
 | positions_by_trip | un trajet et un jour UTC | une position toutes les 5 s : 720 lignes par heure de route, environ 17 000 pour une journée entière (cas limite), d'où la partition par jour |
