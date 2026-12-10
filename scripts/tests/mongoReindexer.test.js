@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { buildDemoTrips } from "../lib/demoTrips.js";
 import { average, createMongoReindexer, PAGE_SIZE } from "../lib/mongoReindexer.js";
-import { toSearchDocument } from "../lib/tripSeeder.js";
+import { toSearchDocument } from "../lib/searchDocument.js";
 
 const { BigDecimal, consistencies, Long, Uuid } = cassandra.types;
 

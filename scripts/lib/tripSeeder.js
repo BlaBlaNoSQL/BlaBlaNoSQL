@@ -2,6 +2,7 @@ import cassandra from "cassandra-driver";
 // Q6 statements of the API (issue #94): the loader publishes a trip with the same columns and copies as POST /trips
 import { copyStatements, INSERT_TRIP_IF_ABSENT, TRIP_COLUMNS } from "../../backend/models/tripStatements.js";
 import { parisDay } from "../../backend/utils/tripKeys.js";
+import { createMongoReindexer } from "./mongoReindexer.js";
 import { runPool } from "./runPool.js";
 
 const { BigDecimal, consistencies, LocalDate, Uuid } = cassandra.types;
@@ -13,10 +14,7 @@ const LWT = { ...QUORUM, serialConsistency: consistencies.serial };
 /** Read that settles a lightweight transaction on trips before the copies are written from it. */
 const SERIAL_READ = { prepare: true, consistency: consistencies.serial };
 
-/** Columns of trips the scripts read: every one toSearchDocument uses is here (scripts/lib/mongoReindexer.js reads them too). */
-export { TRIP_COLUMNS };
 const SELECT_TRIP = `SELECT ${TRIP_COLUMNS.join(", ")} FROM trips WHERE trip_id = ?`;
-const SELECT_DRIVER = "SELECT first_name FROM users WHERE user_id = ?";
 
 const DELETE_TRIP = "DELETE FROM trips WHERE trip_id = ? IF EXISTS";
 const DELETE_BY_ROUTE =
@@ -48,64 +46,27 @@ function demoTripParams(trip) {
 const dayOf = (row) => LocalDate.fromString(parisDay(row.departure_time));
 
 /**
- * Search copy of a trip in MongoDB (docs/bases/mongodb.md, "Un document"), built from the Cassandra row, as
- * scripts/reindex-mongo.js builds it. updatedAt is the creation date, so that loading again writes the same
- * document; its real source is an open point of docs/bases/mongodb.md (consumer and API), to follow once settled.
- * An option left empty in Cassandra (null: the API writes `?? null` for an option not given) is left out, and so is
- * `options` when none is set: the validation accepts a missing option, never a null one.
- * @param {object} row Row of the trips table, as the driver returns it
- * @param {string} driverName First name of the driver
- */
-export function toSearchDocument(row, driverName) {
-    const options = Object.fromEntries(
-        [
-            ["pets", row.pets],
-            ["smoking", row.smoking],
-            ["luggage", row.luggage],
-        ].filter(([, value]) => value !== null && value !== undefined),
-    );
-    return {
-        _id: row.trip_id.toString(),
-        origin: { city: row.origin_city, location: { type: "Point", coordinates: [row.origin_lon, row.origin_lat] } },
-        destination: {
-            city: row.destination_city,
-            location: { type: "Point", coordinates: [row.destination_lon, row.destination_lat] },
-        },
-        departureTime: row.departure_time,
-        // decimal comes back as a BigDecimal: MongoDB and the JSON answers need a number
-        price: Number(row.price.toString()),
-        seatsTotal: row.seats_total,
-        seatsLeft: row.seats_left,
-        status: row.status,
-        // No review yet on demo trips: rating null, as the validation allows
-        driver: { id: row.driver_id.toString(), name: driverName, rating: null, ratingCount: 0 },
-        ...(Object.keys(options).length > 0 && { options }),
-        updatedAt: row.created_at,
-    };
-}
-
-/**
  * Loads and removes the demo trips.
  * @param {{
  *   client: { execute: Function, batch: Function },
- *   collection: { replaceOne: Function, deleteOne: Function },
+ *   collection: { bulkWrite: Function, deleteOne: Function },
  *   ratingReconciler?: { reconcileUser: Function },
  * }} deps Cassandra client, MongoDB trips_search collection and, for reset, the rating reconciliation of
  *   lib/ratingReconciler.js (issue #122); replaced in tests
  */
 export function createTripSeeder({ client, collection, ratingReconciler }) {
-    const driverNames = new Map();
+    // The MongoDB copy is written by the rebuild (issue #94): same document, same conditional write, and the driver
+    // rating of user_rating instead of an empty one.
+    const searchCopy = createMongoReindexer({ client, collection });
 
-    async function driverName(driverId) {
-        const key = driverId.toString();
-        if (!driverNames.has(key)) {
-            const row = (await client.execute(SELECT_DRIVER, [driverId], QUORUM)).first();
-            if (!row?.first_name) {
-                throw new Error(`driver ${key} not found in users: load database/seed-users.cql first`);
-            }
-            driverNames.set(key, row.first_name);
+    /** Search document of one trip; a document refused (driver without a first name, validation) stops the load. */
+    async function writeSearchCopy(row) {
+        const { rejected } = await searchCopy.writeTrips([row]);
+        if (rejected.length > 0) {
+            throw new Error(
+                `trip ${row.trip_id} not copied to MongoDB: ${rejected[0].reason} (load database/seed-users.cql first?)`,
+            );
         }
-        return driverNames.get(key);
     }
 
     async function readTrip(id) {
@@ -127,9 +88,8 @@ export function createTripSeeder({ client, collection, ratingReconciler }) {
         const created = (await client.execute(INSERT_TRIP_IF_ABSENT, demoTripParams(trip), LWT)).wasApplied();
         const row = await readTrip(trip.trip_id);
         if (!row) throw new Error(`trip ${trip.trip_id} not found right after its insertion`);
-        const name = await driverName(row.driver_id);
+        await writeSearchCopy(row);
         await writeCopies(row);
-        await collection.replaceOne({ _id: trip.trip_id }, toSearchDocument(row, name), { upsert: true });
         return created;
     }
 

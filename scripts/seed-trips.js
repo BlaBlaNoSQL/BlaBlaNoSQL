@@ -51,7 +51,7 @@ async function main(argv) {
         console.info(`Demo trips: ${created} created, ${existing} already there (kept as they are).`);
         console.info("Copies written: trips_by_route_date, trips_by_driver and MongoDB trips_search.");
         if (argv.includes("--reset")) {
-            // The reloaded documents carry an empty driver rating, and the recomputed ones are not copied to MongoDB
+            // The reloaded trips carry the recomputed rating, but the other trips of their drivers are not rewritten
             console.info("Copy the drivers' rating to MongoDB: npm run reindex:mongo -- --yes");
         }
     } finally {
