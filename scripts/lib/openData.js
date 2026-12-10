@@ -2,6 +2,7 @@
 // The file has no driver, no passenger, no price and no number of seats offered: they are generated here, always the
 // same way for the same journey, so that an import run again writes the same rows (database/open-data.md).
 import { createHash } from "node:crypto";
+import { FIRST_VERSION } from "../../backend/models/tripStatements.js";
 import { cityKey } from "../../backend/utils/tripKeys.js";
 
 /** Generated accounts: the drivers and the passengers are taken from these two pools, whatever the size of the sample. */
@@ -180,7 +181,7 @@ export function buildTrip({ tripId, journeys }) {
         seats_total: seatsTotal,
         seats_left: seatsTotal - booked,
         status: "done",
-        version: 1,
+        version: FIRST_VERSION,
         pets: seed % 5 === 0,
         smoking: seed % 10 === 0,
         luggage: LUGGAGE[seed % LUGGAGE.length],

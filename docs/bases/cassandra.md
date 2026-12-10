@@ -335,7 +335,10 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total` et `version = 1`),
   `trips_by_route_date` et `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet
-  n'existe pas encore, aucune réservation ne peut viser sa ligne.
+  n'existe pas encore, aucune réservation ne peut viser sa ligne. Les requêtes sont dans
+  `backend/models/tripStatements.js`, partagées par le model et le chargeur des trajets de démo
+  (`scripts/lib/tripSeeder.js`), qui écrit `trips` avec `IF NOT EXISTS` pour se rejouer sans écraser un trajet déjà là
+  (issue #94).
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
      `UPDATE trips SET …, version = ? IF version = ? AND origin_key = ? AND destination_key = ? AND
@@ -682,9 +685,11 @@ trajet :
 
 1. `INSERT INTO trips … IF NOT EXISTS`, avec un identifiant fixe (`d1000000-0000-4000-8000-0000000000NN`) ;
 2. relecture de la ligne en `SERIAL` ;
-3. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6) ;
-4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fait
-   `scripts/reindex-mongo.js` ([mongodb.md](mongodb.md#reconstruire-la-copie), issue #19).
+3. document `trips_search` écrit depuis la même ligne **par la reconstruction** (`writeTrips` de
+   `scripts/lib/mongoReindexer.js`, [mongodb.md](mongodb.md#reconstruire-la-copie), issue #94) : même document, même
+   écriture conditionnelle, et la note du conducteur lue dans `user_rating` ; un conducteur sans prénom arrête le
+   chargement ;
+4. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6).
 
 **Rejouable sans doublon** : un trajet déjà présent garde ses dates et ses places restantes (réservations faites pendant
 un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `trips`, ce qui termine aussi un chargement
@@ -740,12 +745,12 @@ le recalcul est sauté et le `--reset` s'arrête : il suffit de le relancer.
 - Les avis partent avant les réservations, et `reviews_by_trip` en dernier parmi eux : c'est la seule table qui donne
   les personnes notées d'un trajet. Un `--reset` interrompu avant l'étape 5 retrouve donc les avis et refait le
   recalcul, qui donne le même résultat.
-- **Note du conducteur dans MongoDB** : le rechargement réécrit les documents des trajets de démo avec une note vide
-  (`driver.rating` à `null`), même pour un conducteur qui a des avis sur d'autres trajets, et `--reset` ne recopie pas
-  la note recalculée dans ses autres trajets (aucun événement `review.created` n'est publié). La commande rappelle donc
-  après chaque `--reset` de lancer `npm run reindex:mongo -- --yes`, qui recopie la note depuis `user_rating`.
+- **Note du conducteur dans MongoDB** : les trajets de démo rechargés portent la note de `user_rating`, recalculée
+  juste avant (issue #94). Mais `--reset` ne recopie pas la note recalculée dans les **autres** trajets du conducteur
+  (aucun événement `review.created` n'est publié). La commande rappelle donc après chaque `--reset` de lancer
+  `npm run reindex:mongo -- --yes`, qui recopie la note depuis `user_rating`.
   **Limite** : `reindex:mongo` garde la note d'un document qui compte plus d'avis que `user_rating` (elle est jugée plus
-  récente). Les trajets rechargés, à 0 avis, sont donc corrigés, mais les autres trajets d'un conducteur dont la note a
+  récente). Les trajets rechargés sont donc justes, mais les autres trajets d'un conducteur dont la note a
   baissé au `--reset` gardent l'ancienne note jusqu'à ce que de nouveaux avis la dépassent.
 - **Base sans trafic** : un avis posté pendant le `--reset` (Q17 trouve encore la participation dans
   `bookings_by_trip`) lui survivrait et resterait compté. Le `--reset` est réservé aux bases de développement et de

@@ -1,5 +1,6 @@
 import cassandra from "cassandra-driver";
-import { toSearchDocument, TRIP_COLUMNS } from "./tripSeeder.js";
+import { TRIP_COLUMNS } from "../../backend/models/tripStatements.js";
+import { toSearchDocument } from "./searchDocument.js";
 
 const { consistencies } = cassandra.types;
 
@@ -10,7 +11,7 @@ const QUORUM = { prepare: true, consistency: consistencies.localQuorum };
 export const PAGE_SIZE = 500;
 
 // Whole table, page by page (token ranges): a maintenance read, never a query of the API. No WHERE, so no ALLOW FILTERING.
-// Same columns as the seeder (TRIP_COLUMNS): a column toSearchDocument starts reading cannot be forgotten here.
+// Every column written at publication (TRIP_COLUMNS, Q6): a column toSearchDocument starts reading cannot be forgotten here.
 const SELECT_ALL_TRIPS = `SELECT ${TRIP_COLUMNS.join(", ")} FROM trips`;
 const SELECT_DRIVER = "SELECT first_name FROM users WHERE user_id = ?";
 // Q19, driver rating only: the one trips_search shows (docs/bases/cassandra.md, "Une note par rôle").
@@ -175,6 +176,15 @@ export function createMongoReindexer({ client, collection, now = () => new Date(
     }
 
     return {
+        /**
+         * Writes the search documents of some rows of trips, with the driver rating, as the rebuild does, and removes
+         * nothing: used by the demo trips loader (lib/tripSeeder.js, issue #94).
+         * @param {object[]} rows Rows of trips with TRIP_COLUMNS
+         * @returns {Promise<{ written: string[], kept: string[], rejected: Array<{ tripId: string, reason: string }> }>}
+         *   kept: a newer or deleted copy left as it is; rejected: not written, with the reason
+         */
+        writeTrips: (rows) => writePage(rows),
+
         /**
          * Writes every trip, then removes the other documents: trips deleted from Cassandra, and trips refused this time
          * (as if the collection had been emptied first). A document changed since the start (updatedAt, the time of the

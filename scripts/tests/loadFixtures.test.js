@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { AXES, BULK_SEATS, buildBulkTrips, buildRaceTrip, buildUsers, DAY_OFFSETS } from "../lib/loadFixtures.js";
 import { DRIVERS } from "../lib/demoTrips.js";
-import { TRIP_COLUMNS } from "../lib/tripSeeder.js";
+import { TRIP_COLUMNS } from "../../backend/models/tripStatements.js";
 import { loadTripId, RACE_TRIP_ID, userEmail, userId } from "../lib/userLoad.js";
 import { cityKey, parisDay, parisDayAfter } from "../../backend/utils/tripKeys.js";
 

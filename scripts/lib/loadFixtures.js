@@ -1,6 +1,7 @@
 // Fixtures of the user load test (issue #40): generated trips and users, with fixed ids so that the clean-up only
 // ever removes them. No real person: the users have no password (no login is possible) and a reserved e-mail domain.
 
+import { FIRST_VERSION } from "../../backend/models/tripStatements.js";
 import { cityKey, parisDayAfter, parisTime } from "../../backend/utils/tripKeys.js";
 import { DRIVERS } from "./demoTrips.js";
 import { loadTripId, RACE_TRIP_ID, userEmail, userId } from "./userLoad.js";
@@ -56,7 +57,7 @@ function row({ id, driver, from, to, day, time, price, seats, now }) {
         seats_total: seats,
         seats_left: seats,
         status: "planned",
-        version: 1,
+        version: FIRST_VERSION,
         pets: false,
         smoking: false,
         luggage: "medium",

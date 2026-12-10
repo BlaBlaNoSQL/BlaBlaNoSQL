@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import cassandra from "cassandra-driver";
 import { buildDemoTrips, DRIVERS, tripId } from "../lib/demoTrips.js";
 import { copyStatements, INSERT_TRIP_IF_ABSENT } from "../../backend/models/tripStatements.js";
-import { createTripSeeder, toSearchDocument } from "../lib/tripSeeder.js";
+import { parisDay } from "../../backend/utils/tripKeys.js";
+import { toSearchDocument } from "../lib/searchDocument.js";
+import { createTripSeeder } from "../lib/tripSeeder.js";
 
-const { BigDecimal, consistencies, Uuid } = cassandra.types;
+const { BigDecimal, consistencies, LocalDate, Long, Uuid } = cassandra.types;
 
 const NOW = new Date("2026-12-09T13:30:00Z");
 const [first] = buildDemoTrips(NOW);
@@ -40,7 +42,13 @@ function fakeClient(handlers) {
 }
 
 function fakeCollection() {
-    return { replaceOne: mock.fn(async () => {}), deleteOne: mock.fn(async () => {}) };
+    return { bulkWrite: mock.fn(async () => {}), deleteOne: mock.fn(async () => {}) };
+}
+
+/** The write of the MongoDB copy, made by the rebuild (lib/mongoReindexer.js): one conditional updateOne per trip. */
+function mongoWrite(collection, call = 0) {
+    const [[{ updateOne }]] = collection.bulkWrite.mock.calls[call].arguments;
+    return { ...updateOne, document: updateOne.update[0].$replaceWith.$mergeObjects[0].$literal };
 }
 
 const queries = (client) => client.execute.mock.calls.map((c) => c.arguments[0]);
@@ -62,7 +70,8 @@ describe("tripSeeder", () => {
                 created: trips.length,
                 existing: 0,
             });
-            assert.equal(new Set(collection.replaceOne.mock.calls.map((c) => c.arguments[0]._id)).size, trips.length);
+            const ids = collection.bulkWrite.mock.calls.map((_, call) => mongoWrite(collection, call).filter._id);
+            assert.equal(new Set(ids).size, trips.length);
         });
 
         it("inserts a new trip by lightweight transaction, then its copies and its MongoDB document", async () => {
@@ -93,10 +102,11 @@ describe("tripSeeder", () => {
             assert.match(statements[1].query, /^INSERT INTO trips_by_driver /);
             assert.equal(statements[1].params[0].toString(), DRIVERS.dominique);
 
-            const [filter, document, mongoOptions] = collection.replaceOne.mock.calls[0].arguments;
-            assert.deepEqual(filter, { _id: first.trip_id });
-            assert.deepEqual(mongoOptions, { upsert: true });
+            const { filter, upsert, document } = mongoWrite(collection);
+            assert.equal(filter._id, first.trip_id);
+            assert.equal(upsert, true);
             assert.equal(document.price, 18.5);
+            assert.equal(document.version, 1);
             assert.equal(document.driver.name, "Dominique");
         });
 
@@ -111,12 +121,9 @@ describe("tripSeeder", () => {
 
             assert.equal(client.execute.mock.calls[0].arguments[0], INSERT_TRIP_IF_ABSENT);
             const [statements] = client.batch.mock.calls[0].arguments;
-            const expected = copyStatements(row, statements[0].params[2]);
-            assert.deepEqual(
-                statements.map((st) => st.query),
-                expected.map((st) => st.query),
-            );
-            assert.deepEqual(statements[1].params, expected[1].params);
+            // Day of the partition computed here, independently of the loader: the Paris day of the departure
+            const expected = copyStatements(row, LocalDate.fromString(parisDay(row.departure_time)));
+            assert.deepEqual(statements, expected);
         });
 
         it("keeps a trip already there and rewrites the copies from what is stored, not from the new dates", async () => {
@@ -134,7 +141,7 @@ describe("tripSeeder", () => {
             assert.equal(statements[0].params[2].toString(), "2026-12-01");
             assert.equal(statements[0].params[3], stored.departure_time);
             assert.equal(statements[0].params[9], 1);
-            const document = collection.replaceOne.mock.calls[0].arguments[1];
+            const { document } = mongoWrite(collection);
             assert.equal(document.seatsLeft, 1);
             assert.equal(document.departureTime, stored.departure_time);
         });
@@ -166,6 +173,26 @@ describe("tripSeeder", () => {
             assert.equal(queries(client).filter((q) => q.startsWith("SELECT first_name")).length, 3);
         });
 
+        it("copies to MongoDB the driver rating of user_rating, through the rebuild (issue #94)", async () => {
+            const client = fakeClient([
+                [/^SELECT .* FROM trips /, () => result({ rows: [storedRow(first)] })],
+                [/^SELECT first_name/, () => result({ rows: [{ first_name: "Dominique" }] })],
+                [
+                    /^SELECT rating_sum, rating_count FROM user_rating/,
+                    () => result({ rows: [{ rating_sum: Long.fromNumber(9), rating_count: Long.fromNumber(2) }] }),
+                ],
+            ]);
+            const collection = fakeCollection();
+            await createTripSeeder({ client, collection }).seed([first]);
+
+            const read = client.execute.mock.calls.find((c) => c.arguments[0].includes("FROM user_rating"));
+            assert.deepEqual(read.arguments[1].slice(1), ["driver"]);
+            const { document, filter } = mongoWrite(collection);
+            assert.deepEqual(document.driver, { id: first.driver_id, name: "Dominique", rating: 4.5, ratingCount: 2 });
+            // Same conditional write as the rebuild: never over a newer or deleted copy
+            assert.deepEqual(filter.status, { $ne: "deleted" });
+        });
+
         it("stops with a clear message when the demo accounts are not loaded", async () => {
             const client = fakeClient([[/^SELECT .* FROM trips /, () => result({ rows: [storedRow(first)] })]]);
             const collection = fakeCollection();
@@ -175,7 +202,7 @@ describe("tripSeeder", () => {
                 /load database\/seed-users\.cql first/,
             );
             assert.equal(client.batch.mock.callCount(), 0);
-            assert.equal(collection.replaceOne.mock.callCount(), 0);
+            assert.equal(collection.bulkWrite.mock.callCount(), 0);
         });
 
         it("lets a Cassandra error through", async () => {
