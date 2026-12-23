@@ -8,7 +8,8 @@ const NETWORK_MESSAGES = {
 
 /** Error codes of the trip, booking and review routes (docs/api/api-rest.md) and of services/cities.service.js. */
 const CODE_MESSAGES = {
-    CITY_NOT_FOUND: "Ville introuvable en France. Vérifiez l'orthographe des deux villes, par exemple « Saint-Étienne ».",
+    CITY_NOT_FOUND:
+        "Ville introuvable en France. Vérifiez l'orthographe des deux villes, par exemple « Saint-Étienne ».",
     CITY_LOOKUP_FAILED: "Les villes n'ont pas pu être vérifiées. Réessayez dans un instant.",
     ALREADY_REVIEWED: "Vous avez déjà évalué cette personne pour ce trajet.",
     USER_NOT_FOUND: "Ce compte n'existe plus.",
