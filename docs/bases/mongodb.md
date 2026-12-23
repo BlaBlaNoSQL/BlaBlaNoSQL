@@ -264,12 +264,12 @@ npm run reindex:mongo -- --yes
   `readWrite` suffit (`bulkWrite`, `deleteMany`) ; le script ne touche ni à la validation ni aux index.
 - **Lecture** : toute la table `trips`, par pages de 500 (`fetchSize`), en `LOCAL_QUORUM`, sans `WHERE` donc sans
   `ALLOW FILTERING`. Lecture complète acceptable pour un script de maintenance, jamais pour une requête de l'API. Les
-  colonnes lues sont celles du seeder (`TRIP_COLUMNS`, `scripts/lib/tripSeeder.js`) : une colonne que
+  colonnes lues sont celles de Q6 (`TRIP_COLUMNS`, `backend/models/tripStatements.js`) : une colonne que
   `toSearchDocument` se met à lire ne peut pas manquer ici. Une ligne en cours de transaction légère (réservation) peut
   être lue dans son état d'avant : une raison de plus de lancer le script hors activité. Le prénom de chaque conducteur
   est lu une fois dans `users` (Q3), puis sa note de conducteur dans `user_rating` (Q19, rôle `driver`), en
   `LOCAL_QUORUM` ; un conducteur sans prénom n'a pas sa note lue (ses trajets sont refusés).
-- **Écriture** : un document par trajet, construit par `toSearchDocument`, la même fonction que les trajets de démo,
+- **Écriture** : un document par trajet, construit par `toSearchDocument` (`scripts/lib/searchDocument.js`),
   plus `version` (`trips.version`, omis si la ligne n'en a pas, comme pour les trajets écrits avant ce champ), écrit par
   `bulkWrite` non ordonné. Pour un même trajet, le document est celui que le consommateur écrit d'après son
   `trip.created` ou `trip.updated`, `updatedAt` mis à part (vérifié sur un vrai MongoDB). Une option que Cassandra garde

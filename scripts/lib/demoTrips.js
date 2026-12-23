@@ -1,3 +1,4 @@
+import { FIRST_VERSION } from "../../backend/models/tripStatements.js";
 import { cityKey, parisDayAfter, parisTime } from "../../backend/utils/tripKeys.js";
 
 /**
@@ -79,7 +80,7 @@ export function buildDemoTrips(now) {
             seats_left: seats,
             status: "planned",
             // Version of the trip, raised by every lightweight transaction on it (docs/bases/cassandra.md)
-            version: 1,
+            version: FIRST_VERSION,
             pets: options.pets ?? false,
             smoking: options.smoking ?? false,
             luggage: options.luggage,
