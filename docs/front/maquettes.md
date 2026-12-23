@@ -28,7 +28,7 @@ décrit pas est listé au §6 : ne pas inventer de réponse, demander au pôle A
 | 05 · Publier un trajet               | v0.3    | `POST /trips`                                                        | [05-publier-trajet.png](maquettes/05-publier-trajet.png)                   | [87:183](https://www.figma.com/design/QYZ8qy6UkDrBvmSpte62AT/Blabla?node-id=87-183)   |
 | 06 · Mes trajets – À venir           | v0.3    | `GET /users/me/bookings`                                             | [06-mes-trajets-a-venir.png](maquettes/06-mes-trajets-a-venir.png)         | [87:290](https://www.figma.com/design/QYZ8qy6UkDrBvmSpte62AT/Blabla?node-id=87-290)   |
 | 06b · Mes trajets – Passés           | v0.3    | `GET /users/me/bookings`                                             | [06b-mes-trajets-passes.png](maquettes/06b-mes-trajets-passes.png)         | [87:373](https://www.figma.com/design/QYZ8qy6UkDrBvmSpte62AT/Blabla?node-id=87-373)   |
-| 06c · Mes trajets – Publiés          | v0.3    | `GET /users/me/trips`, `PUT /trips/:id` (bouton « Modifier »)        | [06c-mes-trajets-publies.png](maquettes/06c-mes-trajets-publies.png)       | [87:456](https://www.figma.com/design/QYZ8qy6UkDrBvmSpte62AT/Blabla?node-id=87-456)   |
+| 06c · Mes trajets – Publiés          | v0.3    | `GET /users/me/trips`, `PUT /trips/:id` (bouton « Modifier »), `DELETE /trips/:id` (pas dessiné, voir §7) | [06c-mes-trajets-publies.png](maquettes/06c-mes-trajets-publies.png)       | [87:456](https://www.figma.com/design/QYZ8qy6UkDrBvmSpte62AT/Blabla?node-id=87-456)   |
 
 Composants Figma réutilisés par les écrans : `Navbar` (85:2) et `TripCard` (85:20).
 
@@ -182,7 +182,7 @@ l'écran : soit le contrat est complété, soit l'élément sort de la maquette.
 | 03          | Sélecteur « Nombre de places », « Annulation gratuite jusqu'à 24 h avant le départ »      | `POST /trips/:id/bookings` : corps `{ seats? }` (entier ≥ 1) ; aucune règle de délai d'annulation | Plusieurs places : oui. La règle des 24 h existe-t-elle ? |
 | 06          | Statuts « Confirmée » et « En attente »                                                   | Statut renvoyé : `confirmed` dès la réponse 201, ou `cancelled`   | Le code ne renvoie jamais « En attente » : à retirer de la maquette, ou à ajouter au contrat |
 | 05          | Point de rendez-vous, point de dépose, étape, véhicule (liste), message, heure d'arrivée « estimée automatiquement » | `POST /trips` : `origin` et `destination` (`city`, `lat`, `lon`), `departureTime`, `price`, `seatsTotal`, `options` ; aucune route pour les véhicules | Ni rendez-vous, ni dépose, ni étape, ni véhicule, ni message, ni heure d'arrivée : à ajouter au contrat ou à retirer de la maquette |
-| 06c         | « 2 réservations sur 3 places »                                                           | `GET /users/me/trips` (pas encore implémentée) : `seatsTotal` et `seatsLeft` par trajet, pas de nombre de réservations | Afficher les places prises (`seatsTotal - seatsLeft`) au lieu du nombre de réservations ? |
+| 06c         | « 2 réservations sur 3 places »                                                           | `GET /users/me/trips` : `seatsTotal` et `seatsLeft` par trajet, pas de nombre de réservations | Afficher les places prises (`seatsTotal - seatsLeft`) au lieu du nombre de réservations ? |
 
 ## 7. Ce qui n'est pas couvert
 
@@ -192,6 +192,9 @@ l'écran : soit le contrat est complété, soit l'élément sort de la maquette.
   au moment de coder.
 - **États.** Erreur de formulaire (message sous le champ et icône), chargement, liste vide (aucun trajet trouvé, aucune
   réservation), focus au clavier : aucun n'est dessiné.
+- **Modifier et supprimer un trajet.** L'écran 06c montre le bouton « Modifier », mais pas l'écran qu'il ouvre, ni la
+  suppression. Le front reprend le formulaire de l'écran 05, avec les deux villes en texte fixe, et ajoute une action
+  « Supprimer » avec confirmation.
 - **Barre de navigation d'une personne non connectée.** Le composant `Navbar` montre toujours l'avatar « CM » ; rien ne
   dit ce qu'il y a à la place avant la connexion, ni où mène l'avatar (proposition : vers l'écran 08).
 - **Pied de page.** « Mentions légales · Contact » (écran 01) ne mène à aucun écran.

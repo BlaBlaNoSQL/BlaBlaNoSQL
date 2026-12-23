@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { Avatar } from "../components/Avatar.jsx";
 import { DataState } from "../components/DataState.jsx";
 import { PageTitle } from "../components/PageTitle.jsx";
@@ -11,11 +11,12 @@ import { formatLongDay, formatShortName, plural, toDateInputValue } from "../for
 import { useAuth } from "../hooks/useAuth.js";
 import { useReviewsWrittenByMe, useUserRating } from "../hooks/useReviews.js";
 import { useTrip, useTripPassengers } from "../hooks/useTrips.js";
-import { ROUTES, trackingPath } from "../routes.js";
+import { PUBLISHED_TRIPS_PATH, ROUTES, editTripPath, trackingPath } from "../routes.js";
 import { toSearchQuery } from "../searchQuery.js";
 import { reviewKey } from "../services/reviews.service.js";
-import { hasTakenPlace, isUnderway } from "../tripStatus.js";
+import { canBeChanged, hasTakenPlace, isUnderway } from "../tripStatus.js";
 import { BookingPanel } from "./BookingPanel.jsx";
+import { DeleteTrip } from "./DeleteTrip.jsx";
 import { describeTripError } from "./tripErrors.js";
 import styles from "./TripPage.module.css";
 
@@ -43,6 +44,7 @@ export function TripPage() {
 /** @param {{ initialTrip: import("../services/trips.service.js").Trip }} props */
 function TripDetails({ initialTrip }) {
     const { user } = useAuth();
+    const navigate = useNavigate();
     // Booking or cancelling changes the seats left: the panel hands back the updated trip
     const [trip, setTrip] = useState(initialTrip);
     const isOwnTrip = user?.id === trip.driver.id;
@@ -73,6 +75,23 @@ function TripDetails({ initialTrip }) {
                             <Link to={trackingPath(trip.id)} className={`button button-secondary ${styles.follow}`}>
                                 {isUnderway(trip) ? "Suivre le trajet" : "Revoir le parcours"}
                             </Link>
+                        )}
+                        {isOwnTrip && canBeChanged(trip) && (
+                            <div className={styles.ownerActions}>
+                                <Link to={editTripPath(trip.id)} className="button button-secondary">
+                                    Modifier<span className="visually-hidden"> le trajet</span>
+                                </Link>
+                                <DeleteTrip
+                                    trip={trip}
+                                    // This page has nothing left to show: the list gives the focus to the message
+                                    onDeleted={(notice) =>
+                                        navigate(PUBLISHED_TRIPS_PATH, {
+                                            replace: true,
+                                            state: { keepFocus: true, notice },
+                                        })
+                                    }
+                                />
+                            </div>
                         )}
                     </section>
 

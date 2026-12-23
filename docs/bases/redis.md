@@ -237,13 +237,15 @@ XADD events:trips MAXLEN ~ 100000 * data <objet JSON ci-dessus>
 `writeThenPublish(type, write, toEvent)` (`backend/utils/writeThenPublish.js`), qui publie avec `tripEventModel`
 (`backend/models/tripEvent.model.js`) seulement après la réussite de l'écriture.
 
-**État de la livraison** (`develop`, 09/12/2026) : seuls `booking.created` et `booking.cancelled` sont publiés
-(`booking.service.js`). Le tableau ci-dessus est le contrat ; les autres types sont **prévus** et attendent leur route :
-`trip.created` (`POST /trips` n'appelle pas `writeThenPublish`, un trajet publié par l'API n'arrive donc dans
-`trips_search` qu'après une reconstruction), `trip.updated` et `trip.deleted` (pas de `PUT` ni de `DELETE` sur les
-trajets), `review.created` (routes d'avis en cours de relecture, PR #113 et #115). Le consommateur, lui, accepte déjà
+**État de la livraison** : sont publiés `booking.created` et `booking.cancelled` (`booking.service.js`), `trip.updated` et
+`trip.deleted` (`trip.service.js`, Q8) et `review.created` (`review.service.js`). Seul `trip.created` est encore
+**prévu** : `POST /trips` n'appelle pas `writeThenPublish`, un trajet publié par l'API n'arrive donc dans `trips_search`
+qu'à sa première modification (`trip.updated` porte le trajet entier) ou après une reconstruction. Le consommateur accepte
 les six types.
 
+- **`driver` de `trip.updated`** : prénom (`users`) et note de conducteur (`user_rating`, arrondie à 2 décimales), lus
+  avant l'écriture, comme dans `scripts/lib/mongoReindexer.js`. Conducteur sans prénom : pas d'événement, c'est
+  journalisé (la reconstruction refuse aussi ce trajet).
 - **Erreur de programmation** : un `type` hors de ce tableau est refusé **avant l'écriture**. Ce qui dépend du résultat de
   l'écriture (`toEvent` qui lève, `id` qui n'est pas un UUID, champ requis manquant, `version` qui n'est pas un entier
   ≥ 1, `occurredAt` invalide, type différent de celui annoncé) est vérifié avant l'envoi : l'erreur remonte et donne une

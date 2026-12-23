@@ -6,7 +6,7 @@ import { AppError } from "../utils/AppError.js";
 import { isUnknownOutcome, withCassandra } from "../utils/withCassandra.js";
 import { writeThenPublish } from "../utils/writeThenPublish.js";
 
-/** Tries to take seats, refused because the trip changed (docs/bases/requetes.md, "Version du trajet"). */
+/** Tries of a write on a trip refused because it changed: seats taken here, Q8 (requetes.md, "Version du trajet"). */
 export const MAX_TRIP_TRIES = 5;
 /**
  * Tries to give seats back. A refusal only means that another write went first, and giving up loses the seats for
