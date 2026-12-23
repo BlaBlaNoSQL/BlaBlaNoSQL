@@ -82,7 +82,7 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
 |---|---|---|---|
 | POST /trips | `{ origin: { city, lat, lon }, destination: { city, lat, lon }, departureTime, price, seatsTotal, options?: { pets, smoking, luggage } }` | 201 : `{ id, driverId, origin, destination, departureTime, price, seatsTotal, seatsLeft, status, options, createdAt }` | 400 (`VALIDATION_ERROR`, détail par champ dans `error.details`), 401, 403, 503 |
 | GET /trips/:id | Paramètre d'URL `id` (UUID) | 200 : détail du trajet (mêmes champs que `POST /trips`) | 400 (UUID invalide), 404 `TRIP_NOT_FOUND`, 503 |
-| PUT /trips/:id | Paramètre d'URL `id` (UUID) ; corps partiel ou complet parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`, `options` | 200 : trajet mis à jour | 400, 401, 403 (non propriétaire), 404 `TRIP_NOT_FOUND`, 409 (ex. `seatsTotal` inférieur aux places déjà réservées), 503 |
+| PUT /trips/:id | Paramètre d'URL `id` (UUID) ; corps partiel ou complet parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`, `options` | 200 : trajet mis à jour | 400, 401, 403 (non propriétaire), 404 `TRIP_NOT_FOUND`, 409 `CONFLICT` (`seatsTotal` inférieur aux places déjà réservées), 503 |
 | DELETE /trips/:id | Paramètre d'URL `id` (UUID) | 204 (aucun corps) | 400, 401, 403 (ni propriétaire ni admin), 404 `TRIP_NOT_FOUND`, 503 |
 | GET /users/me/trips | Paramètres de pagination (voir Conventions) | 200 : `{ items: [{ id, originCity, destinationCity, departureTime, price, seatsTotal, seatsLeft, status }], pagination }` triés par `departureTime DESC` | 400, 401, 403, 503 |
 
@@ -95,19 +95,29 @@ Contrat détaillé (v0.3 ; requêtes Q6 à Q9 de [bases/requetes.md](../bases/re
 - Valeurs proposées pour `status` : `planned`, `in_progress`, `done`, `cancelled` (voir
   [bases/cassandra.md](../bases/cassandra.md) et [bases/mongodb.md](../bases/mongodb.md), liste définitive à confirmer
   entre le pôle API et le pôle BDD).
-- Implémentées : `POST /trips` (Q6, conducteur seulement : passager et admin reçoivent 403) et `GET /trips/:id` (Q7).
-  Les options absentes à la publication sont renvoyées à `null` (non renseignées). `PUT`, `DELETE` et
-  `GET /users/me/trips` restent à faire.
-- Entrées déjà validées par des middlewares de `backend/middlewares/validateTrip.js`, pas encore branchés sur une route :
-  - `PUT /trips/:id` : au moins un champ parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`,
+- Implémentées : les cinq routes du tableau (Q6 à Q9). `POST /trips`, `PUT /trips/:id` et `GET /users/me/trips` sont
+  réservées au conducteur (passager et admin reçoivent 403). Les options absentes à la publication sont renvoyées à
+  `null` (non renseignées).
+- `PUT /trips/:id` :
+  - corps : au moins un champ parmi `origin`, `destination`, `departureTime`, `price`, `seatsTotal`, `status`,
     `options`, avec les mêmes règles qu'à la publication ; `status` parmi les valeurs proposées ci-dessus ; les champs
     inconnus et les champs absents sont écartés. Villes de départ et d'arrivée comparées seulement quand les deux sont
-    envoyées : si une seule l'est, le service compare avec la ville enregistrée.
+    envoyées : si une seule l'est, le service compare avec la ville enregistrée (même 400, sur `destination`) ;
+  - une option absente garde sa valeur ; une option renseignée ne peut pas revenir à `null` ;
+  - `seatsLeft` bouge de la même différence que `seatsTotal` ;
+  - `status` : seule la valeur est vérifiée. **Aucune règle de passage** d'un statut à l'autre n'est définie (`done` vers
+    `planned` est accepté, par exemple), et modifier ou annuler un trajet ne change pas ses réservations : à décider par
+    l'équipe.
+- `PUT` et `DELETE /trips/:id` : 503 aussi quand le trajet change sans arrêt (5 essais, Q8) : réessayer. Le trajet écrit,
+  la réponse est un succès même si une copie n'a pas suivi ([bases/requetes.md](../bases/requetes.md), « Copies de
+  Q8 ») : « Mes trajets publiés » ou la recherche peuvent alors montrer l'ancien état, `GET /trips/:id` fait foi.
+- `DELETE /trips/:id` : les réservations du trajet restent ; `GET /users/me/bookings` les renvoie avec `trip` à `null`.
+- `GET /users/me/trips` : une page peut contenir moins de `limit` trajets et avoir une suite : se fier à `nextCursor`.
+- Entrées déjà validées par un middleware de `backend/middlewares/validateTrip.js`, pas encore branché sur une route :
   - `GET /trips/nearby` : `lat`, `lon` et `radiusKm` obligatoires, `radiusKm` supérieur à 0 et au plus 100 km ; mêmes
     filtres facultatifs que `/trips/search` (`date`, `priceMax`, `seatsMin`, `sort`), avec les mêmes refus pour `minRating`,
     `pets`, `smoking`, `luggage`. **À concilier** : le service de recherche MongoDB
     (`backend/services/tripSearch.service.js`) borne `radiusKm` à 50 km (10 km par défaut), le validateur à 100 km.
-  - `GET /users/me/trips` : pagination, voir Conventions.
 
 ## Réservations
 
@@ -254,9 +264,8 @@ Demandes du front au pôle API pour les positions (listées en tête de `fronten
   affichent les coordonnées et la vitesse ;
 - `GET /positions` : le front lit la première page et trie par `ts` ; `progress` n'y figure pas, il vient de `current` et
   du flux.
-- Rien ne passe encore un trajet à `in_progress` ni à `done` : `PUT /trips/:id` (champ `status`) est au contrat mais
-  pas implémentée, et aucun passage automatique n'est prévu. À décider avec le pôle API, pour `planned → in_progress`
-  **et** `in_progress → done`. En attendant, le suivi du front déduit le statut d'un trajet `planned` de ses positions :
+- Un trajet passe à `in_progress` puis à `done` à la demande de son conducteur, par `PUT /trips/:id` (champ `status`).
+  Aucun passage automatique n'est prévu : à décider avec le pôle API. Tant que le conducteur n'a rien changé, le suivi du front déduit le statut d'un trajet `planned` de ses positions :
   règle et limites dans [frontend/README.md](../../frontend/README.md), section « Règles ».
 - Avant le départ (trajet `planned` sans position), le front n'ouvre pas le flux (5 flux ouverts au plus par personne) :
   il lit `/positions/current` toutes les 10 s jusqu'à la première position (détail dans

@@ -88,3 +88,32 @@
     padding-top: 1.25rem;
     border-top: 1px solid var(--color-border);
 }
+
+/* The cities of a published trip, shown where the publish form has its fields */
+.fixed {
+    margin: 0;
+}
+
+.fixedLabel {
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.fixedValue {
+    margin: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.help {
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+}
+
+.content {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: 1.5rem;
+}

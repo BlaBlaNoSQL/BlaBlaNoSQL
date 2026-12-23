@@ -6,8 +6,11 @@ const NETWORK_MESSAGES = {
     TIMEOUT: "Le service met trop de temps à répondre. Réessayez dans un instant.",
 };
 
-/** Error codes of the trip, booking and review routes (docs/api/api-rest.md). */
+/** Error codes of the trip, booking and review routes (docs/api/api-rest.md) and of services/cities.service.js. */
 const CODE_MESSAGES = {
+    CITY_NOT_FOUND:
+        "Ville introuvable en France. Vérifiez l'orthographe des deux villes, par exemple « Saint-Étienne ».",
+    CITY_LOOKUP_FAILED: "Les villes n'ont pas pu être vérifiées. Réessayez dans un instant.",
     ALREADY_REVIEWED: "Vous avez déjà évalué cette personne pour ce trajet.",
     USER_NOT_FOUND: "Ce compte n'existe plus.",
     OWN_TRIP: "Vous ne pouvez pas réserver votre propre trajet.",

@@ -25,7 +25,8 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
   garantit rien quand une écriture simple et une transaction légère touchent la même ligne en même temps.
 - **Transaction légère puis `BATCH` ne forment pas une seule opération.** Si le `BATCH` échoue, l'API défait la première
   étape (compensation) avant de répondre une erreur ; Q13 et Q14 le précisent. Q17 ne défait rien : sa seconde
-  écriture est idempotente et réparée au nouvel essai ([cassandra.md](cassandra.md), « Avis et note moyenne »).
+  écriture est idempotente et réparée au nouvel essai ([cassandra.md](cassandra.md), « Avis et note moyenne »), et Q8 non
+  plus (« Copies de Q8 »).
 
 ## Socle (v0.1)
 
@@ -50,7 +51,7 @@ Références : [architecture/analyse-bdd.md](../architecture/analyse-bdd.md) (po
 | --- | --------------------------------------- | ------------------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------- | -------------- |
 | Q6  | Publier un trajet                       | `POST /trips`                  | Cassandra `trips` + `trips_by_route_date` + `trips_by_driver`        | `BATCH` logué (`trips.version = 1`), puis événement `trip.created` (`version` 1) | `LOCAL_QUORUM` |
 | Q7  | Détail d'un trajet                      | `GET /trips/:id`               | Cassandra `trips`                                                    | Partition `trip_id`                                           | `LOCAL_QUORUM` |
-| Q8  | Modifier ou supprimer un trajet         | `PUT`, `DELETE /trips/:id`     | Les trois tables de Q6                                               | Lecture Q7 (propriétaire, anciennes clés) ; une transaction légère sur `trips` qui augmente `version` de 1, conditionnée par la version et les clés lues (`IF version = ? AND origin_key = ? AND destination_key = ? AND departure_time = ?`, plus `AND seats_left = ? AND seats_total = ?` si le nombre de places change ; refusée : relire et recommencer ; ligne absente, reconnue à `[applied] = false` sans `origin_key` ni `seats_left` dans la réponse (le driver les lit `undefined` ; jamais sur `version` seule, vide sur un trajet de démo qui existe) : 404, sans nouvel essai) ; suppression conditionnée de même (`DELETE FROM trips … IF version = ? AND origin_key = ? AND destination_key = ? AND departure_time = ?`), pour que son `BATCH` efface bien les copies en place ; puis `BATCH` logué sur les deux copies seulement ([cassandra.md](cassandra.md), « Écritures ») ; événement `trip.updated` ou `trip.deleted` ; départ ou arrivée changé : itinéraire redemandé et `trip_routes` réécrite (Q27) | `SERIAL` + `LOCAL_QUORUM` |
+| Q8  | Modifier ou supprimer un trajet         | `PUT`, `DELETE /trips/:id`     | Les trois tables de Q6                                               | Lecture Q7 (propriétaire), puis de la ligne en `SERIAL` (version, anciennes clés) ; une transaction légère sur `trips` qui augmente `version` de 1, conditionnée par la version et les clés lues (`IF version = ? AND origin_key = ? AND destination_key = ? AND departure_time = ?`, plus `AND seats_left = ? AND seats_total = ?` si le nombre de places change ; refusée : relire et recommencer ; ligne absente, reconnue à `[applied] = false` sans `origin_key` ni `seats_left` dans la réponse (le driver les lit `undefined` ; jamais sur `version` seule, vide sur un trajet de démo qui existe) : 404, sans nouvel essai) ; suppression conditionnée de même (`DELETE FROM trips … IF version = ? AND origin_key = ? AND destination_key = ? AND departure_time = ?`), pour que son `BATCH` efface bien les copies en place ; puis `BATCH` logué sur les deux copies seulement ([cassandra.md](cassandra.md), « Écritures ») ; événement `trip.updated` ou `trip.deleted` ; départ ou arrivée changé : itinéraire redemandé et `trip_routes` réécrite (Q27) | `SERIAL` + `LOCAL_QUORUM` |
 | Q9  | Mes trajets publiés                     | `GET /users/me/trips`          | Cassandra `trips_by_driver`                                          | Partition `driver_id`, tri `departure_time DESC`, paginé      | `LOCAL_QUORUM` |
 | Q10 | Recherche par départ, arrivée et date   | `GET /trips/search`            | Cassandra `trips_by_route_date` (recherche de repli)                 | Partition `(origin_key, destination_key, day)` : villes normalisées, jour à l'heure de Paris ([cassandra.md](cassandra.md)) ; tri `departure_time` | `LOCAL_ONE`    |
 | Q11 | Recherche multicritère                  | `GET /trips/search`            | MongoDB `trips_search`, résultat mis en cache dans Redis             | Index composé axe + date + prix ; filtres places, note, options ; cache `search:<hash>` 60 s | lecture sur le primaire |
@@ -97,6 +98,19 @@ déplacer le trajet, et une écriture simple recréerait une copie sous ses anci
 (une autre réservation est passée avant), la copie n'est pas écrite et garde la valeur de la dernière écriture qui a
 abouti du premier coup (par exemple 1 place affichée sur un trajet devenu complet), jusqu'à la prochaine écriture ou la
 réindexation. Elles sont écrites juste après l'étape 2 (et l'étape 4 de Q14), avant `bookings`.
+
+**Copies de Q8.** Le `BATCH` des deux copies efface les lignes à toutes les clés lues pendant la requête, sauf celle que
+le trajet garde, puis écrit les nouvelles. Dans un même `BATCH`, effacer et écrire la même ligne la perdrait (même
+horodatage, l'effacement gagne). Il est idempotent, donc réessayé par le driver. S'il échoue encore, l'API journalise les
+anciennes clés, publie l'événement et répond un **succès**, sans compensation : le trajet est écrit et Q7 fait foi. Une
+erreur ferait réessayer une écriture déjà faite, sans rien réparer (anciennes clés perdues pour un `PUT`, 404 pour un
+`DELETE`).
+
+**Délai dépassé sur Q8.** L'API relit la ligne en `SERIAL`. Modification : si `version` a changé et que la ligne porte
+toutes les valeurs demandées, elle est faite ; sinon, nouvel essai à partir de la ligne relue (la différence de places
+est recalculée, donc jamais appliquée deux fois). Suppression : ligne absente, elle est faite (204, pas 404) ; sinon,
+nouvel essai. Ces essais comptent dans les 5. Si la relecture échoue : 503, doute journalisé avec les clés lues ; les
+copies et l'événement peuvent alors manquer.
 
 **Événements quand aucune version n'est écrite.** L'événement qui suit une transaction légère sur `trips` porte la
 version qu'elle a écrite. Quand une étape n'écrit pas `trips` (annulation rejouée, trajet supprimé entre-temps), l'API

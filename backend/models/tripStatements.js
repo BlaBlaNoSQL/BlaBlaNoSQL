@@ -42,6 +42,11 @@ const INSERT_BY_DRIVER =
     "INSERT INTO trips_by_driver (driver_id, departure_time, trip_id, origin_city, destination_city, price, seats_total, " +
     "seats_left, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+const DELETE_BY_ROUTE_DATE =
+    "DELETE FROM trips_by_route_date WHERE origin_key = ? AND destination_key = ? AND day = ? AND departure_time = ? " +
+    "AND trip_id = ?";
+const DELETE_BY_DRIVER = "DELETE FROM trips_by_driver WHERE driver_id = ? AND departure_time = ? AND trip_id = ?";
+
 /**
  * Parameters of INSERT_TRIP, in TRIP_COLUMNS order. A column missing from the row is sent as null.
  * @param {Record<string, unknown>} row Row of trips with the driver types (Uuid, BigDecimal, Date)
@@ -87,5 +92,21 @@ export function copyStatements(row, day) {
                 row.status,
             ],
         },
+    ];
+}
+
+/**
+ * Removal of the two copies of a trip (Q8), same parameters as copyStatements: only their full primary keys are used.
+ * @param {Record<string, any>} row Row of trips with the driver types
+ * @param {unknown} day Paris day of the departure, as a driver LocalDate
+ * @returns {{ query: string, params: unknown[] }[]}
+ */
+export function deleteCopyStatements(row, day) {
+    return [
+        {
+            query: DELETE_BY_ROUTE_DATE,
+            params: [row.origin_key, row.destination_key, day, row.departure_time, row.trip_id],
+        },
+        { query: DELETE_BY_DRIVER, params: [row.driver_id, row.departure_time, row.trip_id] },
     ];
 }

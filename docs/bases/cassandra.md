@@ -50,20 +50,21 @@ La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les r
 
 ### Écritures
 
-Décrites pas à pas avec leurs tables, plus bas, et dans [requetes.md](requetes.md). **Q13, Q14 et Q17** se terminent par
+Décrites pas à pas avec leurs tables, plus bas, et dans [requetes.md](requetes.md). **Q8, Q13, Q14 et Q17** se terminent par
 la publication d'un événement dans le Stream Redis `events:trips` (`writeThenPublish`, [redis.md](redis.md)), qui
 met à jour la copie MongoDB. Les autres :
 
 - **Q1** ne publie rien : les comptes n'ont pas de copie ;
 - **Q20** publie la position sur un canal Redis (diffusion en direct), pas dans le Stream ;
 - **Q6** ne publie pas encore `trip.created` (`tripService.publish` n'appelle pas `writeThenPublish`, pôle API) :
-  un trajet publié par l'API n'arrive dans `trips_search` qu'au prochain `npm run reindex:mongo`.
+  un trajet publié par l'API n'arrive dans `trips_search` qu'à sa première modification (Q8) ou au prochain
+  `npm run reindex:mongo`.
 
 | # | Écriture | Tables | Mécanisme |
 |---|---|---|---|
 | Q1 | Inscription | users_by_email, users | `IF NOT EXISTS` sur l'email (unicité), puis le profil |
 | Q6 | Publier un trajet | trips, trips_by_route_date, trips_by_driver | API : un `BATCH` logué des trois tables (trajet neuf, aucune réservation possible) ; scripts de chargement : `IF NOT EXISTS`, relecture, puis les copies |
-| Q8 | Modifier ou supprimer un trajet | trips et ses deux copies | `IF version = ?` sur `trips`, puis les copies depuis la ligne écrite ; **décrite, pas encore dans l'API** |
+| Q8 | Modifier ou supprimer un trajet | trips et ses deux copies | `IF version = ?` sur `trips`, puis les copies depuis la ligne écrite |
 | Q13 | Réserver | bookings_by_trip, trips, bookings, bookings_by_user | transactions légères en étapes, place rendue si une étape échoue |
 | Q14 | Annuler | bookings, trips, bookings_by_trip, bookings_by_user | `IF status = 'confirmed'`, puis la place rendue (`IF version = ?`) |
 | Q17 | Noter | reviews_by_trip, reviews_by_user, user_rating | `IF NOT EXISTS` (un avis par auteur, cible et trajet), copie, compteurs |
@@ -389,9 +390,8 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   réindexation. `trips.version` ne suffit pas : en `USING TIMESTAMP`, elle serait bien plus petite que l'horodatage
   des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle. Une copie de `seats_left` écrite en
   retard (Q13, Q14) juste après une suppression Q8 peut aussi recréer une **ligne partielle** (`UPDATE` est un upsert :
-  seulement les clés et `seats_left`), sur laquelle la liste de Q9 ou de Q10 échouerait (500), jusqu'à la réindexation
-  qui la supprime. Fenêtre très courte ; un mapper qui ignore une ligne sans `price` réglerait l'effet (à voir avec le
-  pôle API).
+  seulement les clés et `seats_left`), jusqu'à la réindexation qui la supprime. Q9 et Q10 ignorent une ligne sans
+  `price` (`trip.model.js`).
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
@@ -776,7 +776,7 @@ par le niveau de cohérence : on paie la cohérence (une majorité de réplicas)
   même datacenter) voit toujours cette écriture. C'est le niveau le plus
   utilisé par les models, passé requête par requête (le client n'en fixe pas par défaut).
 - **Copies dans les autres bases** : MongoDB (`trips_search`) et Redis ne reçoivent que des copies reconstructibles,
-  mises à jour après l'écriture dans Cassandra, par les événements du Stream `events:trips` (Q13, Q14, Q17) ou, pour
+  mises à jour après l'écriture dans Cassandra, par les événements du Stream `events:trips` (Q8, Q13, Q14, Q17) ou, pour
   un trajet publié (Q6, qui ne publie pas encore d'événement), par la reconstruction. Elles sont **cohérentes à
   terme** : quelques millisecondes de retard en temps normal, et une reconstruction (`npm run reindex:mongo`) si un
   événement est perdu ([architecture/analyse-bdd.md](../architecture/analyse-bdd.md)).
@@ -792,11 +792,12 @@ Niveaux réellement passés au driver par les models (`backend/models/`) et les 
 | Inscription : réserver l'email | Q1 | `LOCAL_QUORUM` + sériel `SERIAL` (`IF NOT EXISTS`) | Deux comptes sur le même email seraient irréparables. `SERIAL` et non `LOCAL_SERIAL` : avec deux datacenters, deux inscriptions simultanées dans deux DC pourraient réussir |
 | Connexion, profil | Q2, Q3 | `LOCAL_QUORUM` | Un mot de passe ou un rôle qui vient de changer doit être pris en compte tout de suite (bannissement) |
 | Publier un trajet | Q6 | `LOCAL_QUORUM` (`BATCH` logué) | Le trajet et ses deux copies arrivent ensemble ou se rejouent ensemble |
-| Modifier, supprimer un trajet (prévu) | Q8 | `LOCAL_QUORUM` + `SERIAL` (`IF version = ?`) | Deux modifications simultanées ne doivent pas s'écraser ; `version` ordonne les événements |
+| Modifier, supprimer un trajet | Q8 | `LOCAL_QUORUM` + `SERIAL` (`IF version = ?`) | Deux modifications simultanées ne doivent pas s'écraser ; `version` ordonne les événements |
 | Détail d'un trajet | Q7 | `LOCAL_QUORUM` | Les places restantes affichées doivent être celles qu'on va réserver |
-| Recherche de repli | Q10 | `LOCAL_ONE` | Liste indicative ; la réservation relit le trajet en `SERIAL` avant d'écrire. Même choix prévu pour Q9 (`trips_by_driver`, écrite mais pas encore lue par l'API) |
+| Mes trajets publiés | Q9 | `LOCAL_QUORUM` | Le conducteur voit tout de suite la modification qu'il vient de faire |
+| Recherche de repli | Q10 | `LOCAL_ONE` | Liste indicative ; la réservation relit le trajet en `SERIAL` avant d'écrire |
 | Réserver, annuler | Q13, Q14 | `LOCAL_QUORUM` + `SERIAL` (`IF seats_left = ? AND version = ?`, `IF status = ?`) | Jamais deux passagers sur la dernière place, jamais une place rendue deux fois |
-| Relecture après un délai dépassé | Q1, Q13, Q14, Q17 et les scripts de chargement | `SERIAL` | Une transaction légère en doute (*timeout*) a peut-être été appliquée : seule une lecture `SERIAL` le dit sûrement |
+| Relecture après un délai dépassé | Q1, Q8, Q13, Q14, Q17 et les scripts de chargement | `SERIAL` | Une transaction légère en doute (*timeout*) a peut-être été appliquée : seule une lecture `SERIAL` le dit sûrement |
 | Réservations d'un passager, passagers d'un trajet | Q15, Q16 | `LOCAL_QUORUM` | Le droit de noter et la liste des passagers dépendent du statut `confirmed` |
 | Noter | Q17 | `LOCAL_QUORUM` + `SERIAL` (`IF NOT EXISTS`) ; compteurs en `LOCAL_QUORUM`, jamais renvoyés | Un avis par auteur, cible et trajet ; un incrément rejoué compterait deux fois |
 | Avis reçus, note moyenne | Q18, Q19 | `LOCAL_ONE` (relecture de sa propre note en `LOCAL_QUORUM` pour l'événement) | Lecture publique : quelques secondes de retard sans conséquence |

@@ -485,7 +485,7 @@ export async function publishTrip(token, { origin, destination, departureTime, p
     await wait();
     const user = await userOf(token);
     if (user.role !== "conducteur") throw new ApiError("FORBIDDEN", "Drivers only", 403);
-    // shortcut: lat and lon are not required here, as the form cannot send them yet (see trips.service.js)
+    // shortcut: lat and lon are not required here, the site does not look the cities up with the mocks
     const place = (city) => PLACES[city.trim()] ?? { city: city.trim() };
     const trip = {
         id: newId("trip"),
@@ -502,6 +502,35 @@ export async function publishTrip(token, { origin, destination, departureTime, p
     };
     trips.push(trip);
     return copy(trip);
+}
+
+/** @param {string} token @param {string} tripId @param {any} body Body of `PUT /trips/:id`: the fields to change */
+export async function updateTrip(token, tripId, { seatsTotal, options, ...fields }) {
+    await wait();
+    const user = await userOf(token);
+    const trip = findTrip(tripId);
+    if (trip.driverId !== user.id) throw new ApiError("FORBIDDEN", "Only the driver of the trip", 403);
+    if (fields.departureTime !== undefined && Date.parse(fields.departureTime) <= Date.now()) {
+        throw new ApiError("VALIDATION_ERROR", "departureTime must be in the future", 400);
+    }
+    const booked = trip.seatsTotal - trip.seatsLeft;
+    if (seatsTotal < booked) throw new ApiError("CONFLICT", "Fewer seats than already booked", 409);
+
+    Object.assign(trip, fields);
+    Object.assign(trip.options, options);
+    if (seatsTotal !== undefined) Object.assign(trip, { seatsTotal, seatsLeft: seatsTotal - booked });
+    return copy(trip);
+}
+
+/** @param {string} token @param {string} tripId */
+export async function deleteTrip(token, tripId) {
+    await wait();
+    const user = await userOf(token);
+    const trip = findTrip(tripId);
+    if (trip.driverId !== user.id && user.role !== "admin") {
+        throw new ApiError("FORBIDDEN", "Only the driver of the trip", 403);
+    }
+    trips.splice(trips.indexOf(trip), 1);
 }
 
 /** @param {string} token */

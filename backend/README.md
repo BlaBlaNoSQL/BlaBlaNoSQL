@@ -45,9 +45,8 @@ n'arrivent pas dans MongoDB. Il refuse de démarrer tant que `database/mongodb/t
 depuis l'ajout de `version` à la validation. Fonctionnement, ordre des événements et reprise après panne :
 [../docs/bases/mongodb.md](../docs/bases/mongodb.md#le-consommateur-trip-indexer).
 
-Limite actuelle : `POST /trips` ne publie pas encore `trip.created` (parmi les routes livrées, seules les réservations
-publient leurs événements). Un trajet publié par l'API n'arrive donc dans MongoDB qu'avec la reconstruction
-(`npm run reindex:mongo` dans `scripts/`).
+Limite actuelle : `POST /trips` ne publie pas encore `trip.created`. Un trajet publié par l'API n'arrive donc dans MongoDB
+qu'à sa première modification (`PUT /trips/:id`) ou avec la reconstruction (`npm run reindex:mongo` dans `scripts/`).
 
 ### Authentification
 
