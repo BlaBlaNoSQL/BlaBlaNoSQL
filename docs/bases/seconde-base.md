@@ -62,8 +62,8 @@ Validée par l'enseignant le 27/11/2026.
   - Redis est limité par la RAM : il ne stocke jamais l'historique.
   - MongoDB est en retard de quelques millisecondes à quelques secondes sur Cassandra (cohérence à terme) : les places
     sont toujours revérifiées dans Cassandra au moment de réserver. Retard non borné pour un trajet **publié par
-    l'API** : seuls les événements de réservation sont publiés aujourd'hui, la création de trajet n'est reconstruite
-    que par `reindex:mongo`.
+    l'API** : sa création ne publie pas encore d'événement, il n'arrive dans MongoDB qu'à sa première modification ou
+    par `reindex:mongo`.
 - **Requêtes complexes illustrant le choix :**
   - Redis : lecture des Streams en groupe de consommateurs (livré) ; `GEOSEARCH` des véhicules dans un rayon et
     classement des conducteurs par `ZSET` (prévus).
@@ -79,8 +79,8 @@ Validée par l'enseignant le 27/11/2026.
   n'est gardé pendant la coupure.
 - **Réservations :** après l'écriture Cassandra, l'API publie `booking.created` ou `booking.cancelled` dans le Stream
   Redis `events:trips`. Un consommateur met à jour MongoDB (`seats_left`) de façon idempotente, ordonnée par `version`.
-  Les événements de trajet (`trip.created`, `trip.updated`, `trip.deleted`) et d'avis (`review.created`) sont définis
-  mais **pas encore publiés** : les routes manquent.
+  La modification et la suppression d'un trajet (`trip.updated`, `trip.deleted`) et les avis (`review.created`) sont
+  publiés de même ; `trip.created` est défini mais **pas encore publié**.
 - **Si Redis est coupé :** chaque fonction est fermée (503) ou ouverte, tableau complet dans
   [redis.md](redis.md#si-redis-est-en-panne). En bref : connexion, session, jetons, positions et flux de suivi refusent
   ; le cache de recherche et la publication d'événements continuent sans Redis (événement perdu, journalisé). Il n'y a

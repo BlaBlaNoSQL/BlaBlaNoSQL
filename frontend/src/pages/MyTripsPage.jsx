@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar.jsx";
 import { ConfirmAction } from "../components/ConfirmAction.jsx";
 import { DataState, EmptyState } from "../components/DataState.jsx";
@@ -12,10 +12,11 @@ import { useAuth } from "../hooks/useAuth.js";
 import { useFormSubmit } from "../hooks/useFormSubmit.js";
 import { useReviewsWrittenByMe } from "../hooks/useReviews.js";
 import { useMyBookings, useMyTrips } from "../hooks/useTrips.js";
-import { ROUTES, trackingPath, tripPath } from "../routes.js";
+import { ROUTES, editTripPath, trackingPath, tripPath } from "../routes.js";
 import { reviewKey } from "../services/reviews.service.js";
 import * as tripsService from "../services/trips.service.js";
-import { hasTakenPlace, isOver, isUnderway } from "../tripStatus.js";
+import { canBeChanged, hasTakenPlace, isOver, isUnderway } from "../tripStatus.js";
+import { DeleteTrip } from "./DeleteTrip.jsx";
 import { describeTripError } from "./tripErrors.js";
 import styles from "./MyTripsPage.module.css";
 
@@ -356,39 +357,72 @@ function PastBookingRow({ booking, reviewState, onReview }) {
 
 function PublishedTrips() {
     const { status, data, error, refresh } = useMyTrips();
+    const { state } = useLocation();
+    // Deleted here: the line is removed rather than reloading the whole list
+    const [deletedIds, setDeletedIds] = useState(() => new Set());
+    // What has just been done: here, or on the screen that led here (trip edited, or deleted from its page)
+    const [notice, setNotice] = useState(state?.notice ?? null);
+    const noticeRef = useRef(null);
+
+    // The button pressed is gone: the focus goes to the message, which is then read out
+    useEffect(() => {
+        if (notice) noticeRef.current?.focus();
+    }, [notice]);
+
     // Under way and to come first, soonest at the top; trips that are over after them, latest first
-    const trips = [...(data ?? [])].sort((a, b) => {
-        const overA = isOver(a);
-        if (overA !== isOver(b)) return overA ? 1 : -1;
-        return (overA ? -1 : 1) * a.departureTime.localeCompare(b.departureTime);
-    });
+    const trips = (data ?? [])
+        .filter((trip) => !deletedIds.has(trip.id))
+        .sort((a, b) => {
+            const overA = isOver(a);
+            if (overA !== isOver(b)) return overA ? 1 : -1;
+            return (overA ? -1 : 1) * a.departureTime.localeCompare(b.departureTime);
+        });
 
     return (
-        <DataState
-            status={status}
-            loadingLabel="Chargement de vos trajets publiés…"
-            errorMessage={error && describeTripError(error, "Vos trajets publiés n'ont pas pu être chargés.")}
-            onRetry={refresh}
-        >
-            {trips.length === 0 ? (
-                <EmptyState title="Vous n'avez publié aucun trajet">
-                    <Link to={ROUTES.publish} className="button button-primary">
-                        Publier un trajet
-                    </Link>
-                </EmptyState>
-            ) : (
-                <ul className={styles.list}>
-                    {trips.map((trip) => (
-                        <PublishedTripRow key={trip.id} trip={trip} />
-                    ))}
-                </ul>
+        <>
+            {notice && (
+                <p ref={noticeRef} tabIndex={-1} className={styles.note}>
+                    {notice.text}
+                </p>
             )}
-        </DataState>
+            <DataState
+                status={status}
+                loadingLabel="Chargement de vos trajets publiés…"
+                errorMessage={error && describeTripError(error, "Vos trajets publiés n'ont pas pu être chargés.")}
+                onRetry={refresh}
+            >
+                {trips.length === 0 ? (
+                    <EmptyState title="Vous n'avez publié aucun trajet">
+                        <Link to={ROUTES.publish} className="button button-primary">
+                            Publier un trajet
+                        </Link>
+                    </EmptyState>
+                ) : (
+                    <ul className={styles.list}>
+                        {trips.map((trip) => (
+                            <PublishedTripRow
+                                key={trip.id}
+                                trip={trip}
+                                onDeleted={(done) => {
+                                    setDeletedIds((ids) => new Set(ids).add(trip.id));
+                                    setNotice(done);
+                                }}
+                            />
+                        ))}
+                    </ul>
+                )}
+            </DataState>
+        </>
     );
 }
 
-/** @param {{ trip: import("../services/trips.service.js").Trip }} props */
-function PublishedTripRow({ trip }) {
+/**
+ * A published trip: edit or delete it before the departure, follow it on the road, rate the passengers afterwards.
+ * @param {object} props
+ * @param {import("../services/trips.service.js").Trip} props.trip
+ * @param {(notice: { text: string }) => void} props.onDeleted
+ */
+function PublishedTripRow({ trip, onDeleted }) {
     const route = `${trip.originCity} → ${trip.destinationCity}`;
     const booked = trip.seatsTotal - trip.seatsLeft;
     const isCancelled = trip.status === "cancelled";
@@ -407,6 +441,14 @@ function PublishedTripRow({ trip }) {
             badge={<StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>}
             hasDetailsLink={!hasTakenPlace(trip)}
         >
+            {canBeChanged(trip) && (
+                <>
+                    <Link to={editTripPath(trip.id)} className="button button-secondary">
+                        Modifier<span className="visually-hidden"> le trajet {route}</span>
+                    </Link>
+                    <DeleteTrip trip={trip} onDeleted={onDeleted} />
+                </>
+            )}
             {isUnderway(trip) && (
                 <Link to={trackingPath(trip.id)} className="button button-primary">
                     Suivre<span className="visually-hidden"> le trajet {route}</span>

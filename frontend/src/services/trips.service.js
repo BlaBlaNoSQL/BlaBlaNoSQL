@@ -1,15 +1,16 @@
 import { request } from "./apiClient.js";
+import { findCity } from "./cities.service.js";
 import { USE_MOCK_TRIPS as USE_MOCK, bearer, invalid, isCount, isDate, isText, readItems } from "./responses.js";
 
 /**
  * Calls of the trip, search and booking routes, as described in docs/api/api-rest.md (detailed contract of v0.3):
- * `GET /trips/search`, `GET /trips/:id`, `POST /trips`, `GET /users/me/trips`, `POST /trips/:id/bookings`,
+ * `GET /trips/search`, `GET /trips/:id`, `POST /trips`, `PUT /trips/:id`, `DELETE /trips/:id`, `GET /users/me/trips`,
+ * `POST /trips/:id/bookings`,
  * `DELETE /bookings/:id`, `GET /users/me/bookings` and `GET /trips/:id/bookings` (v0.4: with the coordinates of the
  * cities and the driver's average rating when the contract gives them). This file is the only one that
  * knows the shape of their bodies: the screens get the Trip, Booking and Passenger objects described below.
  *
  * Gaps of the contract, to settle with the API team (until then, nothing is invented here):
- * - `POST /trips` asks for `lat` and `lon` with each city, but the form only knows city names: only `{ city }` is sent;
  * - `GET /trips/:id` and the `trip` of `GET /users/me/bookings` give `driverId` without a name: the name is then
  *   unknown (`driver.name` is null) until they give `driver: { id, name }` as `GET /trips/search` does; nor do they
  *   give the driver's rating, which the trip page then reads with `GET /users/:id/rating`;
@@ -192,16 +193,19 @@ export async function getTrip(tripId, { signal } = {}) {
  * @param {string} token Access token
  * @param {{ originCity: string, destinationCity: string, departureTime: string, price: number, seatsTotal: number, pets: boolean, smoking: boolean }} trip
  * @returns {Promise<Trip>}
- * @throws {ApiError} 400 for invalid data, 403 when the person is not a driver
+ * @throws {ApiError} 400 for invalid data, 403 when the person is not a driver, or an error of findCity
  */
 export async function publishTrip(
     token,
     { originCity, destinationCity, departureTime, price, seatsTotal, pets, smoking },
 ) {
-    // The contract also asks for lat and lon: see the gaps at the top of this file
+    // The contract asks for the coordinates of each city. The mocks need none: they work offline
+    const [origin, destination] = USE_MOCK
+        ? [{ city: originCity }, { city: destinationCity }]
+        : await Promise.all([findCity(originCity), findCity(destinationCity)]);
     const sent = {
-        origin: { city: originCity },
-        destination: { city: destinationCity },
+        origin,
+        destination,
         departureTime,
         price,
         seatsTotal,
@@ -215,6 +219,42 @@ export async function publishTrip(
               body: JSON.stringify(sent),
           });
     return toTrip(body);
+}
+
+/**
+ * Edits a published trip. Its driver only.
+ * @param {string} token
+ * @param {string} tripId
+ * @param {{ departureTime?: string, price?: number, seatsTotal?: number, pets?: boolean, smoking?: boolean }} changes
+ *   Only the fields that change, one at least
+ * @returns {Promise<Trip>} The updated trip
+ * @throws {ApiError} 400 for invalid data, 403 on someone else's trip, 404, 409 with fewer seats than already booked
+ */
+export async function updateTrip(token, tripId, { pets, smoking, ...fields }) {
+    // Only the options that change: the API keeps the others, among them `luggage`, which the form does not know
+    const options = { ...(pets !== undefined && { pets }), ...(smoking !== undefined && { smoking }) };
+    const sent = Object.keys(options).length > 0 ? { ...fields, options } : fields;
+    const body = USE_MOCK
+        ? await (await loadMock()).updateTrip(token, tripId, sent)
+        : await request(`/trips/${encodeURIComponent(tripId)}`, {
+              method: "PUT",
+              headers: { ...bearer(token), "Content-Type": "application/json" },
+              body: JSON.stringify(sent),
+          });
+    return toTrip(body);
+}
+
+/**
+ * Deletes a published trip for good. Its driver only (or an admin).
+ * @param {string} token
+ * @param {string} tripId
+ * @returns {Promise<void>}
+ * @throws {ApiError} 403 on someone else's trip, 404
+ */
+export async function deleteTrip(token, tripId) {
+    if (USE_MOCK) return (await loadMock()).deleteTrip(token, tripId);
+
+    await request(`/trips/${encodeURIComponent(tripId)}`, { method: "DELETE", headers: bearer(token) });
 }
 
 /**

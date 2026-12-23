@@ -175,7 +175,8 @@
 @container (min-width: 44rem) {
     .row {
         grid-template-areas: "when what actions";
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        /* The route keeps its place next to a long question ("Supprimer le trajet… ?") */
+        grid-template-columns: auto minmax(12rem, 1fr) auto;
     }
 
     .actions {

@@ -7,7 +7,7 @@ import { bookingByIdRoutes, bookingRoutes, userBookingRoutes } from "./routes/bo
 import { healthRoutes } from "./routes/health.routes.js";
 import { positionRoutes } from "./routes/position.routes.js";
 import { tripReviewRoutes, userReviewRoutes } from "./routes/review.routes.js";
-import { tripRoutes } from "./routes/trip.routes.js";
+import { tripRoutes, userTripRoutes } from "./routes/trip.routes.js";
 
 export const app = express();
 
@@ -26,6 +26,7 @@ app.use("/api/trips", bookingRoutes);
 app.use("/api/trips", positionRoutes);
 app.use("/api/trips", tripReviewRoutes);
 app.use("/api/users", userBookingRoutes);
+app.use("/api/users", userTripRoutes);
 app.use("/api/users", userReviewRoutes);
 app.use("/api/bookings", bookingByIdRoutes);
 app.use("/api/trips", tripRoutes);

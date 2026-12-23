@@ -18,6 +18,9 @@ export const isOver = (trip) => trip.status === "done" || (!isUnderway(trip) && 
  */
 export const hasTakenPlace = (trip) => trip.status === "done";
 
+/** @param {import("./services/trips.service.js").Trip} trip @returns {boolean} Not left yet: its driver can edit or delete it */
+export const canBeChanged = (trip) => trip.status === "planned" && !isPast(trip.departureTime);
+
 /**
  * Status of a trip in words, with the tone of its badge. The words carry the meaning: the colour only repeats it.
  * @param {import("./services/trips.service.js").Trip} trip
@@ -39,8 +42,8 @@ export function describeTripStatus(trip) {
  */
 
 /**
- * The API never moves a trip to "in_progress" yet (no PUT /trips/:id), so for the tracking a "planned" trip is read from its
- * positions. The history has no `progress` and the API erases the current position 10 minutes after the last point: only a
+ * Nothing moves a trip to "in_progress" yet (PUT /trips/:id accepts a `status`, but the API never changes it by itself and
+ * the site does not send it), so for the tracking a "planned" trip is read from its positions. The history has no `progress` and the API erases the current position 10 minutes after the last point: only a
  * current or a live position proves the trip is on the road now.
  * - no position at all: unchanged (not left yet, nothing to follow);
  * - a current position, or positions received live: "in_progress";

@@ -182,6 +182,10 @@ Monté après le 404, il ne serait jamais atteint.
 | `insert(trip, { originKey, destinationKey, day })` | Q6 : écrit les trois tables en un `BATCH` logué, `LOCAL_QUORUM`                            |
 | `findById(tripId)`                                | Q7 : le trajet au format du contrat (`origin`, `destination`, `departureTime`…), ou `null` |
 | `findByRouteAndDay({ originKey, destinationKey, day }, limit)` | Q10 : les trajets d'un axe et d'un jour de Paris, `LOCAL_ONE` (recherche de repli) |
+| `findByDriver(driverId, { limit, cursor })`       | Q9 : une page des trajets d'un conducteur, `LOCAL_QUORUM`                                  |
+| `findStored(tripId)`                              | Q8 : le trajet avec ses clés et sa `version`, lu en `SERIAL`                               |
+| `update(read, next, fields)`, `remove(read)`      | Q8 : la transaction légère sur `trips` ; `applied`, `refused` ou `gone`                    |
+| `replaceCopies(reads, after)`                     | Q8 : le `BATCH` logué des deux copies                                                      |
 
 Les erreurs de Cassandra remontent telles quelles : le service les change en 503. Les champs renvoyés sont en camelCase,
 comme le contrat ; la casse des champs JSON reste à décider (voir [AGENTS.md](../../AGENTS.md) §7).
@@ -200,6 +204,10 @@ En plus du model des trajets, `models/` contient :
 | `models/tripEvent.model.js`     | Publication des événements `events:trips` après une écriture Cassandra ([redis.md](../bases/redis.md)) |
 | `models/booking.model.js`       | Une méthode par requête de Q13 (réserver), Q14 (annuler) et Q15 (mes réservations) : `trips` et ses copies de `seats_left`, `bookings_by_trip`, `bookings`, `bookings_by_user` ([requetes.md](../bases/requetes.md)) |
 | `models/review.model.js`        | Une méthode par requête de Q17 (noter), Q18 (avis reçus) et Q19 (note moyenne) : `reviews_by_trip`, `reviews_by_user`, `user_rating` ([cassandra.md](../bases/cassandra.md)) |
+
+`services/trip.service.js` enchaîne les étapes de Q8 (nouveaux essais, délai dépassé, copies, puis `trip.updated` ou
+`trip.deleted`) : `update(tripId, changes)` et `remove(tripId)`. Les droits sont vérifiés avant, dans
+`routes/trip.routes.js`.
 
 `services/booking.service.js` enchaîne les étapes de Q13 et Q14 (« Réserver et annuler, étape par étape » dans
 [requetes.md](../bases/requetes.md)) : nouveaux essais bornés, compensations, erreurs du contrat (`TRIP_NOT_FOUND`,

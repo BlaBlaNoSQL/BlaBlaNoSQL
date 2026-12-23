@@ -99,6 +99,7 @@ Import de référence du 09/12/2026 : fichier `2026-11.csv`, limite par défaut 
 - **Trajets passés** : statut `done`, ils ne sortent pas dans la recherche de trajets à venir ; la recherche est
   essayée avec les trajets de démo.
 - **Pas d'avis ni de positions** : ces tables arrivent en v0.4 ; l'import pourra les ajouter.
-- **Le script écrit lui-même les comptes, les réservations et Q6** au lieu de passer par les models du back
-  ([#94](https://github.com/BlaBlaNoSQL/BlaBlaNoSQL/issues/94)).
+- **Le script écrit lui-même les comptes et les réservations** au lieu de passer par les models du back. Les trajets
+  (Q6) reprennent les requêtes de l'API (`backend/models/tripStatements.js`,
+  [#94](https://github.com/BlaBlaNoSQL/BlaBlaNoSQL/issues/94)), avec `IF NOT EXISTS` sur `trips` pour le rejeu.
 - Pas de suppression : pour repartir de zéro, recréer la base de développement.

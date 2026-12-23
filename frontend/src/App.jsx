@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from "react-router";
 import { RequireAuth } from "./components/RequireAuth.jsx";
 import { AuthLayout } from "./layouts/AuthLayout.jsx";
 import { PublicLayout } from "./layouts/PublicLayout.jsx";
+import { EditTripPage } from "./pages/EditTripPage.jsx";
 import { HomePage } from "./pages/HomePage.jsx";
 import { LoginPage } from "./pages/LoginPage.jsx";
 import { MyTripsPage } from "./pages/MyTripsPage.jsx";
@@ -28,6 +29,7 @@ export function App() {
                     <Route path={ROUTES.profile} element={<ProfilePage />} />
                     <Route path={ROUTES.publish} element={<PublishPage />} />
                     <Route path={ROUTES.myTrips} element={<MyTripsPage />} />
+                    <Route path={ROUTES.editTrip} element={<EditTripPage />} />
                     <Route path={ROUTES.tracking} element={<TrackingPage />} />
                 </Route>
             </Route>

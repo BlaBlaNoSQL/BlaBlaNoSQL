@@ -1,7 +1,11 @@
 # Base principale : Cassandra
 
-Règle de modélisation : une table par requête, la clé de partition se déduit de la requête. Pas de jointure, la dénormalisation est assumée.
-Propositions de départ, à valider par l'Architecte NoSQL et le Responsable base principale.
+Règle de modélisation : une table par requête, la clé de partition se déduit de la requête. Pas de jointure, la
+dénormalisation est assumée.
+
+Ce document décrit le modèle **livré** (v1.0, issue #26) : les 12 tables de
+[database/schema.cql](../../database/schema.cql), les requêtes qu'elles servent, les niveaux de cohérence et les choix
+CAP (« Cohérence et CAP »), et la volumétrie des jeux de données (« Volumétrie »).
 
 ## Keyspace
 
@@ -23,11 +27,11 @@ CREATE KEYSPACE IF NOT EXISTS blablanosql
 - **Cible** : 3 réplicas par datacenter (`LOCAL_QUORUM` tolère alors une panne par DC), et un second DC si le périmètre
   à deux datacenters est retenu (point encore à décider, voir [architecture](../architecture/architecture.md)).
 
-## Requêtes à couvrir
+## Requêtes servies
 
-La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes. Ce tableau ne garde que les
-**lectures** servies par Cassandra, avec leur table (présente ou prévue) ; les écritures (Q1, Q6, Q8, Q13, Q14, Q17,
-Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md](requetes.md).
+La numérotation est celle de [requetes.md](requetes.md), qui liste toutes les requêtes.
+
+### Lectures
 
 | # | Requête | Table |
 |---|---|---|
@@ -40,30 +44,58 @@ Q20) sont décrites avec leurs tables, plus bas, et pas à pas dans [requetes.md
 | Q16 | Passagers d'un trajet | bookings_by_trip |
 | Q18 | Avis reçus par un utilisateur | reviews_by_user |
 | Q19 | Note moyenne d'un utilisateur, par rôle | user_rating (compteurs) |
-| Q21 | Position actuelle d'un trajet | positions_by_trip (dernière ligne), repli quand la clé Redis a expiré |
+| Q21 | Position actuelle d'un trajet | Redis seul ; **repli sur `positions_by_trip` non livré** : une fois la clé Redis expirée, l'API répond 404 `POSITION_NOT_FOUND` (`position.service.js`, raccourci assumé) |
 | Q22 | Historique des positions pour le rejeu | positions_by_trip |
-| Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | trip_routes |
+| Q27 | Itinéraire d'un trajet (lu à chaque position, Q20) | **non livrée** : pas de table `trip_routes` ; la progression est calculée en ligne droite départ-arrivée (`position.service.js`, raccourci assumé) |
 
-## Tables proposées
+### Écritures
 
-| Table | Clé de partition | Clustering | Colonnes principales |
+Décrites pas à pas avec leurs tables, plus bas, et dans [requetes.md](requetes.md). **Q8, Q13, Q14 et Q17** se terminent par
+la publication d'un événement dans le Stream Redis `events:trips` (`writeThenPublish`, [redis.md](redis.md)), qui
+met à jour la copie MongoDB. Les autres :
+
+- **Q1** ne publie rien : les comptes n'ont pas de copie ;
+- **Q20** publie la position sur un canal Redis (diffusion en direct), pas dans le Stream ;
+- **Q6** ne publie pas encore `trip.created` (`tripService.publish` n'appelle pas `writeThenPublish`, pôle API) :
+  un trajet publié par l'API n'arrive dans `trips_search` qu'à sa première modification (Q8) ou au prochain
+  `npm run reindex:mongo`.
+
+| # | Écriture | Tables | Mécanisme |
 |---|---|---|---|
-| users | user_id | | email, pending_email, role, first_name, last_name, created_at |
-| users_by_email | email | | user_id, password_hash, role, status |
-| trips | trip_id | | driver_id, villes et coordonnées de départ et d'arrivée, departure_time, price, seats_total, seats_left, status, options |
-| trips_by_route_date | (origin_key, destination_key, day) | departure_time ASC, trip_id | origin_city, destination_city, driver_id, price, seats_left |
-| trips_by_driver | driver_id | departure_time DESC, trip_id | origin_city, destination_city, price, seats_total, seats_left, status |
-| bookings | booking_id | | trip_id, user_id, seats, status, created_at |
-| bookings_by_trip | trip_id | user_id | booking_id, first_name, last_name, seats, status, created_at |
-| bookings_by_user | user_id | created_at DESC, booking_id | trip_id, seats, status |
-| reviews_by_trip | trip_id | author_id, target_id | review_id, author_role, rating, comment, created_at |
-| reviews_by_user | target_user_id | created_at DESC, review_id | author_id, trip_id, rating, comment, author_role |
-| user_rating | user_id | role (rôle de la personne notée) | rating_sum, rating_count (compteurs) |
-| positions_by_trip | (trip_id, day), day en UTC | ts ASC | lat, lon, speed |
+| Q1 | Inscription | users_by_email, users | `IF NOT EXISTS` sur l'email (unicité), puis le profil |
+| Q6 | Publier un trajet | trips, trips_by_route_date, trips_by_driver | API : un `BATCH` logué des trois tables (trajet neuf, aucune réservation possible) ; scripts de chargement : `IF NOT EXISTS`, relecture, puis les copies |
+| Q8 | Modifier ou supprimer un trajet | trips et ses deux copies | `IF version = ?` sur `trips`, puis les copies depuis la ligne écrite |
+| Q13 | Réserver | bookings_by_trip, trips, bookings, bookings_by_user | transactions légères en étapes, place rendue si une étape échoue |
+| Q14 | Annuler | bookings, trips, bookings_by_trip, bookings_by_user | `IF status = 'confirmed'`, puis la place rendue (`IF version = ?`) |
+| Q17 | Noter | reviews_by_trip, reviews_by_user, user_rating | `IF NOT EXISTS` (un avis par auteur, cible et trajet), copie, compteurs |
+| Q20 | Enregistrer une position | positions_by_trip | écriture simple en `ONE`, puis la clé Redis |
 
-## Tables créées
+## Tables livrées
 
-Tables présentes dans `database/schema.cql`. Les autres arrivent avec les versions suivantes.
+| Table | Requêtes | Clé de partition | Clustering | Colonnes principales |
+|---|---|---|---|---|
+| users | Q1, Q3 | user_id | | email, pending_email, role, first_name, last_name, created_at |
+| users_by_email | Q1, Q2 | email | | user_id, password_hash, role, status |
+| trips | Q6 à Q8, Q13, Q14 | trip_id | | driver_id, villes, clés et coordonnées de départ et d'arrivée, departure_time, price, seats_total, seats_left, status, version, options |
+| trips_by_route_date | Q10 | (origin_key, destination_key, day) | departure_time ASC, trip_id | origin_city, destination_city, driver_id, price, seats_left |
+| trips_by_driver | Q9 | driver_id | departure_time DESC, trip_id | origin_city, destination_city, price, seats_total, seats_left, status |
+| bookings | Q13, Q14 | booking_id | | trip_id, user_id, seats, status, created_at |
+| bookings_by_trip | Q13, Q16, Q17 | trip_id | user_id | booking_id, first_name, last_name, seats, status, created_at |
+| bookings_by_user | Q15 | user_id | created_at DESC, booking_id | trip_id, seats, status |
+| reviews_by_trip | Q17 | trip_id | author_id, target_id | review_id, author_role, rating, comment, created_at |
+| reviews_by_user | Q18 | target_user_id | created_at DESC, review_id | author_id, trip_id, rating, comment, author_role |
+| user_rating | Q17, Q19 | user_id | role (rôle de la personne notée) | rating_sum, rating_count (compteurs) |
+| positions_by_trip | Q20 à Q22 | (trip_id, day), day en UTC | ts ASC | lat, lon, speed |
+
+Toutes les tables sont sans TTL : rien ne s'efface seul (historique des positions conservé, avis supprimés seulement
+par `seed:trips --reset` sur les trajets de démo).
+Compaction : `LeveledCompactionStrategy` pour les tables lues par clé et souvent réécrites (`users`,
+`users_by_email`, `trips`, `bookings`), `TimeWindowCompactionStrategy` par jour pour `positions_by_trip`
+(données datées, jamais modifiées), la stratégie par défaut ailleurs.
+
+## Détail des tables
+
+Colonnes, choix du modèle et écritures, par domaine.
 
 ### `users` (Q3) et `users_by_email` (Q1, Q2)
 
@@ -304,7 +336,10 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
 
 - **Q6, publier** : `BATCH` logué sur `trips` (avec `seats_left = seats_total` et `version = 1`),
   `trips_by_route_date` et `trips_by_driver`. Écrire `seats_left` sans condition est sans risque ici : le trajet
-  n'existe pas encore, aucune réservation ne peut viser sa ligne.
+  n'existe pas encore, aucune réservation ne peut viser sa ligne. Les requêtes sont dans
+  `backend/models/tripStatements.js`, partagées par le model et le chargeur des trajets de démo
+  (`scripts/lib/tripSeeder.js`), qui écrit `trips` avec `IF NOT EXISTS` pour se rejouer sans écraser un trajet déjà là
+  (issue #94).
 - **Q8, modifier** : un `BATCH` ne peut pas mélanger une transaction légère et plusieurs partitions. Donc :
   1. d'abord **une seule transaction légère sur `trips`** pour toutes ses colonnes modifiées :
      `UPDATE trips SET …, version = ? IF version = ? AND origin_key = ? AND destination_key = ? AND
@@ -355,9 +390,8 @@ Le détail pas à pas de Q13 (réserver) et Q14 (annuler) est dans [requetes.md]
   réindexation. `trips.version` ne suffit pas : en `USING TIMESTAMP`, elle serait bien plus petite que l'horodatage
   des copies écrites par Q6 ; il faudrait dater aussi Q6 avec la même échelle. Une copie de `seats_left` écrite en
   retard (Q13, Q14) juste après une suppression Q8 peut aussi recréer une **ligne partielle** (`UPDATE` est un upsert :
-  seulement les clés et `seats_left`), sur laquelle la liste de Q9 ou de Q10 échouerait (500), jusqu'à la réindexation
-  qui la supprime. Fenêtre très courte ; un mapper qui ignore une ligne sans `price` réglerait l'effet (à voir avec le
-  pôle API).
+  seulement les clés et `seats_left`), jusqu'à la réindexation qui la supprime. Q9 et Q10 ignorent une ligne sans
+  `price` (`trip.model.js`).
 - **Cohérence** : `LOCAL_QUORUM` pour les écritures et les lectures, niveau sériel `SERIAL` pour les transactions
   légères (comme pour les comptes), sauf Q10 en `LOCAL_ONE`.
 
@@ -368,7 +402,7 @@ position courante, la carte et le direct sont dans Redis ([redis.md](redis.md)).
 
 | Table | Requête servie | Clé de partition | Clustering |
 |---|---|---|---|
-| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré | `(trip_id, day)` | `ts ASC` |
+| `positions_by_trip` | Q20 enregistrer une position (partie Cassandra) ; Q22 rejeu par plage horaire ; Q21 repli quand la clé Redis a expiré (prévu, non livré) | `(trip_id, day)` | `ts ASC` |
 
 | Colonne | Type | Rôle |
 |---|---|---|
@@ -651,9 +685,11 @@ trajet :
 
 1. `INSERT INTO trips … IF NOT EXISTS`, avec un identifiant fixe (`d1000000-0000-4000-8000-0000000000NN`) ;
 2. relecture de la ligne en `SERIAL` ;
-3. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6) ;
-4. document `trips_search` remplacé par `_id` (*upsert*), construit depuis la même ligne, comme le fait
-   `scripts/reindex-mongo.js` ([mongodb.md](mongodb.md#reconstruire-la-copie), issue #19).
+3. document `trips_search` écrit depuis la même ligne **par la reconstruction** (`writeTrips` de
+   `scripts/lib/mongoReindexer.js`, [mongodb.md](mongodb.md#reconstruire-la-copie), issue #94) : même document, même
+   écriture conditionnelle, et la note du conducteur lue dans `user_rating` ; un conducteur sans prénom arrête le
+   chargement ;
+4. `BATCH` logué des deux copies, écrites **depuis la ligne lue** (comme Q6).
 
 **Rejouable sans doublon** : un trajet déjà présent garde ses dates et ses places restantes (réservations faites pendant
 un essai) ; seules ses copies et son document MongoDB sont réécrits depuis `trips`, ce qui termine aussi un chargement
@@ -709,12 +745,12 @@ le recalcul est sauté et le `--reset` s'arrête : il suffit de le relancer.
 - Les avis partent avant les réservations, et `reviews_by_trip` en dernier parmi eux : c'est la seule table qui donne
   les personnes notées d'un trajet. Un `--reset` interrompu avant l'étape 5 retrouve donc les avis et refait le
   recalcul, qui donne le même résultat.
-- **Note du conducteur dans MongoDB** : le rechargement réécrit les documents des trajets de démo avec une note vide
-  (`driver.rating` à `null`), même pour un conducteur qui a des avis sur d'autres trajets, et `--reset` ne recopie pas
-  la note recalculée dans ses autres trajets (aucun événement `review.created` n'est publié). La commande rappelle donc
-  après chaque `--reset` de lancer `npm run reindex:mongo -- --yes`, qui recopie la note depuis `user_rating`.
+- **Note du conducteur dans MongoDB** : les trajets de démo rechargés portent la note de `user_rating`, recalculée
+  juste avant (issue #94). Mais `--reset` ne recopie pas la note recalculée dans les **autres** trajets du conducteur
+  (aucun événement `review.created` n'est publié). La commande rappelle donc après chaque `--reset` de lancer
+  `npm run reindex:mongo -- --yes`, qui recopie la note depuis `user_rating`.
   **Limite** : `reindex:mongo` garde la note d'un document qui compte plus d'avis que `user_rating` (elle est jugée plus
-  récente). Les trajets rechargés, à 0 avis, sont donc corrigés, mais les autres trajets d'un conducteur dont la note a
+  récente). Les trajets rechargés sont donc justes, mais les autres trajets d'un conducteur dont la note a
   baissé au `--reset` gardent l'ancienne note jusqu'à ce que de nouveaux avis la dépassent.
 - **Base sans trafic** : un avis posté pendant le `--reset` (Q17 trouve encore la participation dans
   `bookings_by_trip`) lui survivrait et resterait compté. Le `--reset` est réservé aux bases de développement et de
@@ -722,11 +758,81 @@ le recalcul est sauté et le `--reset` s'arrête : il suffit de le relancer.
 - **Table pas encore nettoyée** : les positions (Q20 à Q22, clés Redis `{trip:<id>}:pos`) devront être ajoutées au
   `--reset`, sinon un trajet rechargé garderait les positions de l'essai précédent.
 
-## Choix à documenter
+## Cohérence et CAP
 
-- Positions : la partition `(trip_id, day)` borne la taille des partitions ; pas de TTL, l'historique est conservé
-  (voir « Historique des positions »).
-- Places restantes : **transaction légère** sur `trips.seats_left`, décidé le 04/12/2026 (voir « Trajets et réservations »).
-- Recherche multicritère (prix, note, rayon) : servie par la copie MongoDB `trips_search` (voir [architecture/analyse-bdd.md](../architecture/analyse-bdd.md)) ; `trips_by_route_date` reste la recherche de repli si MongoDB est indisponible.
-- Cohérence : `LOCAL_QUORUM` pour réservations et utilisateurs, `ONE` pour positions.
-- Volumétrie cible et jeu de données : à renseigner (source open data / génération), script d'import dans `scripts/`, seed dans `database/`.
+### Choix CAP
+
+Cassandra est un système **AP** : sans maître, chaque réplica accepte lectures et écritures, et une coupure réseau
+n'arrête pas le service (disponibilité et tolérance au partitionnement). La cohérence se règle **requête par requête**
+par le niveau de cohérence : on paie la cohérence (une majorité de réplicas) seulement là où une erreur coûte cher.
+
+- **Là où une erreur coûte cher, on choisit C** : l'unicité d'un email, une place vendue deux fois, un avis compté deux
+  fois. Ces écritures passent par des **transactions légères** (`IF NOT EXISTS`, `IF … = ?`, protocole Paxos) : elles
+  refusent d'écrire plutôt que d'écrire faux, et répondent 503 si la majorité des réplicas est injoignable.
+- **Ailleurs, on choisit A** : une position GPS, une note moyenne ou une liste d'avis lue avec quelques secondes de
+  retard ne trompe personne. Ces lectures et écritures demandent un seul réplica (`ONE`, `LOCAL_ONE`) et restent
+  servies même si d'autres réplicas sont en panne.
+- **Règle `R + W > N`** : une lecture en `LOCAL_QUORUM` après une écriture en `LOCAL_QUORUM` (2 réplicas sur 3, dans le
+  même datacenter) voit toujours cette écriture. C'est le niveau le plus
+  utilisé par les models, passé requête par requête (le client n'en fixe pas par défaut).
+- **Copies dans les autres bases** : MongoDB (`trips_search`) et Redis ne reçoivent que des copies reconstructibles,
+  mises à jour après l'écriture dans Cassandra, par les événements du Stream `events:trips` (Q8, Q13, Q14, Q17) ou, pour
+  un trajet publié (Q6, qui ne publie pas encore d'événement), par la reconstruction. Elles sont **cohérentes à
+  terme** : quelques millisecondes de retard en temps normal, et une reconstruction (`npm run reindex:mongo`) si un
+  événement est perdu ([architecture/analyse-bdd.md](../architecture/analyse-bdd.md)).
+- **Un seul nœud en local** : facteur de réplication 1, donc tous les niveaux sont équivalents sur la machine de
+  développement. Les choix ci-dessous valent pour la cible à 3 réplicas par datacenter (voir « Keyspace »).
+
+### Niveau par usage
+
+Niveaux réellement passés au driver par les models (`backend/models/`) et les scripts (`scripts/lib/`).
+
+| Usage | Requêtes | Niveau | Pourquoi |
+|---|---|---|---|
+| Inscription : réserver l'email | Q1 | `LOCAL_QUORUM` + sériel `SERIAL` (`IF NOT EXISTS`) | Deux comptes sur le même email seraient irréparables. `SERIAL` et non `LOCAL_SERIAL` : avec deux datacenters, deux inscriptions simultanées dans deux DC pourraient réussir |
+| Connexion, profil | Q2, Q3 | `LOCAL_QUORUM` | Un mot de passe ou un rôle qui vient de changer doit être pris en compte tout de suite (bannissement) |
+| Publier un trajet | Q6 | `LOCAL_QUORUM` (`BATCH` logué) | Le trajet et ses deux copies arrivent ensemble ou se rejouent ensemble |
+| Modifier, supprimer un trajet | Q8 | `LOCAL_QUORUM` + `SERIAL` (`IF version = ?`) | Deux modifications simultanées ne doivent pas s'écraser ; `version` ordonne les événements |
+| Détail d'un trajet | Q7 | `LOCAL_QUORUM` | Les places restantes affichées doivent être celles qu'on va réserver |
+| Mes trajets publiés | Q9 | `LOCAL_QUORUM` | Le conducteur voit tout de suite la modification qu'il vient de faire |
+| Recherche de repli | Q10 | `LOCAL_ONE` | Liste indicative ; la réservation relit le trajet en `SERIAL` avant d'écrire |
+| Réserver, annuler | Q13, Q14 | `LOCAL_QUORUM` + `SERIAL` (`IF seats_left = ? AND version = ?`, `IF status = ?`) | Jamais deux passagers sur la dernière place, jamais une place rendue deux fois |
+| Relecture après un délai dépassé | Q1, Q8, Q13, Q14, Q17 et les scripts de chargement | `SERIAL` | Une transaction légère en doute (*timeout*) a peut-être été appliquée : seule une lecture `SERIAL` le dit sûrement |
+| Réservations d'un passager, passagers d'un trajet | Q15, Q16 | `LOCAL_QUORUM` | Le droit de noter et la liste des passagers dépendent du statut `confirmed` |
+| Noter | Q17 | `LOCAL_QUORUM` + `SERIAL` (`IF NOT EXISTS`) ; compteurs en `LOCAL_QUORUM`, jamais renvoyés | Un avis par auteur, cible et trajet ; un incrément rejoué compterait deux fois |
+| Avis reçus, note moyenne | Q18, Q19 | `LOCAL_ONE` (relecture de sa propre note en `LOCAL_QUORUM` pour l'événement) | Lecture publique : quelques secondes de retard sans conséquence |
+| Positions : écriture et historique | Q20, Q22 | `ONE` | Une position toutes les 5 s par trajet : la suivante remplace une position perdue ; le débit prime |
+| Position actuelle | Q21 | Redis seul (repli `ONE` sur la dernière ligne prévu, non livré) | Donnée de temps réel, périmée en quelques secondes |
+| Santé de l'API | `/api/health` | `ONE` | Dire si au moins un nœud répond |
+
+## Volumétrie
+
+### Jeux de données
+
+| Jeu | Chargement | Comptes | Trajets | Réservations | Autres tables |
+|---|---|---|---|---|---|
+| Démo (recette) | `database/seed-users.cql`, `npm run seed:trips` | 6 (un par rôle, un banni, deux conducteurs) | 16, à venir (J + 1 à J + 6) | aucune | aucun avis, aucune position |
+| Open data (issue #12) | `npm run import:open-data` ([database/open-data.md](../../database/open-data.md)) | jusqu'à 1 000 conducteurs et 4 000 passagers générés | 20 000 par défaut, 200 000 au plus, trajets passés (`done`) du registre de preuve de covoiturage | une `confirmed` par passager du trajet | aucun avis (à poster sur ces trajets `done`) |
+| Charge (issue #40) | `npm run load:users` ([charge-utilisateurs.md](charge-utilisateurs.md)) | 1 000 utilisateurs simultanés | ceux de la base | créées par le test | — |
+| Charge des positions | `npm run load:positions -- --cassandra` ([charge-positions.md](charge-positions.md)) | — | 2 000 trajets suivis | — | jusqu'à 10 000 positions/s, supprimées après le test |
+
+Le fichier source du registre fait environ 337 Mo et 996 000 trajets par mois (novembre 2026) : l'import n'en garde
+qu'un échantillon, le même à chaque relance.
+
+### Taille des partitions
+
+Une table par requête multiplie les écritures (une réservation écrit 6 tables, copies `seats_left` comprises) mais garde chaque lecture sur **une
+seule partition**, de taille bornée :
+
+| Table | Une partition contient | Ordre de grandeur |
+|---|---|---|
+| users, users_by_email, trips, bookings | une ligne | quelques centaines d'octets |
+| trips_by_route_date | les trajets d'un axe et d'un jour | quelques dizaines de lignes, même sur Paris → Lyon |
+| trips_by_driver, bookings_by_user | l'historique d'une personne | quelques centaines de lignes en plusieurs années, lu par page |
+| bookings_by_trip, reviews_by_trip | un trajet | une ligne par passager ayant réservé (annulations comprises), et 2 avis par passager |
+| reviews_by_user | les avis reçus par une personne | grandit avec l'activité, sans borne dure ; lu par page |
+| user_rating | une personne | 2 lignes (conducteur, passager) |
+| positions_by_trip | un trajet et un jour UTC | une position toutes les 5 s : 720 lignes par heure de route, environ 17 000 pour une journée entière (cas limite), d'où la partition par jour |
+
+**Débit mesuré** (09/12/2026, un nœud, [charge-positions.md](charge-positions.md)) : Cassandra tient 10 000
+positions/s en `ONE` sans erreur, 2 ms au p95, soit 25 fois les 400 positions/s estimées pour 2 000 trajets en cours.

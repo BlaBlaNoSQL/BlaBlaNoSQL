@@ -1,8 +1,8 @@
 # Frontend
 
-Application React : interface utilisateur de la plateforme (inscription, connexion, recherche et publication de trajets, réservations, avis, suivi de véhicule simulé). Elle consomme uniquement l'API du backend.
+Application React : interface utilisateur de la plateforme (inscription, connexion, recherche et publication de trajets, réservations, avis, suivi de véhicule simulé). Elle consomme l'API du backend et, à la publication d'un trajet, l'[API Géo](https://geo.api.gouv.fr) (coordonnées des communes de France, `src/services/cities.service.js`).
 
-État : socle de la v0.1 (navigation, mise en page responsive, page d'accueil qui affiche l'état de l'API), écrans de la v0.2 « Comptes » (connexion, inscription, profil), puis recherche, fiche d'un trajet, publication, mes trajets et suivi en direct (`src/App.jsx`).
+État : socle de la v0.1 (navigation, mise en page responsive, page d'accueil qui affiche l'état de l'API), écrans de la v0.2 « Comptes » (connexion, inscription, profil), puis recherche, fiche d'un trajet, publication, modification et suppression d'un trajet, mes trajets et suivi en direct (`src/App.jsx`).
 
 ## Lancer
 
@@ -91,13 +91,18 @@ démonstration : `camille.martin@exemple.fr` (passagère) et `thomas.renard@exem
 Il n'est actif qu'avec `npm run dev` : un build de production ne l'embarque jamais, même avec la variable à `true`.
 
 **Trajets simulés (v0.3)** : avec `VITE_USE_MOCK_TRIPS=true`, `src/services/trips.mock.js` remplace les routes `/trips` et
-`/bookings`. L'API en livre la plupart ; le front appelle aussi `GET /users/me/trips` et `GET /trips/:id/bookings`,
-qu'elle n'a pas encore. Il répond avec les corps et les erreurs du contrat
+`/bookings`. L'API en livre la plupart ; le front appelle aussi `GET /trips/:id/bookings`, qu'elle n'a pas encore. Il répond avec les corps et les erreurs du contrat
 ([docs/api/api-rest.md](../docs/api/api-rest.md)), lus par le même code que les réponses de l'API. Il contient des trajets
 Limoges → Bordeaux pour le lendemain, datés par rapport au jour du lancement. Les réservations restent en mémoire : un
 rechargement de la page les efface, et déconnecte aussi (le jeton n'existe qu'en mémoire). À utiliser avec
 `VITE_USE_MOCK_AUTH=true`. Les écarts du contrat encore à régler avec le pôle API sont listés en tête de
 `src/services/trips.service.js`.
+
+**Modifier ou supprimer un trajet** : le conducteur le fait depuis l'onglet « Publiés » de « Mes trajets » ou depuis la fiche
+du trajet, tant que le trajet est `planned` et que son heure de départ n'est pas passée (`canBeChanged`,
+`src/tripStatus.js`). L'écran `/trajets/:tripId/modifier` reprend le formulaire de publication (`src/pages/TripForm.jsx`) et
+n'envoie à `PUT /trips/:id` que les champs changés. Les villes n'y sont pas modifiables : un autre itinéraire est un autre
+trajet. La suppression (`DELETE /trips/:id`) demande une confirmation, qui donne le nombre de places déjà réservées.
 
 **Avis et suivi simulés (v0.4)** : la même variable fait aussi répondre `src/services/reviews.mock.js` (avis et note
 moyenne) et `src/services/positions.mock.js` (position, historique et flux en direct). Le compte de Camille a un trajet
@@ -171,8 +176,9 @@ Pour un appel à l'API :
   - « terminé » pour un trajet `planned` qui n'a que l'historique est déduit de l'absence de position récente (10 min), pas
     confirmé : un trajet arrêté en cours de route apparaît donc « Terminé » à 100 %. C'est un argument de plus pour que l'API
     passe le trajet à `done`.
-- Demande au pôle API : implémenter le changement de statut (`PUT /trips/:id` est au contrat) ou un passage automatique,
-  de `planned` à `in_progress` **et** de `in_progress` à `done` ([api-rest.md](../docs/api/api-rest.md)).
+- À décider avec le pôle API : qui fait passer un trajet de `planned` à `in_progress` **et** de `in_progress` à `done`.
+  `PUT /trips/:id` accepte `status`, mais le site ne l'envoie pas, et aucun passage n'est automatique
+  ([api-rest.md](../docs/api/api-rest.md)).
 - Aucun texte venu de l'API n'est passé en chaîne à Leaflet (`bindTooltip`, `bindPopup`, `L.divIcon` l'écrivent avec
   `innerHTML`) : on lui donne un nœud dont le texte est posé par `textContent`.
 - La carte du suivi utilise [Leaflet](https://leafletjs.com) (seule dépendance ajoutée en v0.4 : légère, sans clé d'API,
